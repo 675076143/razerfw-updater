@@ -1489,9 +1489,15 @@ Expected: `6 passed`
 - [ ] **Step 5: Verify against real hardware (read-only, no device I/O)**
 
 Run: `.venv/bin/python -c "from razerfw.core.detect import detect_devices; print(detect_devices())"`
-Expected: exactly one `DetectedDevice` with `usb_id='1532:0576'` and `hidraw_path=PosixPath('/dev/hidraw6')`.
+Expected: exactly one `DetectedDevice` for the BlackShark V3 Pro. Its `usb_id` is
+**either `1532:0576` (USB-cable mode) or `1532:0577` (wireless dongle mode)** —
+the same headset presents different PIDs by connection mode and switches live, so
+do not assert a specific one. Cross-check the printed `usb_id` against
+`lsusb -d 1532:`; they must agree. The `hidraw_path` is typically
+`/dev/hidraw6` but the number moves on re-enumeration.
 
-If the hidraw number differs from 6, that's fine — the device was re-enumerated. Note the actual path; later hardware steps use it.
+Record the actual `usb_id` and `hidraw_path` you observe — Task 12's probe targets
+this same device.
 
 - [ ] **Step 6: Commit**
 
