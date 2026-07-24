@@ -1981,8 +1981,15 @@ Real device I/O via `HIDIOCSFEATURE`/`HIDIOCGFEATURE` ioctls. The buffer is 91 b
 **Files:**
 - Create: `src/razerfw/transport/hidraw.py`
 - Create: `packaging/udev/99-razerfw.rules`
-- Create: `docs/hardware-notes.md`
 - Test: `tests/transport/test_hidraw.py`
+
+(`docs/hardware-notes.md` is created by Task 12, not here.)
+
+The ioctl request numbers this task computes have been verified on Python 3.14:
+`hidiocsfeature(91) == 0xC05B4806` and `hidiocgfeature(91) == 0xC05B4807`. Both have
+the high bit set, but `fcntl.ioctl` accepts them (the syscall reaches the kernel and
+returns `ENOTTY` on a non-hidraw fd rather than raising `OverflowError`) — so the real
+I/O in Task 12 will not trip over the historical large-request-number limitation.
 
 - [ ] **Step 1: Write the failing test**
 
