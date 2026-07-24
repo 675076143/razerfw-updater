@@ -614,7 +614,7 @@ def test_latest_returns_highest_version_not_last_listed(tmp_path):
 def test_rejects_unknown_schema_version(tmp_path):
     path = tmp_path / "devices.yaml"
     path.write_text("schema_version: 99\ndevices: []\n")
-    with pytest.raises(IndexError_, match="schema_version"):
+    with pytest.raises(IndexError_, match="unsupported schema_version"):
         Index.load(path)
 
 
@@ -624,7 +624,7 @@ def test_rejects_malformed_usb_id(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "nope"\n'
         "    driver: mouse\n    trust: untested\n    firmware: []\n"
     )
-    with pytest.raises(IndexError_, match="usb_id"):
+    with pytest.raises(IndexError_, match="malformed usb_id"):
         Index.load(path)
 
 
@@ -634,7 +634,7 @@ def test_rejects_unknown_trust_value(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: totally-fine\n    firmware: []\n"
     )
-    with pytest.raises(IndexError_, match="trust"):
+    with pytest.raises(IndexError_, match="unknown trust"):
         Index.load(path)
 
 
@@ -646,7 +646,7 @@ def test_rejects_unparseable_firmware_version(tmp_path):
         '      - version: "not-a-version"\n        url: "https://example.invalid/a.exe"\n'
         '        sha256: "aa"\n        blobs: []\n'
     )
-    with pytest.raises(IndexError_, match="version"):
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
         Index.load(path)
 
 
@@ -666,23 +666,45 @@ def test_missing_required_field_names_the_field(tmp_path):
         'schema_version: 1\ndevices:\n  - usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware: []\n"
     )
-    with pytest.raises(IndexError_, match="name"):
+    with pytest.raises(IndexError_, match="missing required field 'name'"):
         Index.load(path)
 
 
 def test_rejects_non_mapping_document(tmp_path):
     path = tmp_path / "devices.yaml"
     path.write_text("- just\n- a\n- list\n")
-    with pytest.raises(IndexError_, match="mapping"):
+    with pytest.raises(IndexError_, match="top-level document must be a mapping"):
         Index.load(path)
 
 
 def test_rejects_non_mapping_device_entry(tmp_path):
     path = tmp_path / "devices.yaml"
     path.write_text("schema_version: 1\ndevices:\n  - just-a-string\n")
-    with pytest.raises(IndexError_, match="mapping"):
+    with pytest.raises(IndexError_, match="each device entry must be a mapping"):
+        Index.load(path)
+
+
+def test_rejects_missing_devices_key(tmp_path):
+    """A missing `devices:` key is an editing mistake, not an empty index."""
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\n")
+    with pytest.raises(IndexError_, match="missing required top-level"):
+        Index.load(path)
+
+
+def test_rejects_non_list_devices(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices: not-a-list\n")
+    with pytest.raises(IndexError_, match="'devices' must be a list"):
         Index.load(path)
 ```
+
+Every `match=` above names a distinctive fragment of the real message rather than a
+bare keyword. That is deliberate: `pytest.raises(match=...)` regex-searches the whole
+stringified exception, which includes the file path, and pytest names the `tmp_path`
+directory after the test function. A bare `match="trust"` therefore matches
+`.../test_rejects_unknown_trust_val0/` and passes even if the loader raises a totally
+wrong message. Each replacement contains a space or a quote so it cannot match a path.
 
 The last three tests exist because `devices.yaml` is edited by hand by contributors
 adding hardware. Every malformed-input path must surface as `IndexError_`, because
@@ -798,7 +820,15 @@ class Index:
                 f"{path}: unsupported schema_version {version!r}, expected {SCHEMA_VERSION}"
             )
 
-        return cls(devices=tuple(cls._entry(raw, path) for raw in data.get("devices") or []))
+        devices = data.get("devices")
+        if devices is None:
+            raise IndexError_(f"{path}: missing required top-level 'devices' key")
+        if not isinstance(devices, list):
+            raise IndexError_(
+                f"{path}: 'devices' must be a list, got {type(devices).__name__}"
+            )
+
+        return cls(devices=tuple(cls._entry(raw, path) for raw in devices))
 
     @staticmethod
     def _entry(raw: object, path: Path) -> IndexEntry:
@@ -862,7 +892,7 @@ class Index:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_schema.py -v`
-Expected: `10 passed`
+Expected: `12 passed`
 
 - [ ] **Step 5: Commit**
 
