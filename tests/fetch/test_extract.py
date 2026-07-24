@@ -1,0 +1,65 @@
+import hashlib
+import shutil
+import subprocess
+
+import pytest
+
+from razerfw.fetch.errors import ChecksumMismatch, ExtractError
+from razerfw.fetch.extract import extract_firmware, verify_blob
+from razerfw.index.schema import Blob
+
+BLOB_BYTES = b"headset firmware image"
+BLOB_DIGEST = hashlib.sha256(BLOB_BYTES).hexdigest()
+
+
+def _write_blob(dest, rel, data):
+    target = dest / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+def test_verify_blob_returns_path_on_match(tmp_path):
+    _write_blob(tmp_path, "Resources/headset.bin", BLOB_BYTES)
+    blob = Blob(role="headset", path="Resources/headset.bin", sha256=BLOB_DIGEST)
+    assert verify_blob(tmp_path, blob) == tmp_path / "Resources/headset.bin"
+
+
+def test_verify_blob_rejects_wrong_checksum(tmp_path):
+    _write_blob(tmp_path, "Resources/headset.bin", BLOB_BYTES)
+    blob = Blob(role="headset", path="Resources/headset.bin", sha256="00" * 32)
+    with pytest.raises(ChecksumMismatch):
+        verify_blob(tmp_path, blob)
+
+
+def test_verify_blob_missing_file_raises(tmp_path):
+    blob = Blob(role="headset", path="Resources/absent.bin", sha256=BLOB_DIGEST)
+    with pytest.raises(ExtractError, match="not found"):
+        verify_blob(tmp_path, blob)
+
+
+def test_extract_uses_injected_runner_then_verifies(tmp_path):
+    exe = tmp_path / "installer.exe"
+    exe.write_bytes(b"sfx")
+    dest = tmp_path / "out"
+
+    def fake_runner(exe_path, dest_dir):
+        _write_blob(dest_dir, "Resources/headset.bin", BLOB_BYTES)
+
+    blob = Blob(role="headset", path="Resources/headset.bin", sha256=BLOB_DIGEST)
+    result = extract_firmware(exe, dest, [blob], runner=fake_runner)
+    assert result == [(blob, dest / "Resources/headset.bin")]
+
+
+@pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")
+def test_real_7z_roundtrip(tmp_path):
+    """Prove the default 7z runner actually unpacks an archive."""
+    src = tmp_path / "src"
+    _write_blob(src, "Resources/headset.bin", BLOB_BYTES)
+    archive = tmp_path / "installer.7z"
+    # Build with cwd=src so the archive stores "Resources/headset.bin" (a stable
+    # relative path), matching the blob's index `path`.
+    subprocess.run(["7z", "a", str(archive), "Resources"], cwd=src, check=True, capture_output=True)
+    dest = tmp_path / "out"
+    blob = Blob(role="headset", path="Resources/headset.bin", sha256=BLOB_DIGEST)
+    result = extract_firmware(archive, dest, [blob])
+    assert result[0][1].read_bytes() == BLOB_BYTES
