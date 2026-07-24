@@ -1399,6 +1399,41 @@ def test_results_sorted_by_usb_id(tmp_path):
     make_node(tmp_path, "hidraw0", "0003:00001532:00000111", "Razer A")
     found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
     assert [d.usb_id for d in found] == ["1532:0111", "1532:0999"]
+
+
+def test_tolerates_undecodable_uevent(tmp_path):
+    """A uevent with invalid UTF-8 must skip that node, not crash the whole scan."""
+    good = tmp_path / "hidraw6" / "device"
+    good.mkdir(parents=True)
+    (good / "uevent").write_text("HID_ID=0003:00001532:00000576\nHID_NAME=Razer X\n")
+    bad = tmp_path / "hidraw7" / "device"
+    bad.mkdir(parents=True)
+    (bad / "uevent").write_bytes(b"\xff\xfe not valid utf-8")
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert len(found) == 1
+    assert found[0].usb_id == "1532:0576"
+
+
+def test_skips_device_with_malformed_hid_id(tmp_path):
+    make_node(tmp_path, "hidraw6", "not-a-valid-hid-id", "Razer X")
+    make_node(tmp_path, "hidraw7", "0003:00001532:00000576", "Razer Y")
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert [d.usb_id for d in found] == ["1532:0576"]
+
+
+def test_uevent_value_containing_equals_is_preserved(tmp_path):
+    """MODALIAS lines contain '='/':'; splitting on the first '=' must not drop the device."""
+    d = tmp_path / "hidraw6" / "device"
+    d.mkdir(parents=True)
+    (d / "uevent").write_text(
+        "DRIVER=razerkraken\n"
+        "HID_ID=0003:00001532:00000576\n"
+        "MODALIAS=hid:b0003g0001v00001532p00000576\n"
+        "HID_NAME=Razer X\n"
+    )
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert len(found) == 1
+    assert found[0].usb_id == "1532:0576"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1460,7 +1495,7 @@ def detect_devices(
         uevent = node / "device" / "uevent"
         try:
             fields = _parse_uevent(uevent.read_text())
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
 
         ids = _parse_hid_id(fields.get("HID_ID", ""))
@@ -1484,7 +1519,7 @@ def detect_devices(
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_detect.py -v`
-Expected: `6 passed`
+Expected: `9 passed`
 
 - [ ] **Step 5: Verify against real hardware (read-only, no device I/O)**
 
