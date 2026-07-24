@@ -1236,6 +1236,11 @@ devices:
     driver: mouse
     trust: untested
     firmware: []
+  - name: "Razer Test Keyboard"
+    usb_id: "1532:0002"
+    driver: keyboard
+    trust: untested
+    firmware: []
 """
 
 
@@ -1255,6 +1260,13 @@ def test_resolves_known_device(tmp_path):
     entry = resolve(build_index(tmp_path), device(0x0001))
     assert entry is not None
     assert entry.name == "Razer Test Mouse"
+
+
+def test_resolves_correct_entry_among_several(tmp_path):
+    """A multi-device index must return the matching entry, not just the first."""
+    entry = resolve(build_index(tmp_path), device(0x0002))
+    assert entry is not None
+    assert entry.name == "Razer Test Keyboard"
 
 
 def test_unknown_device_resolves_to_none(tmp_path):
@@ -1315,7 +1327,7 @@ def resolve(index: Index, device: DetectedDevice) -> IndexEntry | None:
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/pytest tests/core/test_device.py tests/index/test_resolver.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
