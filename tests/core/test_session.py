@@ -2,11 +2,18 @@ from pathlib import Path
 
 import pytest
 
+from razerfw.core import session as session_module
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import Status, run_check
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
-from razerfw.index.schema import Index
+from razerfw.index.schema import Index, IndexEntry, Trust
+
+DEVICE = DetectedDevice(0x1532, 0x0576, "Razer", Path("/dev/hidraw6"))
+ENTRY = IndexEntry(
+    name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+    bootloader_usb_id=None, notes="", firmware=(),
+)
 
 YAML_WITH_FIRMWARE = """
 schema_version: 1
@@ -219,3 +226,24 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     entry = index.devices[0]
     version = read_version_over_hidraw(device(0x0576), entry)
     assert version == Version.parse("2.5")
+
+
+def test_layered_reader_prefers_dbus(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: Version.parse("3.0"))
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: Version.parse("2.0"))
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("3.0")
+
+
+def test_layered_reader_falls_to_sysfs_when_dbus_absent(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: None)
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: Version.parse("2.0"))
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("2.0")
+
+
+def test_layered_reader_falls_to_direct_when_openrazer_absent(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: None)
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: None)
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("1.0")

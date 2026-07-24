@@ -12,6 +12,7 @@ from razerfw.drivers.base import DriverError
 from razerfw.drivers.registry import UnknownDriverError, driver_for
 from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
 from razerfw.index.schema import Index, IndexEntry
+from razerfw.openrazer.dbus import firmware_from_dbus
 from razerfw.openrazer.sysfs import firmware_from_sysfs
 from razerfw.transport.base import TransportError
 from razerfw.transport.hidraw import HidrawTransport
@@ -53,17 +54,17 @@ def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Versi
 
 
 def read_version_layered(device: DetectedDevice, entry: IndexEntry) -> Version:
-    """Default reader: cooperate with OpenRazer first, then fall back to hidraw.
+    """Default reader: cooperate with OpenRazer first, then read the device directly.
 
-    OpenRazer already implements per-family read protocols we otherwise couldn't
-    (the Kraken family in particular), and reading through it avoids fighting the
-    daemon's polling. We try its kernel `firmware_version` sysfs node first; if
-    that can't help (OpenRazer absent, node root-gated, or unparseable) we fall
-    back to a direct hidraw read for families whose protocol we do implement.
-
-    A future D-Bus source (`getFirmware`) slots in ahead of the sysfs one once it
-    can be validated on a machine whose OpenRazer daemon registers the device.
+    Order is fixed by CLAUDE.md constraint 6: OpenRazer's D-Bus API, then its
+    kernel firmware_version sysfs node, *before* any direct hidraw read. Each
+    source is best-effort; the direct read (KrakenDriver now speaks the real
+    Kraken protocol) runs only when OpenRazer cannot help, so we never *require*
+    OpenRazer to read a device we can talk to directly.
     """
+    version = firmware_from_dbus(device)
+    if version is not None:
+        return version
     version = firmware_from_sysfs(device)
     if version is not None:
         return version
