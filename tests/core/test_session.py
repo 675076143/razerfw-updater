@@ -325,3 +325,29 @@ def test_run_update_blocks_stop_the_pipeline(tmp_path):
     )
     assert result.reached_flash_boundary is False
     assert any("battery" in b for b in result.blocks)
+
+
+def test_run_update_exercise_daemon_stops_then_restarts(tmp_path):
+    """With exercise_daemon=True the daemon is stopped then restarted, in order,
+    and the restart is in a finally so a failure can never leave it stopped."""
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    events = []
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=80, exercise_daemon=True,
+        download=lambda u, s, c: tmp_path / "a.exe",
+        extract=lambda e, d, b: [(b[0], d / "Resources/h.bin")],
+        stop=lambda: events.append("stop"), start=lambda: events.append("start"),
+    )
+    assert result.reached_flash_boundary is True
+    assert events == ["stop", "start"]

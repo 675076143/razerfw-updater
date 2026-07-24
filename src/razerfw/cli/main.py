@@ -122,7 +122,7 @@ def _extract(selector: str | None) -> int:
 
 def _update(args) -> int:
     from razerfw.core.session import run_update
-    from razerfw.index.resolver import resolve
+    from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
     from razerfw.openrazer.sysfs import battery_from_sysfs
 
     if not args.dry_run:
@@ -141,7 +141,21 @@ def _update(args) -> int:
     device = _select_device(args.selector, devices)
     if device is None:
         return EXIT_ERROR
-    entry = resolve(index, device)
+
+    # `recover` targets a device already in bootloader mode, which presents a
+    # shifted PID and resolves via bootloader_usb_id, not its normal usb_id.
+    entry = None
+    if args.command == "recover":
+        entry = resolve_bootloader(index, device)
+        if entry is None and is_bootloader_id(device.usb_id):
+            print(
+                f"{device.usb_id}: device is in bootloader mode, but the index does not "
+                "yet map this bootloader PID to a device (bootloader_usb_id is unknown "
+                "until observed). Re-driving the flash arrives in phase 3."
+            )
+            return EXIT_ATTENTION
+    if entry is None:
+        entry = resolve(index, device)
     if entry is None or entry.latest is None:
         print(f"{device.usb_id}: no firmware known in the index; nothing to flash.")
         return EXIT_ERROR

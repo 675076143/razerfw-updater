@@ -190,8 +190,11 @@ def run_update(
     extract(exe, dest, list(release.blobs))
 
     if exercise_daemon:
-        (stop or stop_daemon)()
+        # stop is inside the try so a failure part-way through still attempts the
+        # restart in `finally` — a daemon must never be left stopped. (In phase 3
+        # the real flash goes where the `pass` is, guarded by the same finally.)
         try:
+            (stop or stop_daemon)()
             pass  # the flash would happen here in phase 3
         finally:
             (start or start_daemon)()

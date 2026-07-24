@@ -142,3 +142,20 @@ def test_update_without_dry_run_refuses(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == cli.EXIT_ERROR
     assert "--dry-run" in captured.out + captured.err
+
+
+def test_recover_recognizes_bootloader_mode(monkeypatch, capsys):
+    """recover on a device in generic bootloader mode reports that clearly,
+    not the misleading 'no firmware known' that plain update would give."""
+    from pathlib import Path
+    from razerfw.cli import main as cli
+    from razerfw.core.device import DetectedDevice
+
+    monkeypatch.setattr(cli, "detect_devices", lambda: [
+        DetectedDevice(0x1532, 0x110D, "Razer Bootloader", Path("/dev/hidraw6"))
+    ])
+    code = cli.main(["recover", "--dry-run"])
+    out = capsys.readouterr().out
+    assert code == cli.EXIT_ATTENTION
+    assert "bootloader mode" in out
+    assert "no firmware known" not in out
