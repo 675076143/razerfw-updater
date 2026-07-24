@@ -1,0 +1,44 @@
+"""Device-family driver interface.
+
+Adding hardware support should mean one new module here plus one index entry,
+and no other code changes. If it doesn't, the abstraction is wrong.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+
+from razerfw.core.version import Version
+from razerfw.transport.base import Transport
+
+
+class DriverError(Exception):
+    """Raised when a device responds in a way the driver cannot interpret."""
+
+
+class RazerDriver(ABC):
+    #: Razer transaction ID this device family expects. Varies per family;
+    #: determined empirically per device. See docs/hardware-notes.md.
+    transaction_id: int = 0xFF
+
+    def __init__(self, transport: Transport) -> None:
+        self.transport = transport
+
+    @abstractmethod
+    def read_version(self) -> Version:
+        """Read the running firmware version. Read-only."""
+
+    # --- Phase 3. Deliberately unimplemented; do not fill these in here. ---
+
+    def enter_bootloader(self) -> None:
+        raise NotImplementedError("flashing arrives in phase 3")
+
+    def flash(self, image: bytes, progress: Callable[[int, int], None]) -> None:
+        raise NotImplementedError("flashing arrives in phase 3")
+
+    def verify(self, image: bytes) -> bool:
+        raise NotImplementedError("flashing arrives in phase 3")
+
+    def reset(self) -> None:
+        raise NotImplementedError("flashing arrives in phase 3")
