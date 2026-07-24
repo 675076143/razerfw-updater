@@ -270,7 +270,7 @@ class Version:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_version.py -v`
-Expected: all pass (12 tests including parametrized cases)
+Expected: `9 passed` (6 plain tests + 1 parametrized test with 3 cases)
 
 - [ ] **Step 5: Commit**
 
