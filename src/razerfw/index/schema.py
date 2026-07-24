@@ -24,13 +24,21 @@ class IndexError_(Exception):
     to avoid shadowing the builtin IndexError."""
 
 
-def _require_str(raw: dict, key: str, path: Path, context: str) -> str:
+def _require_str(raw: object, key: str, path: Path, context: str) -> str:
     """Fetch a required string field, naming what is missing and where.
 
     devices.yaml is community-maintained, so a contributor who omits a field
     must get an actionable message. Direct indexing would raise a bare
     KeyError, which the CLI does not catch — it only handles IndexError_.
+
+    Takes `object` rather than `dict` deliberately: `key not in raw` is generic
+    containment and can spuriously succeed on a string, so this must reject
+    non-mappings itself rather than trusting callers to have checked.
     """
+    if not isinstance(raw, dict):
+        raise IndexError_(
+            f"{path}: {context}: expected a mapping, got {type(raw).__name__}"
+        )
     if key not in raw:
         raise IndexError_(f"{path}: {context}: missing required field {key!r}")
     return str(raw[key])
@@ -126,8 +134,15 @@ class Index:
                 f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
             ) from exc
 
+        firmware_raw = raw.get("firmware") or []
+        if not isinstance(firmware_raw, list):
+            raise IndexError_(
+                f"{path}: {usb_id}: 'firmware' must be a list, "
+                f"got {type(firmware_raw).__name__}"
+            )
+
         releases = []
-        for entry in raw.get("firmware") or []:
+        for entry in firmware_raw:
             if not isinstance(entry, dict):
                 raise IndexError_(
                     f"{path}: {usb_id}: each firmware entry must be a mapping, "
@@ -139,19 +154,33 @@ class Index:
                     f"{path}: {usb_id}: unparseable firmware version {entry.get('version')!r}"
                 )
             where = f"{usb_id} firmware {parsed}"
+
+            blobs_raw = entry.get("blobs") or []
+            if not isinstance(blobs_raw, list):
+                raise IndexError_(
+                    f"{path}: {where}: 'blobs' must be a list, "
+                    f"got {type(blobs_raw).__name__}"
+                )
+            blobs = []
+            for b in blobs_raw:
+                if not isinstance(b, dict):
+                    raise IndexError_(
+                        f"{path}: {where}: each blob must be a mapping, "
+                        f"got {type(b).__name__}"
+                    )
+                blobs.append(
+                    Blob(
+                        role=_require_str(b, "role", path, where),
+                        path=_require_str(b, "path", path, where),
+                        sha256=_require_str(b, "sha256", path, where),
+                    )
+                )
             releases.append(
                 FirmwareRelease(
                     version=parsed,
                     url=_require_str(entry, "url", path, where),
                     sha256=_require_str(entry, "sha256", path, where),
-                    blobs=tuple(
-                        Blob(
-                            role=_require_str(b, "role", path, where),
-                            path=_require_str(b, "path", path, where),
-                            sha256=_require_str(b, "sha256", path, where),
-                        )
-                        for b in entry.get("blobs") or []
-                    ),
+                    blobs=tuple(blobs),
                 )
             )
 

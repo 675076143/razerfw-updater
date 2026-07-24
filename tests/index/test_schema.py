@@ -133,3 +133,47 @@ def test_rejects_non_list_devices(tmp_path):
     path.write_text("schema_version: 1\ndevices: not-a-list\n")
     with pytest.raises(IndexError_, match="'devices' must be a list"):
         Index.load(path)
+
+
+def test_rejects_non_list_firmware(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: not-a-list\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_list_blobs(tmp_path):
+    """Forgetting the '- ' on a single blob is a plausible hand-editing slip."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          role: main\n          path: "x"\n          sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_blob(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n          - "path role sha256"\n'
+    )
+    with pytest.raises(IndexError_, match="each blob must be a mapping"):
+        Index.load(path)
+
+
+def test_require_str_rejects_non_mapping_directly(tmp_path):
+    """_require_str must not rely on callers having type-checked for it."""
+    from razerfw.index.schema import _require_str
+
+    with pytest.raises(IndexError_, match="expected a mapping"):
+        _require_str("not-a-dict", "role", tmp_path / "devices.yaml", "ctx")
