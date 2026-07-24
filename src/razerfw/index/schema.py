@@ -41,7 +41,13 @@ def _require_str(raw: object, key: str, path: Path, context: str) -> str:
         )
     if key not in raw:
         raise IndexError_(f"{path}: {context}: missing required field {key!r}")
-    return str(raw[key])
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, "
+            f"got {type(value).__name__}"
+        )
+    return str(value)
 
 
 class Trust(Enum):
@@ -134,7 +140,9 @@ class Index:
                 f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
             ) from exc
 
-        firmware_raw = raw.get("firmware") or []
+        firmware_raw = raw.get("firmware")
+        if firmware_raw is None:
+            firmware_raw = []
         if not isinstance(firmware_raw, list):
             raise IndexError_(
                 f"{path}: {usb_id}: 'firmware' must be a list, "
@@ -155,7 +163,9 @@ class Index:
                 )
             where = f"{usb_id} firmware {parsed}"
 
-            blobs_raw = entry.get("blobs") or []
+            blobs_raw = entry.get("blobs")
+            if blobs_raw is None:
+                blobs_raw = []
             if not isinstance(blobs_raw, list):
                 raise IndexError_(
                     f"{path}: {where}: 'blobs' must be a list, "

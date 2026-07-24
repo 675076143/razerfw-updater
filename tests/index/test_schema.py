@@ -177,3 +177,40 @@ def test_require_str_rejects_non_mapping_directly(tmp_path):
 
     with pytest.raises(IndexError_, match="expected a mapping"):
         _require_str("not-a-dict", "role", tmp_path / "devices.yaml", "ctx")
+
+
+def test_rejects_empty_mapping_firmware(tmp_path):
+    """`or []` would coerce a wrong-type falsy value before the list check runs."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: {}\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_empty_mapping_blobs(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs: {}\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_field_value(tmp_path):
+    """A list where a string belongs must not silently stringify."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          - role: [a, b]\n            path: "x"\n            sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
