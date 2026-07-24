@@ -81,9 +81,10 @@ New modules in **bold**, additions marked `+`:
 ```
 transport/
   report.py             (unchanged) standard 90-byte report
-  kraken_report.py   ** custom razer_kraken_request_report framing
-  hidraw.py             + timed get-after-set (25 ms) for the Kraken read
-  base.py               + FakeTransport records the SET/GET pair and delay
+  kraken_report.py   ** custom razer_kraken_request_report framing (37-byte output report)
+  base.py               + Transport gains send_output_report / read_input_report
+  hidraw.py             + output-write (os.write) + timed input-read (select+os.read)
+                          — the Kraken read is output+input reports, not feature ioctls
 drivers/
   kraken.py             + read_version() via the direct Kraken protocol (real read)
 openrazer/
@@ -99,8 +100,9 @@ fetch/                ** new layer, no device I/O
   errors.py          ** FetchError / ChecksumMismatch / ExtractError
 core/
   preflight.py       ** safety gates as pure, individually-tested predicates
-  session.py            + D-Bus and Kraken sources in read_version_layered;
-                          update/recover orchestration (dry-run terminal)
+  session.py            + D-Bus source ahead of sysfs in read_version_layered
+                          (D-Bus → sysfs → direct); update/recover orchestration
+                          (dry-run terminal)
   version.py            + render fix so hardware reads and index entries display alike (#2)
 cli/
   main.py               + extract (real); update / recover (--dry-run only)
@@ -117,44 +119,62 @@ layer be tested without hardware.
 
 ### 1. Read path completion
 
-`core.session.read_version_layered` becomes a four-source cascade, each source
-best-effort — it either returns a `Version` or signals "can't help" (returns
-`None` / raises an internal error the cascade catches) so the next source runs:
+`core.session.read_version_layered` becomes a **three-source cascade**, each
+source best-effort — it either returns a `Version` or signals "can't help"
+(returns `None` / raises an internal error the cascade catches) so the next
+source runs. The order is fixed by **constraint 6**: cooperate with OpenRazer
+first (D-Bus, then its sysfs node) *before* any direct hidraw read.
 
 1. **D-Bus `getFirmware`** (`openrazer/dbus.py`). Shells out to `busctl`:
    - `busctl --user --json=short call org.razer /org/razer razer.devices getDevices`
-     to enumerate device serials, then per-device
-     `busctl --user --json=short call org.razer /org/razer/device/<serial> razer.device.misc getFirmware`.
-   - Output is structured JSON (`{"type":"s","data":["v1.0.0"]}`), parsed with
-     stdlib `json`. The `<serial>` is matched to the `DetectedDevice` via
-     OpenRazer's `device_serial` (already present in sysfs).
+     enumerates device serials (JSON `{"type":"as","data":[[serials]]}`), then
+     `busctl --user --json=short call org.razer /org/razer/device/<serial> razer.device.misc getFirmware`
+     returns the version string (JSON `{"type":"s","data":["v1.0"]}`), parsed with
+     stdlib `json`.
+   - **Correlation is unprivileged-safe only for a single device.** OpenRazer
+     exposes no VID/PID over D-Bus, and its `getFirmware` merely re-reads the same
+     root-gated `firmware_version` node the daemon can see but an unprivileged user
+     cannot — which is precisely the value of the D-Bus route (no elevation). So
+     the source uses the D-Bus firmware **only when `getDevices` returns exactly one
+     serial**; with several it returns `None` and the cascade falls to the sysfs
+     source, which is per-hidraw-node precise. The multi-device gap is documented.
    - Best-effort: `busctl` missing, daemon down, wrong bus (e.g. under `sudo`),
-     device not registered, or unparseable output all yield `None`.
+     no/ambiguous devices, or unparseable output all yield `None`.
    - **Not validatable on the dev machine now** (daemon inactive, historically
      reports 0 devices for the flapping wireless headset), so it is **mock-tested
-     this phase**; exact `org.razer` interface/method strings are confirmed with
-     `busctl introspect` when the daemon registers a device. The one-constant
-     design makes a correction cheap.
+     this phase** against real `busctl --json=short` output shapes; the exact
+     `org.razer` interface/method strings (`razer.devices.getDevices` → `as`,
+     `razer.device.misc.getFirmware` → `s`, verified against OpenRazer's source)
+     are re-confirmed with `busctl introspect` when the daemon registers a device.
 
-2. **Direct Kraken** (`drivers/kraken.py` + `transport/kraken_report.py`). Implements
-   OpenRazer's `razer_kraken_request_report`: report id `0x04`, destination `0x20`,
-   address `0x0030`, length `0x02`, a **25 ms delay** after the SET_REPORT before
-   the GET, value rendered `"v%x.%x"` (hex components; see the known-issue caveat
-   below). This makes `KrakenDriver.read_version()` actually read *its own family*
-   with no OpenRazer involvement. **This is the one on-hardware action this
-   phase, and it is read-only** — validated against the BlackShark, expected to
-   agree with phase 1's sysfs read of `v1.0`.
+2. **OpenRazer sysfs** (`firmware_from_sysfs`, unchanged) — the kernel
+   `firmware_version` node, readable with `openrazer` group membership.
 
-3. **OpenRazer sysfs** (`firmware_from_sysfs`, unchanged).
+3. **Direct device read** (`read_version_over_hidraw`, driver-dispatched). For the
+   Kraken family this now uses the **real** protocol (see below), so it reads the
+   BlackShark directly with no OpenRazer involvement; for families that speak the
+   standard report it uses the existing feature-report read. This is the fallback
+   that satisfies "never *require* OpenRazer to read a device we can talk to
+   directly" — it runs only when OpenRazer cannot help.
 
-4. **Generic hidraw** (`read_version_over_hidraw`, unchanged) — the standard-report
-   read, for families that speak it.
+**Direct Kraken protocol** (`drivers/kraken.py` + `transport/kraken_report.py`).
+`KrakenDriver.read_version()` is rewritten to OpenRazer's
+`razer_kraken_request_report` (verified against `razerkraken_driver.c`): a 37-byte
+**output** report `report_id=0x04, destination=0x20, length=0x02, addr=0x0030`,
+sent via SET_REPORT; then a **25 ms delay**; then the response arrives as an
+**input** report whose bytes `[1]`/`[2]` are the BCD version. This is a different
+transport mechanism than our feature-report ioctls, so the transport gains
+output-write + timed input-read (see §Architecture). The two response bytes are
+rendered `f"{b1:x}.{b2:x}"` — matching OpenRazer's `"v%x.%x"` exactly, and safe
+because valid BCD never has a nibble ≥ 0xA (sidestepping the sysfs-source
+hex-letter limitation in `docs/known-issues.md`). For `v1.0`: `0x01,0x00` → `"1.0"`.
 
-**Kraken hex-rendering caveat.** OpenRazer prints firmware as `"v%x.%x"`, so a
-component ≥ 0x0A renders as a hex letter that `Version.parse` rejects. The direct
-Kraken source therefore parses from the *raw bytes* it read (decimal
-`major.minor`), not by re-parsing OpenRazer's hex string, sidestepping the
-existing sysfs-source limitation recorded in `docs/known-issues.md`.
+**The one on-hardware action this phase is read-only:** validating the direct
+Kraken read by calling `KrakenDriver` against the BlackShark and confirming it
+agrees with phase 1's sysfs read of `v1.0`. Because the cascade prefers OpenRazer,
+this validation calls the driver directly rather than relying on the cascade
+reaching source 3; and if the input-report mechanism needs tuning on this device,
+the cascade still degrades to sysfs, so there is no functional regression.
 
 ### 2. `fetch` — download + verify
 
@@ -305,7 +325,7 @@ The deterministic, hardware-free work is the bulk and proceeds without waiting o
 the RE:
 
 1. Known-issue #1 fix + Kraken report framing + direct-Kraken read (read path).
-2. D-Bus source; `battery_from_sysfs`; four-source layering.
+2. D-Bus source; `battery_from_sysfs`; three-source layering (D-Bus → sysfs → direct).
 3. `fetch` then `extract` (real command).
 4. Preflight gates; daemon lifecycle.
 5. `update`/`recover` dry-run wiring; flash-still-unimplemented pin.
