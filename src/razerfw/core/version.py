@@ -44,18 +44,6 @@ class Version:
     def __str__(self) -> str:
         return self.raw
 
-    def padded(self, width: int = 3) -> str:
-        """Render zero-padded to at least `width` components (e.g. '1.0' -> '1.0.0').
-
-        Never truncates: a longer version renders all of its components. Used for
-        display so a 2-component hardware read and a 3-component index entry that
-        compare equal also *look* equal.
-        """
-        components = list(self.components)
-        while len(components) < width:
-            components.append(0)
-        return ".".join(str(c) for c in components)
-
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Version):
             return NotImplemented

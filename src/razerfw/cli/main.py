@@ -38,8 +38,8 @@ def format_table(results: list[CheckResult]) -> str:
         (
             result.device.name,
             result.device.usb_id,
-            result.current.padded() if result.current else "-",
-            result.latest.padded() if result.latest else "-",
+            str(result.current) if result.current else "-",
+            str(result.latest) if result.latest else "-",
             result.status.value,
         )
         for result in results
