@@ -47,7 +47,7 @@ def detect_devices(
         uevent = node / "device" / "uevent"
         try:
             fields = _parse_uevent(uevent.read_text())
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
 
         ids = _parse_hid_id(fields.get("HID_ID", ""))
