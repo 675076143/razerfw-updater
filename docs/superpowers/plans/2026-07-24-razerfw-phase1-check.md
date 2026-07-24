@@ -2916,7 +2916,9 @@ devices:
 """
 
 
-def exploding_reader(_device, _entry):
+def reader_must_not_run(_device, _entry):
+    # Named distinctly from exploding_reader (already defined for the propagation
+    # test) to avoid silently redefining it in this same module.
     raise AssertionError("must not query a device that is in bootloader mode")
 
 
@@ -2924,7 +2926,7 @@ def test_device_matching_bootloader_id_reports_in_bootloader(tmp_path):
     results = run_check(
         devices=[device(pid=0x0577)],
         index=index_from(tmp_path, YAML_WITH_BOOTLOADER_ID),
-        read_version=exploding_reader,
+        read_version=reader_must_not_run,
     )
     assert results[0].status is Status.IN_BOOTLOADER
     assert results[0].entry.name == "Razer Test Headset"
@@ -2934,7 +2936,7 @@ def test_generic_razer_bootloader_id_detected_without_index_entry(tmp_path):
     results = run_check(
         devices=[device(pid=0x110D)],
         index=index_from(tmp_path, YAML_WITH_FIRMWARE),
-        read_version=exploding_reader,
+        read_version=reader_must_not_run,
     )
     assert results[0].status is Status.IN_BOOTLOADER
 ```
