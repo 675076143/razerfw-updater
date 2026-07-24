@@ -1821,6 +1821,15 @@ def test_rejects_device_failure_status():
     transport = FakeTransport(responses=[response(1, 2, status=0x03)])
     with pytest.raises(DriverError, match="status"):
         KrakenDriver(transport).read_version()
+
+
+@pytest.mark.parametrize("raw", [bytes(0), bytes(50), bytes(89), bytes(91), bytes(200)])
+def test_rejects_wrong_length_response_without_crashing(raw):
+    """A truncated or over-long hidraw read must raise DriverError, never
+    IndexError (raw[88]) or ValueError (checksum() on a non-90-byte buffer)."""
+    transport = FakeTransport(responses=[raw])
+    with pytest.raises(DriverError, match="90-byte response"):
+        KrakenDriver(transport).read_version()
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1865,7 +1874,9 @@ class KrakenDriver(RazerDriver):
         self.transport.send_feature_report(request.pack())
         raw = self.transport.get_feature_report()
 
-        if len(raw) != 90 or raw[88] != checksum(raw):
+        if len(raw) != 90:
+            raise DriverError(f"expected a 90-byte response, got {len(raw)} bytes")
+        if raw[88] != checksum(raw):
             raise DriverError("response failed checksum validation")
 
         reply = RazerReport.unpack(raw)
@@ -1884,7 +1895,7 @@ class KrakenDriver(RazerDriver):
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/drivers/test_kraken.py -v`
-Expected: `6 passed`
+Expected: `11 passed`
 
 - [ ] **Step 5: Write the failing registry test**
 
@@ -1963,7 +1974,7 @@ def driver_for(name: str) -> type[RazerDriver]:
 - [ ] **Step 8: Run all driver tests to verify they pass**
 
 Run: `.venv/bin/pytest tests/drivers/ -v`
-Expected: `17 passed` (7 base + 6 kraken + 4 registry)
+Expected: `22 passed` (7 base + 11 kraken + 4 registry)
 
 - [ ] **Step 9: Commit**
 
@@ -2491,8 +2502,14 @@ def run_check(
     index: Index,
     read_version: VersionReader = read_version_over_hidraw,
 ) -> list[CheckResult]:
-    """Check every device. Never raises: a failure on one device becomes a
-    status on that row so it cannot hide the others."""
+    """Check every device, isolating per-device failures.
+
+    Every *expected* device-failure mode — a driver error, a transport/permission
+    error, or an unknown driver — becomes an UNREADABLE status row rather than
+    aborting the whole check, so one bad device can't hide the others. An
+    unexpected exception (a genuine bug) is deliberately NOT swallowed: it
+    propagates, and the CLI's top-level handler turns it into an error exit rather
+    than this function hiding it as "unreadable"."""
     results = []
     for device in devices:
         entry = resolve(index, device)
