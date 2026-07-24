@@ -277,3 +277,51 @@ def test_run_extract_downloads_then_extracts(tmp_path):
     assert calls["download"] == ("https://x.invalid/a.exe", "aa")
     assert calls["extract"][1] == ["headset"]
     assert result[0][0].role == "headset"
+
+
+def test_run_update_dry_run_stops_before_flash(tmp_path):
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    events = []
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=80, exercise_daemon=False,
+        download=lambda u, s, c: tmp_path / "a.exe",
+        extract=lambda e, d, b: [(b[0], d / "Resources/h.bin")],
+        stop=lambda: events.append("stop"), start=lambda: events.append("start"),
+    )
+    assert result.reached_flash_boundary is True
+    assert result.blocks == []
+    assert "stop" not in events  # exercise_daemon=False -> daemon untouched
+
+
+def test_run_update_blocks_stop_the_pipeline(tmp_path):
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0577", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    def exploding_download(*a):
+        raise AssertionError("must not download when a gate blocks")
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=10, exercise_daemon=False, download=exploding_download,
+        extract=lambda *a: [], stop=lambda: None, start=lambda: None,
+    )
+    assert result.reached_flash_boundary is False
+    assert any("battery" in b for b in result.blocks)

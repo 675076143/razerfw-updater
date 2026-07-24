@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 
 from razerfw.core.device import DetectedDevice
+from razerfw.core.preflight import gather_blocks
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
 from razerfw.drivers.registry import UnknownDriverError, driver_for
@@ -15,6 +16,7 @@ from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
 from razerfw.index.schema import Blob, FirmwareRelease, Index, IndexEntry
+from razerfw.openrazer.daemon import start_daemon, stop_daemon
 from razerfw.openrazer.dbus import firmware_from_dbus
 from razerfw.openrazer.sysfs import firmware_from_sysfs
 from razerfw.transport.base import TransportError
@@ -148,3 +150,53 @@ def run_extract(
     exe = download(release.url, release.sha256, cache_dir)
     dest = cache_dir / f"{release.sha256.lower()}.extracted"
     return extract(exe, dest, list(release.blobs))
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    blocks: list[str]
+    reached_flash_boundary: bool
+    message: str
+
+
+def run_update(
+    device: DetectedDevice,
+    entry: IndexEntry,
+    release: FirmwareRelease,
+    cache_dir: Path = DEFAULT_CACHE,
+    *,
+    allow_untested: bool,
+    battery_percent: int | None,
+    exercise_daemon: bool,
+    download=download_firmware,
+    extract=extract_firmware,
+    stop=None,
+    start=None,
+) -> UpdateResult:
+    """Run the full non-writing update pipeline, stopping at the flash boundary.
+
+    No code path here writes firmware. It runs the preflight gates; if any block,
+    it stops before touching the network. Otherwise it downloads + extracts
+    (checksums enforced in the fetch layer), optionally exercises the real daemon
+    stop/restart, and returns having reached -- but not crossed -- the flash step.
+    """
+    blocks = gather_blocks(entry, device, battery_percent, allow_untested)
+    if blocks:
+        return UpdateResult(blocks, reached_flash_boundary=False,
+                            message="preflight gates blocked the update")
+
+    exe = download(release.url, release.sha256, cache_dir)
+    dest = cache_dir / f"{release.sha256.lower()}.extracted"
+    extract(exe, dest, list(release.blobs))
+
+    if exercise_daemon:
+        (stop or stop_daemon)()
+        try:
+            pass  # the flash would happen here in phase 3
+        finally:
+            (start or start_daemon)()
+
+    return UpdateResult(
+        blocks=[], reached_flash_boundary=True,
+        message="all preflight gates passed; firmware flashing arrives in phase 3",
+    )

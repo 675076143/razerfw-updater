@@ -107,3 +107,17 @@ def test_extract_reports_when_no_firmware_known(monkeypatch, capsys):
     code = cli.main(["extract"])
     assert code == cli.EXIT_ERROR
     assert "no firmware known" in capsys.readouterr().out
+
+
+def test_update_without_dry_run_refuses(monkeypatch, capsys):
+    from pathlib import Path
+    from razerfw.cli import main as cli
+    from razerfw.core.device import DetectedDevice
+
+    monkeypatch.setattr(cli, "detect_devices", lambda: [
+        DetectedDevice(0x1532, 0x0576, "Razer BlackShark", Path("/dev/hidraw6"))
+    ])
+    code = cli.main(["update"])
+    captured = capsys.readouterr()
+    assert code == cli.EXIT_ERROR
+    assert "--dry-run" in captured.out + captured.err

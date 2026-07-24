@@ -1,7 +1,9 @@
 """razerfw command line interface.
 
-Phase 1 provides `check` only. It is strictly read-only and performs no
-network I/O — the index ships with the package.
+`check` is read-only and does no network I/O. `extract` downloads and unpacks a
+firmware blob (network, no device I/O). `update`/`recover` are the write path;
+in phase 2 they run the full safety pipeline under `--dry-run` only and never
+write firmware.
 """
 
 from __future__ import annotations
@@ -118,6 +120,50 @@ def _extract(selector: str | None) -> int:
     return EXIT_OK
 
 
+def _update(args) -> int:
+    from razerfw.core.session import run_update
+    from razerfw.index.resolver import resolve
+    from razerfw.openrazer.sysfs import battery_from_sysfs
+
+    if not args.dry_run:
+        print(
+            "razerfw update/recover does not flash in phase 2. Re-run with --dry-run "
+            "to exercise the full safety pipeline (no device is written).",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
+    index = load_shipped_index()
+    devices = detect_devices()
+    if not devices:
+        print("No Razer devices found.")
+        return EXIT_NO_DEVICES
+    device = _select_device(args.selector, devices)
+    if device is None:
+        return EXIT_ERROR
+    entry = resolve(index, device)
+    if entry is None or entry.latest is None:
+        print(f"{device.usb_id}: no firmware known in the index; nothing to flash.")
+        return EXIT_ERROR
+
+    result = run_update(
+        device, entry, entry.latest,
+        allow_untested=args.allow_untested,
+        battery_percent=battery_from_sysfs(device),
+        exercise_daemon=args.exercise_daemon,
+    )
+    if result.blocks:
+        print("Preflight blocked the update:")
+        for reason in result.blocks:
+            print(f"  - {reason}")
+        return EXIT_ATTENTION
+    # Surface the safety messaging the phase-3 interactive confirmation will gate on.
+    print(f"{entry.name}: firmware {str(entry.latest)} is available to flash.")
+    print("WARNING: flashing firmware can brick your device. No write is performed in phase 2.")
+    print(result.message)
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -128,12 +174,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
 
+    for name, helptext in (
+        ("update", "flash a device's firmware (phase 2: --dry-run pipeline only)"),
+        ("recover", "re-drive a flash on a bootloader-mode device (phase 2: --dry-run only)"),
+    ):
+        p = subparsers.add_parser(name, help=helptext)
+        p.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
+        p.add_argument("--dry-run", action="store_true", help="run the safety pipeline without flashing")
+        p.add_argument("--allow-untested", action="store_true", help="permit an 'untested' index entry")
+        p.add_argument("--exercise-daemon", action="store_true",
+                       help="actually stop/restart the OpenRazer daemon during the dry run")
+
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through
     try:
         if args.command == "check":
             return _check()
         if args.command == "extract":
             return _extract(args.selector)
+        if args.command in ("update", "recover"):
+            return _update(args)
         return EXIT_ERROR
     except Exception as exc:  # noqa: BLE001 - top-level guard: never dump a traceback at a user
         # run_check deliberately lets unexpected exceptions propagate; this is
