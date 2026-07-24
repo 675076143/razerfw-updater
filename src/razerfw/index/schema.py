@@ -111,6 +111,7 @@ class IndexEntry:
     bootloader_usb_id: str | None
     notes: str
     firmware: tuple[FirmwareRelease, ...]
+    flash_usb_id: str | None = None
 
     @property
     def latest(self) -> FirmwareRelease | None:
@@ -184,6 +185,7 @@ class Index:
             bootloader_usb_id=bootloader.lower() if bootloader else None,
             notes=_optional_str(raw, "notes", path, usb_id, default=""),
             firmware=releases,
+            flash_usb_id=_optional_str(raw, "flash_usb_id", path, usb_id, default=None),
         )
 
     @staticmethod
