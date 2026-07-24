@@ -4,60 +4,43 @@ from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
 from razerfw.drivers.kraken import KrakenDriver
 from razerfw.transport.base import FakeTransport
-from razerfw.transport.report import RazerReport
 
 
-def response(major, minor, status=0x02):
-    return RazerReport(
-        command_class=0x00, command_id=0x81, data_size=0x02,
-        arguments=bytes([major, minor]), status=status,
-    ).pack()
+def response(major, minor):
+    return bytes([0x04, major, minor]) + bytes(34)
 
 
-def test_reads_version():
-    transport = FakeTransport(responses=[response(1, 2)])
-    assert KrakenDriver(transport).read_version() == Version.parse("1.02")
+def driver(transport):
+    # inject a no-op sleep so tests do not actually wait 25ms
+    return KrakenDriver(transport, sleep=lambda _seconds: None)
 
 
-def test_renders_minor_zero_padded():
-    transport = FakeTransport(responses=[response(1, 2)])
-    assert str(KrakenDriver(transport).read_version()) == "1.02"
+def test_reads_version_from_bcd_bytes():
+    transport = FakeTransport(input_reports=[response(0x01, 0x00)])
+    assert driver(transport).read_version() == Version.parse("1.0")
 
 
-def test_sends_correct_command():
-    transport = FakeTransport(responses=[response(1, 2)])
-    KrakenDriver(transport).read_version()
-    sent = RazerReport.unpack(transport.sent[0])
-    assert sent.command_class == 0x00
-    assert sent.command_id == 0x81
-    assert sent.data_size == 0x02
+def test_renders_bytes_as_hex_like_openrazer():
+    transport = FakeTransport(input_reports=[response(0x02, 0x05)])
+    assert str(driver(transport).read_version()) == "2.5"
 
 
-def test_sends_drivers_transaction_id():
-    transport = FakeTransport(responses=[response(1, 2)])
-    driver = KrakenDriver(transport)
-    driver.read_version()
-    assert RazerReport.unpack(transport.sent[0]).transaction_id == driver.transaction_id
+def test_sends_the_firmware_request_output_report():
+    transport = FakeTransport(input_reports=[response(0x01, 0x00)])
+    driver(transport).read_version()
+    assert len(transport.sent_output) == 1
+    sent = transport.sent_output[0]
+    assert sent[0] == 0x04 and sent[1] == 0x20 and sent[3] == 0x00 and sent[4] == 0x30
 
 
-def test_rejects_response_with_bad_checksum():
-    corrupt = bytearray(response(1, 2))
-    corrupt[88] ^= 0xFF
-    transport = FakeTransport(responses=[bytes(corrupt)])
-    with pytest.raises(DriverError, match="checksum"):
-        KrakenDriver(transport).read_version()
+def test_waits_between_send_and_read():
+    delays = []
+    transport = FakeTransport(input_reports=[response(0x01, 0x00)])
+    KrakenDriver(transport, sleep=delays.append).read_version()
+    assert delays == [KrakenDriver._DELAY_S]
 
 
-def test_rejects_device_failure_status():
-    transport = FakeTransport(responses=[response(1, 2, status=0x03)])
-    with pytest.raises(DriverError, match="status"):
-        KrakenDriver(transport).read_version()
-
-
-@pytest.mark.parametrize("raw", [bytes(0), bytes(50), bytes(89), bytes(91), bytes(200)])
-def test_rejects_wrong_length_response_without_crashing(raw):
-    """A truncated or over-long hidraw read must raise DriverError, never
-    IndexError (raw[88]) or ValueError (checksum() on a non-90-byte buffer)."""
-    transport = FakeTransport(responses=[raw])
-    with pytest.raises(DriverError, match="90-byte response"):
-        KrakenDriver(transport).read_version()
+def test_rejects_short_response():
+    transport = FakeTransport(input_reports=[bytes([0x04])])
+    with pytest.raises(DriverError, match="at least 3 bytes"):
+        driver(transport).read_version()

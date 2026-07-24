@@ -208,13 +208,9 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     -> parsed Version. Bypassed by every other test's injected reader, so pin it."""
     from razerfw.core.session import read_version_over_hidraw
     from razerfw.transport.base import FakeTransport
-    from razerfw.transport.report import RazerReport
 
-    response = RazerReport(
-        command_class=0x00, command_id=0x81, data_size=0x02,
-        arguments=bytes([2, 5]), status=0x02,
-    ).pack()
-    fake = FakeTransport(responses=[response])
+    response = bytes([0x04, 0x02, 0x05]) + bytes(34)  # Kraken input report: report_id, major=0x02, minor=0x05
+    fake = FakeTransport(input_reports=[response])
     # HidrawTransport(path) is used as a context manager in read_version_over_hidraw;
     # FakeTransport already supports the context-manager protocol.
     monkeypatch.setattr("razerfw.core.session.HidrawTransport", lambda path: fake)
@@ -222,4 +218,4 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     index = index_from(tmp_path, YAML_NO_FIRMWARE)  # its device is 1532:0576, driver kraken
     entry = index.devices[0]
     version = read_version_over_hidraw(device(0x0576), entry)
-    assert version == Version.parse("2.05")
+    assert version == Version.parse("2.5")
