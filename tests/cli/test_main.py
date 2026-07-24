@@ -27,8 +27,11 @@ def result(status, current="1.02.00", latest="1.04.00"):
 def test_table_includes_device_name_and_versions():
     out = format_table([result(Status.OUTDATED)])
     assert "Razer Test Headset" in out
-    assert "1.02.00" in out
-    assert "1.04.00" in out
+    # Rendered via Version.padded(), which formats from parsed int components
+    # (not the raw string), so the source's zero-padded "1.02.00"/"1.04.00"
+    # normalizes to "1.2.0"/"1.4.0" -- consistent with the fix in Task 16.
+    assert "1.2.0" in out
+    assert "1.4.0" in out
     assert "outdated" in out
 
 
@@ -107,6 +110,23 @@ def test_extract_reports_when_no_firmware_known(monkeypatch, capsys):
     code = cli.main(["extract"])
     assert code == cli.EXIT_ERROR
     assert "no firmware known" in capsys.readouterr().out
+
+
+def test_table_renders_current_and_latest_at_same_width():
+    from razerfw.cli.main import format_table
+    from razerfw.core.session import CheckResult, Status
+    from razerfw.core.device import DetectedDevice
+    from razerfw.core.version import Version
+    from pathlib import Path
+
+    result = CheckResult(
+        device=DetectedDevice(0x1532, 0x0576, "Razer", Path("/dev/hidraw6")),
+        entry=None, current=Version.parse("1.0"), latest=Version.parse("1.0.0"),
+        status=Status.UP_TO_DATE,
+    )
+    table = format_table([result])
+    assert "1.0.0" in table
+    assert "1.0 " not in table.replace("1.0.0", "")  # no bare 2-component render
 
 
 def test_update_without_dry_run_refuses(monkeypatch, capsys):

@@ -58,3 +58,12 @@ def test_parse_none_returns_none():
 def test_absurdly_long_input_returns_none_rather_than_raising():
     """parse() must never raise. Python's int() rejects >4300-digit strings."""
     assert Version.parse("9" * 5000) is None
+
+
+def test_padded_renders_to_width():
+    assert Version.parse("1.0").padded(3) == "1.0.0"
+    assert Version.parse("1.0.0").padded(3) == "1.0.0"
+
+
+def test_padded_does_not_truncate_longer_versions():
+    assert Version.parse("1.2.3.4").padded(3) == "1.2.3.4"
