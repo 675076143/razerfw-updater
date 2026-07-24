@@ -5,13 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 from razerfw.core.device import DetectedDevice
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
 from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
+from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
-from razerfw.index.schema import Index, IndexEntry
+from razerfw.index.schema import Blob, FirmwareRelease, Index, IndexEntry
 from razerfw.openrazer.dbus import firmware_from_dbus
 from razerfw.openrazer.sysfs import firmware_from_sysfs
 from razerfw.transport.base import TransportError
@@ -130,3 +133,18 @@ def run_check(
         results.append(CheckResult(device, entry, current, latest, status))
 
     return results
+
+
+def run_extract(
+    release: FirmwareRelease,
+    cache_dir: Path = DEFAULT_CACHE,
+    download=download_firmware,
+    extract=extract_firmware,
+) -> list[tuple[Blob, Path]]:
+    """Download the release's .exe (verified) and extract+verify its blobs.
+
+    Injectable `download`/`extract` keep this testable without network or 7z.
+    """
+    exe = download(release.url, release.sha256, cache_dir)
+    dest = cache_dir / f"{release.sha256.lower()}.extracted"
+    return extract(exe, dest, list(release.blobs))

@@ -79,15 +79,61 @@ def _check() -> int:
     return EXIT_OK
 
 
+def _select_device(selector, devices):
+    """Pick one device by USB id or hidraw path. Returns None (after printing an
+    error to stderr) if the selector is ambiguous or matches nothing, so callers
+    keep the int-return exit-code contract."""
+    if selector is None:
+        if len(devices) == 1:
+            return devices[0]
+        print("error: multiple devices present; pass a USB id or /dev/hidrawN", file=sys.stderr)
+        return None
+    for device in devices:
+        if selector in (device.usb_id, str(device.hidraw_path)):
+            return device
+    print(f"error: no connected device matches {selector!r}", file=sys.stderr)
+    return None
+
+
+def _extract(selector: str | None) -> int:
+    from razerfw.core.session import run_extract
+    from razerfw.index.resolver import resolve
+
+    index = load_shipped_index()
+    devices = detect_devices()
+    if not devices:
+        print("No Razer devices found.")
+        return EXIT_NO_DEVICES
+    device = _select_device(selector, devices)
+    if device is None:
+        return EXIT_ERROR
+    entry = resolve(index, device)
+    if entry is None or entry.latest is None:
+        print(f"{device.usb_id}: no firmware known in the index; nothing to extract.")
+        return EXIT_ERROR
+    results = run_extract(entry.latest)
+    print(f"Extracted {len(results)} blob(s) for {entry.name}:")
+    for blob, path in results:
+        print(f"  {blob.role}: {path}")
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
 
+    extract_parser = subparsers.add_parser(
+        "extract", help="download and unpack a device's firmware blob (no device I/O)"
+    )
+    extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
+
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through
     try:
         if args.command == "check":
             return _check()
+        if args.command == "extract":
+            return _extract(args.selector)
         return EXIT_ERROR
     except Exception as exc:  # noqa: BLE001 - top-level guard: never dump a traceback at a user
         # run_check deliberately lets unexpected exceptions propagate; this is

@@ -92,3 +92,18 @@ def test_unexpected_error_becomes_clean_exit(monkeypatch, capsys):
     monkeypatch.setattr("razerfw.cli.main.run_check", boom)
     assert main(["check"]) == EXIT_ERROR
     assert "kaboom" in capsys.readouterr().err
+
+
+def test_extract_reports_when_no_firmware_known(monkeypatch, capsys):
+    """Use a PID absent from the shipped index so this stays stable after Task 17
+    lands a real firmware release for 1532:0576."""
+    from pathlib import Path
+    from razerfw.cli import main as cli
+    from razerfw.core.device import DetectedDevice
+
+    monkeypatch.setattr(cli, "detect_devices", lambda: [
+        DetectedDevice(0x1532, 0x0999, "Unknown Razer", Path("/dev/hidraw6"))
+    ])
+    code = cli.main(["extract"])
+    assert code == cli.EXIT_ERROR
+    assert "no firmware known" in capsys.readouterr().out

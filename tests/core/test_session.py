@@ -249,3 +249,31 @@ def test_layered_reader_falls_to_direct_when_openrazer_absent(monkeypatch):
     monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: None)
     monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
     assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("1.0")
+
+
+def test_run_extract_downloads_then_extracts(tmp_path):
+    from razerfw.core.session import run_extract
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"),
+        url="https://x.invalid/a.exe",
+        sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    calls = {}
+
+    def fake_download(url, sha, cache_dir):
+        calls["download"] = (url, sha)
+        return tmp_path / "a.exe"
+
+    def fake_extract(exe, dest, blobs):
+        calls["extract"] = (exe, [b.role for b in blobs])
+        return [(blobs[0], dest / "Resources/h.bin")]
+
+    result = run_extract(
+        release, cache_dir=tmp_path, download=fake_download, extract=fake_extract
+    )
+    assert calls["download"] == ("https://x.invalid/a.exe", "aa")
+    assert calls["extract"][1] == ["headset"]
+    assert result[0][0].role == "headset"
