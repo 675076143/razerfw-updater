@@ -20,6 +20,7 @@ from pathlib import Path
 
 from razerfw.core.device import DetectedDevice
 from razerfw.core.version import Version
+from razerfw.openrazer.version import parse_openrazer_version
 
 DEFAULT_SYSFS_ROOT = Path("/sys/class/hidraw")
 
@@ -41,5 +42,4 @@ def firmware_from_sysfs(
         # must not crash the whole check — this source just passes. (Same defensive
         # posture as core.detect for the same class of sysfs input.)
         return None
-    text = raw[1:] if raw[:1] in ("v", "V") else raw
-    return Version.parse(text)
+    return parse_openrazer_version(raw)
