@@ -778,6 +778,29 @@ def test_rejects_non_scalar_field_value(tmp_path):
     )
     with pytest.raises(IndexError_, match="must be a scalar"):
         Index.load(path)
+
+
+def test_rejects_non_string_version(tmp_path):
+    """An unquoted YAML version parses as a float and must not crash the loader."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        "      - version: 1.0\n"  # deliberately unquoted
+        '        url: "https://example.invalid/a.exe"\n        sha256: "aa"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_optional_field(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    notes: [a, b]\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
 ```
 
 Every `match=` above names a distinctive fragment of the real message rather than a
@@ -852,6 +875,37 @@ def _require_str(raw: object, key: str, path: Path, context: str) -> str:
             f"got {type(value).__name__}"
         )
     return str(value)
+
+
+def _optional_str(
+    raw: dict, key: str, path: Path, context: str, default: str | None
+) -> str | None:
+    """Like _require_str but the field may be absent. A present container value
+    is still rejected — a list where a string belongs is a mistake, not a default."""
+    if key not in raw or raw[key] is None:
+        return default
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, got {type(value).__name__}"
+        )
+    return str(value)
+
+
+def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
+    """Fetch a field that must be a list, defaulting an absent (None) value to [].
+
+    Deliberately checks `is None` rather than falsiness: `{}` is falsy but not a
+    list, and must still be rejected rather than silently coerced to [].
+    """
+    value = raw.get(key)
+    if value is None:
+        value = []
+    if not isinstance(value, list):
+        raise IndexError_(
+            f"{path}: {context}: {key!r} must be a list, got {type(value).__name__}"
+        )
+    return value
 
 
 class Trust(Enum):
@@ -944,75 +998,66 @@ class Index:
                 f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
             ) from exc
 
-        firmware_raw = raw.get("firmware")
-        if firmware_raw is None:
-            firmware_raw = []
-        if not isinstance(firmware_raw, list):
-            raise IndexError_(
-                f"{path}: {usb_id}: 'firmware' must be a list, "
-                f"got {type(firmware_raw).__name__}"
-            )
-
-        releases = []
-        for entry in firmware_raw:
-            if not isinstance(entry, dict):
-                raise IndexError_(
-                    f"{path}: {usb_id}: each firmware entry must be a mapping, "
-                    f"got {type(entry).__name__}"
-                )
-            parsed = Version.parse(entry.get("version"))
-            if parsed is None:
-                raise IndexError_(
-                    f"{path}: {usb_id}: unparseable firmware version {entry.get('version')!r}"
-                )
-            where = f"{usb_id} firmware {parsed}"
-
-            blobs_raw = entry.get("blobs")
-            if blobs_raw is None:
-                blobs_raw = []
-            if not isinstance(blobs_raw, list):
-                raise IndexError_(
-                    f"{path}: {where}: 'blobs' must be a list, "
-                    f"got {type(blobs_raw).__name__}"
-                )
-            blobs = []
-            for b in blobs_raw:
-                if not isinstance(b, dict):
-                    raise IndexError_(
-                        f"{path}: {where}: each blob must be a mapping, "
-                        f"got {type(b).__name__}"
-                    )
-                blobs.append(
-                    Blob(
-                        role=_require_str(b, "role", path, where),
-                        path=_require_str(b, "path", path, where),
-                        sha256=_require_str(b, "sha256", path, where),
-                    )
-                )
-            releases.append(
-                FirmwareRelease(
-                    version=parsed,
-                    url=_require_str(entry, "url", path, where),
-                    sha256=_require_str(entry, "sha256", path, where),
-                    blobs=tuple(blobs),
-                )
-            )
+        firmware_raw = _require_list(raw, "firmware", path, usb_id)
+        releases = tuple(Index._firmware(entry, path, usb_id) for entry in firmware_raw)
 
         return IndexEntry(
             name=_require_str(raw, "name", path, usb_id),
             usb_id=usb_id.lower(),
             driver=_require_str(raw, "driver", path, usb_id),
             trust=trust,
-            bootloader_usb_id=raw.get("bootloader_usb_id"),
-            notes=raw.get("notes", ""),
-            firmware=tuple(releases),
+            bootloader_usb_id=_optional_str(raw, "bootloader_usb_id", path, usb_id, default=None),
+            notes=_optional_str(raw, "notes", path, usb_id, default=""),
+            firmware=releases,
+        )
+
+    @staticmethod
+    def _firmware(entry: object, path: Path, usb_id: str) -> FirmwareRelease:
+        if not isinstance(entry, dict):
+            raise IndexError_(
+                f"{path}: {usb_id}: each firmware entry must be a mapping, "
+                f"got {type(entry).__name__}"
+            )
+
+        # `version` is the one required field that bypasses _require_str and goes
+        # straight to Version.parse, which assumes str | None. An unquoted YAML
+        # version (e.g. `version: 1.0`) parses as a float, so the type must be
+        # checked here rather than trusting parse() to reject it gracefully.
+        version_value = entry.get("version")
+        parsed = Version.parse(version_value) if isinstance(version_value, str) else None
+        if parsed is None:
+            raise IndexError_(
+                f"{path}: {usb_id}: unparseable firmware version {version_value!r}"
+            )
+        where = f"{usb_id} firmware {parsed}"
+
+        blobs_raw = _require_list(entry, "blobs", path, where)
+        blobs = tuple(Index._blob(b, path, where) for b in blobs_raw)
+
+        return FirmwareRelease(
+            version=parsed,
+            url=_require_str(entry, "url", path, where),
+            sha256=_require_str(entry, "sha256", path, where),
+            blobs=blobs,
+        )
+
+    @staticmethod
+    def _blob(b: object, path: Path, where: str) -> Blob:
+        if not isinstance(b, dict):
+            raise IndexError_(
+                f"{path}: {where}: each blob must be a mapping, got {type(b).__name__}"
+            )
+        return Blob(
+            role=_require_str(b, "role", path, where),
+            path=_require_str(b, "path", path, where),
+            sha256=_require_str(b, "sha256", path, where),
         )
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_schema.py -v`
-Expected: `19 passed`
+Expected: `21 passed`
 
 - [ ] **Step 5: Commit**
 
