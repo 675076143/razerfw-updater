@@ -1,0 +1,113 @@
+# CLAUDE.md
+
+Guidance for AI agents working in this repository.
+
+## What this project is
+
+**`razerfw`** — a Linux CLI that detects connected Razer peripherals, reports
+whether their firmware is outdated, and flashes updates. It exists because Razer
+ships Windows-only firmware updaters, Razer is not on LVFS/fwupd, and OpenRazer
+has no firmware write path.
+
+**Authoritative design:** `docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`.
+Read it before making architectural decisions. If code and spec disagree, that is
+a bug in one of them — resolve it explicitly, do not silently diverge.
+
+## Current state
+
+The repository contains **documentation only**. No code has been written yet.
+Phase 1 (read-only `check`) is the active work.
+
+Update this section when that stops being true.
+
+## Non-negotiable constraints
+
+These are safety and legal properties, not preferences. Do not relax them
+without the maintainer explicitly saying so in the conversation.
+
+1. **Never commit Razer firmware blobs or extracted `.exe` contents.** Firmware
+   is downloaded from Razer at runtime and cached outside the repo. Redistributing
+   it would block distro packaging and fwupd upstreaming.
+2. **No flag may skip checksum verification.** Not `--force`, not anything.
+3. **Never write a firmware blob whose sha256 is absent from the index.**
+4. **No auto-update, no background service, no daemon.** `razerfw` is one-shot
+   and user-initiated. A firmware flasher that runs unattended is a footgun.
+5. **`check` is read-only and performs no network I/O.** The index ships with the
+   package.
+6. **Do not add a dependency on OpenRazer.** Talk to `/dev/hidraw*` directly.
+   OpenRazer is treated as a *hazard* to gate against during flashing, not a
+   dependency.
+
+## Hardware context
+
+The only Razer device available for development is a **Razer BlackShark V3 Pro
+USB (`1532:0576`)**, a wireless headset:
+
+- Composite device. Interfaces 0–4 are USB Audio Class; **interface 5 is HID**
+  and is the control channel. Currently `/dev/hidraw6`.
+- OpenRazer's `razerkraken` driver is bound to it, and the daemon polls it. A
+  poll landing mid-flash could corrupt the write.
+- Wireless headsets typically carry **two** firmware images (headset + dongle).
+- **It is the maintainer's daily-driver audio device. There is no sacrificial
+  test unit.** Assume any write to it is high-stakes.
+
+Corollary: prefer designs that are developable and testable *without* writing to
+hardware. Never run a command that writes to the device without explicit
+per-instance confirmation.
+
+## Environment notes
+
+- Present: `python3`, `cargo`/`rustc`, `7z`, `innoextract`, `tshark`, `qemu`,
+  `wine`, `fwupdmgr` (2.1.6).
+- Missing, needed later: `dotnet` (for `ilspycmd`), `dfu-util`.
+- The user is **not** in the `openrazer` group, so OpenRazer's sysfs attributes
+  (`0440 root:openrazer`) are unreadable without sudo. Don't build on them.
+- `fwupdmgr get-devices` reports zero Razer devices. Expected — that's the gap.
+
+## Open questions
+
+Keep this list current. Answering these changes the design.
+
+- **Does the Razer bootloader present a standard USB DFU interface** (class
+  `0xFE`, subclass `0x01`) or a proprietary HID protocol? Answerable with
+  `lsusb -v` against a device in bootloader mode. If DFU, the flashing layer
+  shrinks dramatically. **Highest-leverage unknown.**
+- What USB PID does the BlackShark V3 Pro present in bootloader mode?
+  (`bootloader_usb_id` is `null` in the index.)
+- Are Razer's updaters for this device family managed .NET (decompilable) or
+  native (Ghidra)?
+
+## Conventions
+
+- Python, CLI-first. Core logic lives in importable modules; `cli/` is a thin
+  layer over them so everything is testable without spawning a process.
+- One module per device family under `drivers/`, implementing the `RazerDriver`
+  ABC. Adding hardware support should mean one new module plus one index entry
+  and no other changes. If it doesn't, the abstraction is wrong.
+- Tests do not require hardware. Recorded usbmon captures are committed as
+  fixtures and replayed through a mock transport.
+- Commit messages: imperative subject, body explaining *why*.
+
+## Maintaining this file
+
+**This file is meant to be edited by agents.** Any agent may add, update, or
+remove entries here as the project changes. It is loaded into every agent's
+context, so treat it as a shared working memory with a strict budget.
+
+Do:
+
+- Update **Current state** whenever a phase completes or the structure changes.
+- Move items out of **Open questions** as they get answered, recording the answer
+  where it belongs (usually the spec, sometimes here).
+- Add a constraint when a mistake is made that future agents should not repeat —
+  with the reason, not just the rule.
+- Correct anything you discover is stale. A wrong CLAUDE.md is worse than a thin
+  one, because agents trust it.
+
+Don't:
+
+- Duplicate the spec. Link to it. This file is orientation; the spec is truth.
+- Record transient state (what you're working on right now, one-off command
+  output, conversation context).
+- Let it sprawl. If a section is getting long, it probably belongs in `docs/`
+  with a one-line pointer here.
