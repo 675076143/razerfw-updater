@@ -1,0 +1,225 @@
+from pathlib import Path
+
+import pytest
+
+from razerfw.core.device import DetectedDevice
+from razerfw.core.session import Status, run_check
+from razerfw.core.version import Version
+from razerfw.drivers.base import DriverError
+from razerfw.index.schema import Index
+
+YAML_WITH_FIRMWARE = """
+schema_version: 1
+devices:
+  - name: "Razer Test Headset"
+    usb_id: "1532:0576"
+    driver: kraken
+    trust: untested
+    firmware:
+      - version: "1.04.00"
+        url: "https://example.invalid/a.exe"
+        sha256: "aa"
+        blobs: []
+"""
+
+YAML_NO_FIRMWARE = """
+schema_version: 1
+devices:
+  - name: "Razer Test Headset"
+    usb_id: "1532:0576"
+    driver: kraken
+    trust: untested
+    firmware: []
+"""
+
+
+def index_from(tmp_path, text):
+    path = tmp_path / "devices.yaml"
+    path.write_text(text)
+    return Index.load(path)
+
+
+def device(pid=0x0576):
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=pid, name="Razer Test Headset",
+        hidraw_path=Path("/dev/hidraw6"),
+    )
+
+
+def reader(version):
+    return lambda _device, _entry: version
+
+
+def failing_reader(_device, _entry):
+    raise DriverError("device did not respond")
+
+
+def exploding_reader(_device, _entry):
+    raise ValueError("a bug, not a device-failure mode")
+
+
+def test_reports_outdated(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.OUTDATED
+    assert results[0].latest == Version.parse("1.04.00")
+
+
+def test_reports_up_to_date(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.04.00")),
+    )
+    assert results[0].status is Status.UP_TO_DATE
+
+
+def test_newer_than_index_is_up_to_date(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("2.00.00")),
+    )
+    assert results[0].status is Status.UP_TO_DATE
+
+
+def test_no_index_entry(tmp_path):
+    results = run_check(
+        devices=[device(pid=0xFFFF)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.UNKNOWN_DEVICE
+
+
+def test_entry_without_firmware_reports_no_firmware_known(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_NO_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.NO_FIRMWARE_KNOWN
+
+
+def test_unreadable_version_is_unreadable_not_up_to_date(tmp_path):
+    """A device we cannot talk to must never be reported as current."""
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=failing_reader,
+    )
+    assert results[0].status is Status.UNREADABLE
+    assert results[0].current is None
+
+
+def test_unexpected_exception_propagates_not_swallowed(tmp_path):
+    """run_check isolates the *expected* device-failure modes only. An unexpected
+    exception is a bug and must propagate to the CLI's top-level handler, not be
+    hidden as UNREADABLE. If someone broadens the except to bare Exception, this
+    fails — and the CLI's error path would silently become dead code."""
+    with pytest.raises(ValueError, match="a bug"):
+        run_check(
+            devices=[device()],
+            index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+            read_version=exploding_reader,
+        )
+
+
+def test_one_failing_device_does_not_hide_others(tmp_path):
+    def flaky(dev, _entry):
+        if dev.product_id == 0x0576:
+            raise DriverError("nope")
+        return Version.parse("1.04.00")
+
+    results = run_check(
+        devices=[device(), device(pid=0x0001)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=flaky,
+    )
+    assert len(results) == 2
+    assert {r.status for r in results} == {Status.UNREADABLE, Status.UNKNOWN_DEVICE}
+
+
+YAML_WITH_BOOTLOADER_ID = """
+schema_version: 1
+devices:
+  - name: "Razer Test Headset"
+    usb_id: "1532:0576"
+    driver: kraken
+    trust: untested
+    bootloader_usb_id: "1532:0577"
+    firmware: []
+"""
+
+
+def reader_must_not_run(_device, _entry):
+    # Named distinctly from exploding_reader (already defined for the propagation
+    # test) to avoid silently redefining it in this same module.
+    raise AssertionError("must not query a device that is in bootloader mode")
+
+
+def test_device_matching_bootloader_id_reports_in_bootloader(tmp_path):
+    results = run_check(
+        devices=[device(pid=0x0577)],
+        index=index_from(tmp_path, YAML_WITH_BOOTLOADER_ID),
+        read_version=reader_must_not_run,
+    )
+    assert results[0].status is Status.IN_BOOTLOADER
+    assert results[0].entry.name == "Razer Test Headset"
+
+
+def test_generic_razer_bootloader_id_detected_without_index_entry(tmp_path):
+    results = run_check(
+        devices=[device(pid=0x110D)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader_must_not_run,
+    )
+    assert results[0].status is Status.IN_BOOTLOADER
+
+
+def test_layered_reader_prefers_openrazer_over_hidraw(monkeypatch, tmp_path):
+    """When OpenRazer can supply the version, the layered reader uses it and does
+    NOT fall through to a direct hidraw read."""
+    from razerfw.core import session
+
+    monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: Version.parse("3.01"))
+
+    def hidraw_must_not_run(dev, ent):
+        raise AssertionError("hidraw must not be reached when OpenRazer answered")
+
+    monkeypatch.setattr(session, "read_version_over_hidraw", hidraw_must_not_run)
+    assert session.read_version_layered(device(), object()) == Version.parse("3.01")
+
+
+def test_layered_reader_falls_back_to_hidraw_when_openrazer_silent(monkeypatch):
+    """When OpenRazer can't help (returns None), fall through to the hidraw read."""
+    from razerfw.core import session
+
+    monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: None)
+    monkeypatch.setattr(session, "read_version_over_hidraw", lambda dev, ent: Version.parse("1.00"))
+    assert session.read_version_layered(device(), object()) == Version.parse("1.00")
+
+
+def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypatch):
+    """The real production reader: index driver-name -> driver class -> transport
+    -> parsed Version. Bypassed by every other test's injected reader, so pin it."""
+    from razerfw.core.session import read_version_over_hidraw
+    from razerfw.transport.base import FakeTransport
+    from razerfw.transport.report import RazerReport
+
+    response = RazerReport(
+        command_class=0x00, command_id=0x81, data_size=0x02,
+        arguments=bytes([2, 5]), status=0x02,
+    ).pack()
+    fake = FakeTransport(responses=[response])
+    # HidrawTransport(path) is used as a context manager in read_version_over_hidraw;
+    # FakeTransport already supports the context-manager protocol.
+    monkeypatch.setattr("razerfw.core.session.HidrawTransport", lambda path: fake)
+
+    index = index_from(tmp_path, YAML_NO_FIRMWARE)  # its device is 1532:0576, driver kraken
+    entry = index.devices[0]
+    version = read_version_over_hidraw(device(0x0576), entry)
+    assert version == Version.parse("2.05")

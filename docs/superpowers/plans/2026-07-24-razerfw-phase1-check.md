@@ -197,7 +197,35 @@ def test_equality_ignores_zero_padding_differences():
 @pytest.mark.parametrize("older,newer", [("1.0.0", "1.0.1"), ("1.0.9", "1.1.0"), ("0.9", "1.0")])
 def test_ordering(older, newer):
     assert Version.parse(older) < Version.parse(newer)
+
+
+def test_equal_versions_have_equal_hash():
+    assert hash(Version.parse("1.2")) == hash(Version.parse("1.2.0")) == hash(Version.parse("1.2.0.0"))
+
+
+def test_version_usable_as_set_member():
+    assert len({Version.parse("1.2"), Version.parse("1.2.0")}) == 1
+
+
+def test_version_usable_as_dict_key():
+    lookup = {Version.parse("1.2.0"): "found"}
+    assert lookup[Version.parse("1.2")] == "found"
+
+
+def test_parse_none_returns_none():
+    assert Version.parse(None) is None
+
+
+def test_absurdly_long_input_returns_none_rather_than_raising():
+    """parse() must never raise. Python's int() rejects >4300-digit strings."""
+    assert Version.parse("9" * 5000) is None
 ```
+
+The last five tests pin the properties this module exists to guarantee. `__hash__` is
+hand-written, so without them a later "simplification" to `hash(self.components)` would
+silently break dict/set lookups with no failing test. And `parse()` returning `Optional`
+is the module's whole contract — the index loader in Task 4 feeds it values straight from
+a YAML file, so an exception escaping from `int()` is a real crash path, not a hypothetical.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -217,7 +245,7 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
-_PATTERN = re.compile(r"^\d+(\.\d+)*$")
+_PATTERN = re.compile(r"^\d+(\.\d+)*$", re.ASCII)
 
 
 def _pad(a: tuple[int, ...], b: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -243,7 +271,14 @@ class Version:
         text = text.strip()
         if not _PATTERN.match(text):
             return None
-        return cls(components=tuple(int(p) for p in text.split(".")), raw=text)
+        try:
+            components = tuple(int(p) for p in text.split("."))
+        except ValueError:
+            # Backstop, not a replacement for the regex gate above: int()
+            # rejects absurdly long digit strings (Python's integer-string
+            # conversion limit). parse() must never raise.
+            return None
+        return cls(components=components, raw=text)
 
     def __str__(self) -> str:
         return self.raw
@@ -254,7 +289,7 @@ class Version:
         left, right = _pad(self.components, other.components)
         return left == right
 
-    def __lt__(self, other: Version) -> bool:
+    def __lt__(self, other: object) -> bool:
         if not isinstance(other, Version):
             return NotImplemented
         left, right = _pad(self.components, other.components)
@@ -270,7 +305,7 @@ class Version:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_version.py -v`
-Expected: all pass (12 tests including parametrized cases)
+Expected: `14 passed` (11 plain tests + 1 parametrized test with 3 cases)
 
 - [ ] **Step 5: Commit**
 
@@ -299,7 +334,7 @@ Create `tests/transport/__init__.py` (empty) and `tests/transport/test_report.py
 ```python
 import pytest
 
-from razerfw.transport.report import REPORT_SIZE, RazerReport, checksum
+from razerfw.transport.report import ARGUMENTS_SIZE, REPORT_SIZE, RazerReport, checksum
 
 
 def test_packed_report_is_90_bytes():
@@ -342,11 +377,26 @@ def test_pack_sets_checksum_byte():
     assert raw[88] == checksum(raw)
 
 
+def test_checksum_rejects_wrong_length():
+    with pytest.raises(ValueError, match="90"):
+        checksum(bytes(50))
+
+
 def test_arguments_are_zero_padded_to_80_bytes():
     report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=b"\x01")
     raw = report.pack()
     assert raw[8] == 0x01
     assert raw[9:88] == bytes(79)
+
+
+def test_arguments_normalised_to_80_bytes_on_construction():
+    report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=b"\x01")
+    assert len(report.arguments) == ARGUMENTS_SIZE
+
+
+def test_exactly_80_bytes_of_arguments_accepted():
+    report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=bytes(80))
+    assert len(report.pack()) == REPORT_SIZE
 
 
 def test_arguments_longer_than_80_bytes_rejected():
@@ -365,6 +415,15 @@ def test_unpack_roundtrips():
     assert restored.data_size == 0x02
     assert restored.transaction_id == 0x1F
     assert restored.arguments[:2] == bytes([0x01, 0x02])
+
+
+def test_unpack_preserves_every_field():
+    original = RazerReport(
+        command_class=0x03, command_id=0x0A, data_size=0x05,
+        arguments=bytes(range(80)), transaction_id=0x1F,
+        status=0x01, remaining_packets=0xBEEF, protocol_type=0x02,
+    )
+    assert RazerReport.unpack(original.pack()) == original
 
 
 def test_unpack_rejects_wrong_length():
@@ -394,27 +453,29 @@ Layout mirrors OpenRazer's `struct razer_report`:
     [6]     command_class
     [7]     command_id
     [8:88]  arguments (80 bytes, zero-padded)
-    [88]    crc
+    [88]    checksum
     [89]    reserved
 """
 
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 REPORT_SIZE = 90
 ARGUMENTS_SIZE = 80
 _STRUCT = struct.Struct(">BBHBBBB80sBB")
 
 # Checksum covers these byte indices, inclusive of start, exclusive of stop.
-_CRC_START, _CRC_STOP = 2, 88
+_CHECKSUM_START, _CHECKSUM_STOP = 2, 88
 
 
 def checksum(raw: bytes) -> int:
     """XOR of report bytes 2..87. Matches OpenRazer's razer_calculate_crc()."""
+    if len(raw) != REPORT_SIZE:
+        raise ValueError(f"report must be exactly {REPORT_SIZE} bytes, got {len(raw)}")
     result = 0
-    for byte in raw[_CRC_START:_CRC_STOP]:
+    for byte in raw[_CHECKSUM_START:_CHECKSUM_STOP]:
         result ^= byte
     return result
 
@@ -430,11 +491,14 @@ class RazerReport:
     remaining_packets: int = 0x0000
     protocol_type: int = 0x00
 
-    def pack(self) -> bytes:
+    def __post_init__(self) -> None:
         if len(self.arguments) > ARGUMENTS_SIZE:
             raise ValueError(
                 f"arguments must be at most {ARGUMENTS_SIZE} bytes, got {len(self.arguments)}"
             )
+        object.__setattr__(self, "arguments", self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"))
+
+    def pack(self) -> bytes:
         raw = _STRUCT.pack(
             self.status,
             self.transaction_id,
@@ -443,11 +507,11 @@ class RazerReport:
             self.data_size,
             self.command_class,
             self.command_id,
-            self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"),
-            0x00,  # crc placeholder
+            self.arguments,
+            0x00,  # checksum placeholder
             0x00,  # reserved
         )
-        return raw[:88] + bytes([checksum(raw)]) + raw[89:]
+        return raw[:_CHECKSUM_STOP] + bytes([checksum(raw)]) + raw[_CHECKSUM_STOP + 1 :]
 
     @classmethod
     def unpack(cls, raw: bytes) -> RazerReport:
@@ -465,15 +529,17 @@ class RazerReport:
             remaining_packets=remaining,
             protocol_type=protocol,
         )
-
-    def checksum_valid(self, raw: bytes) -> bool:
-        return len(raw) == REPORT_SIZE and raw[88] == checksum(raw)
 ```
+
+Note there is deliberately no `checksum_valid()` helper. Validating a *received*
+report is the driver's concern (Task 10 does it with the module-level `checksum()`),
+and an instance method that ignores `self` to validate someone else's bytes would be
+a confused API. Keep this module to framing only.
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/transport/test_report.py -v`
-Expected: `8 passed`
+Expected: `12 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -548,7 +614,7 @@ def test_latest_returns_highest_version_not_last_listed(tmp_path):
 def test_rejects_unknown_schema_version(tmp_path):
     path = tmp_path / "devices.yaml"
     path.write_text("schema_version: 99\ndevices: []\n")
-    with pytest.raises(IndexError_, match="schema_version"):
+    with pytest.raises(IndexError_, match="unsupported schema_version"):
         Index.load(path)
 
 
@@ -558,7 +624,7 @@ def test_rejects_malformed_usb_id(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "nope"\n'
         "    driver: mouse\n    trust: untested\n    firmware: []\n"
     )
-    with pytest.raises(IndexError_, match="usb_id"):
+    with pytest.raises(IndexError_, match="malformed usb_id"):
         Index.load(path)
 
 
@@ -568,7 +634,7 @@ def test_rejects_unknown_trust_value(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: totally-fine\n    firmware: []\n"
     )
-    with pytest.raises(IndexError_, match="trust"):
+    with pytest.raises(IndexError_, match="unknown trust"):
         Index.load(path)
 
 
@@ -580,7 +646,7 @@ def test_rejects_unparseable_firmware_version(tmp_path):
         '      - version: "not-a-version"\n        url: "https://example.invalid/a.exe"\n'
         '        sha256: "aa"\n        blobs: []\n'
     )
-    with pytest.raises(IndexError_, match="version"):
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
         Index.load(path)
 
 
@@ -591,7 +657,163 @@ def test_entry_with_no_firmware_has_no_latest(tmp_path):
         "    driver: mouse\n    trust: untested\n    firmware: []\n"
     )
     assert Index.load(path).devices[0].latest is None
+
+
+def test_missing_required_field_names_the_field(tmp_path):
+    """A contributor who omits a key must get an actionable error, not a KeyError."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="missing required field 'name'"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_document(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("- just\n- a\n- list\n")
+    with pytest.raises(IndexError_, match="top-level document must be a mapping"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_device_entry(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices:\n  - just-a-string\n")
+    with pytest.raises(IndexError_, match="each device entry must be a mapping"):
+        Index.load(path)
+
+
+def test_rejects_missing_devices_key(tmp_path):
+    """A missing `devices:` key is an editing mistake, not an empty index."""
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\n")
+    with pytest.raises(IndexError_, match="missing required top-level"):
+        Index.load(path)
+
+
+def test_rejects_non_list_devices(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices: not-a-list\n")
+    with pytest.raises(IndexError_, match="'devices' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_list_firmware(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: not-a-list\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_list_blobs(tmp_path):
+    """Forgetting the '- ' on a single blob is a plausible hand-editing slip."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          role: main\n          path: "x"\n          sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_blob(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n          - "path role sha256"\n'
+    )
+    with pytest.raises(IndexError_, match="each blob must be a mapping"):
+        Index.load(path)
+
+
+def test_require_str_rejects_non_mapping_directly(tmp_path):
+    """_require_str must not rely on callers having type-checked for it."""
+    from razerfw.index.schema import _require_str
+
+    with pytest.raises(IndexError_, match="expected a mapping"):
+        _require_str("not-a-dict", "role", tmp_path / "devices.yaml", "ctx")
+
+
+def test_rejects_empty_mapping_firmware(tmp_path):
+    """`or []` would coerce a wrong-type falsy value before the list check runs."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: {}\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_empty_mapping_blobs(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs: {}\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_field_value(tmp_path):
+    """A list where a string belongs must not silently stringify."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          - role: [a, b]\n            path: "x"\n            sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
+
+
+def test_rejects_non_string_version(tmp_path):
+    """An unquoted YAML version parses as a float and must not crash the loader."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        "      - version: 1.0\n"  # deliberately unquoted
+        '        url: "https://example.invalid/a.exe"\n        sha256: "aa"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_optional_field(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    notes: [a, b]\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
 ```
+
+Every `match=` above names a distinctive fragment of the real message rather than a
+bare keyword. That is deliberate: `pytest.raises(match=...)` regex-searches the whole
+stringified exception, which includes the file path, and pytest names the `tmp_path`
+directory after the test function. A bare `match="trust"` therefore matches
+`.../test_rejects_unknown_trust_val0/` and passes even if the loader raises a totally
+wrong message. Each replacement contains a space or a quote so it cannot match a path.
+
+The last three tests exist because `devices.yaml` is edited by hand by contributors
+adding hardware. Every malformed-input path must surface as `IndexError_`, because
+that is the only exception the CLI catches — anything else reaches the user as an
+unhandled traceback.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -627,6 +849,63 @@ _USB_ID = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$")
 class IndexError_(Exception):
     """Raised when the index file is malformed. Named with a trailing underscore
     to avoid shadowing the builtin IndexError."""
+
+
+def _require_str(raw: object, key: str, path: Path, context: str) -> str:
+    """Fetch a required string field, naming what is missing and where.
+
+    devices.yaml is community-maintained, so a contributor who omits a field
+    must get an actionable message. Direct indexing would raise a bare
+    KeyError, which the CLI does not catch — it only handles IndexError_.
+
+    Takes `object` rather than `dict` deliberately: `key not in raw` is generic
+    containment and can spuriously succeed on a string, so this must reject
+    non-mappings itself rather than trusting callers to have checked.
+    """
+    if not isinstance(raw, dict):
+        raise IndexError_(
+            f"{path}: {context}: expected a mapping, got {type(raw).__name__}"
+        )
+    if key not in raw:
+        raise IndexError_(f"{path}: {context}: missing required field {key!r}")
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, "
+            f"got {type(value).__name__}"
+        )
+    return str(value)
+
+
+def _optional_str(
+    raw: dict, key: str, path: Path, context: str, default: str | None
+) -> str | None:
+    """Like _require_str but the field may be absent. A present container value
+    is still rejected — a list where a string belongs is a mistake, not a default."""
+    if key not in raw or raw[key] is None:
+        return default
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, got {type(value).__name__}"
+        )
+    return str(value)
+
+
+def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
+    """Fetch a field that must be a list, defaulting an absent (None) value to [].
+
+    Deliberately checks `is None` rather than falsiness: `{}` is falsy but not a
+    list, and must still be rejected rather than silently coerced to [].
+    """
+    value = raw.get(key)
+    if value is None:
+        value = []
+    if not isinstance(value, list):
+        raise IndexError_(
+            f"{path}: {context}: {key!r} must be a list, got {type(value).__name__}"
+        )
+    return value
 
 
 class Trust(Enum):
@@ -679,16 +958,34 @@ class Index:
         except yaml.YAMLError as exc:
             raise IndexError_(f"{path}: invalid YAML: {exc}") from exc
 
+        if not isinstance(data, dict):
+            raise IndexError_(
+                f"{path}: top-level document must be a mapping, got {type(data).__name__}"
+            )
+
         version = data.get("schema_version")
         if version != SCHEMA_VERSION:
             raise IndexError_(
                 f"{path}: unsupported schema_version {version!r}, expected {SCHEMA_VERSION}"
             )
 
-        return cls(devices=tuple(cls._entry(raw, path) for raw in data.get("devices") or []))
+        devices = data.get("devices")
+        if devices is None:
+            raise IndexError_(f"{path}: missing required top-level 'devices' key")
+        if not isinstance(devices, list):
+            raise IndexError_(
+                f"{path}: 'devices' must be a list, got {type(devices).__name__}"
+            )
+
+        return cls(devices=tuple(cls._entry(raw, path) for raw in devices))
 
     @staticmethod
-    def _entry(raw: dict, path: Path) -> IndexEntry:
+    def _entry(raw: object, path: Path) -> IndexEntry:
+        if not isinstance(raw, dict):
+            raise IndexError_(
+                f"{path}: each device entry must be a mapping, got {type(raw).__name__}"
+            )
+
         usb_id = str(raw.get("usb_id", ""))
         if not _USB_ID.match(usb_id):
             raise IndexError_(f"{path}: malformed usb_id {usb_id!r}, expected 'vvvv:pppp'")
@@ -701,40 +998,66 @@ class Index:
                 f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
             ) from exc
 
-        releases = []
-        for entry in raw.get("firmware") or []:
-            parsed = Version.parse(entry.get("version"))
-            if parsed is None:
-                raise IndexError_(
-                    f"{path}: {usb_id}: unparseable firmware version {entry.get('version')!r}"
-                )
-            releases.append(
-                FirmwareRelease(
-                    version=parsed,
-                    url=entry["url"],
-                    sha256=entry["sha256"],
-                    blobs=tuple(
-                        Blob(role=b["role"], path=b["path"], sha256=b["sha256"])
-                        for b in entry.get("blobs") or []
-                    ),
-                )
-            )
+        firmware_raw = _require_list(raw, "firmware", path, usb_id)
+        releases = tuple(Index._firmware(entry, path, usb_id) for entry in firmware_raw)
 
         return IndexEntry(
-            name=raw["name"],
+            name=_require_str(raw, "name", path, usb_id),
             usb_id=usb_id.lower(),
-            driver=raw["driver"],
+            driver=_require_str(raw, "driver", path, usb_id),
             trust=trust,
-            bootloader_usb_id=raw.get("bootloader_usb_id"),
-            notes=raw.get("notes", ""),
-            firmware=tuple(releases),
+            bootloader_usb_id=_optional_str(raw, "bootloader_usb_id", path, usb_id, default=None),
+            notes=_optional_str(raw, "notes", path, usb_id, default=""),
+            firmware=releases,
+        )
+
+    @staticmethod
+    def _firmware(entry: object, path: Path, usb_id: str) -> FirmwareRelease:
+        if not isinstance(entry, dict):
+            raise IndexError_(
+                f"{path}: {usb_id}: each firmware entry must be a mapping, "
+                f"got {type(entry).__name__}"
+            )
+
+        # `version` is the one required field that bypasses _require_str and goes
+        # straight to Version.parse, which assumes str | None. An unquoted YAML
+        # version (e.g. `version: 1.0`) parses as a float, so the type must be
+        # checked here rather than trusting parse() to reject it gracefully.
+        version_value = entry.get("version")
+        parsed = Version.parse(version_value) if isinstance(version_value, str) else None
+        if parsed is None:
+            raise IndexError_(
+                f"{path}: {usb_id}: unparseable firmware version {version_value!r}"
+            )
+        where = f"{usb_id} firmware {parsed}"
+
+        blobs_raw = _require_list(entry, "blobs", path, where)
+        blobs = tuple(Index._blob(b, path, where) for b in blobs_raw)
+
+        return FirmwareRelease(
+            version=parsed,
+            url=_require_str(entry, "url", path, where),
+            sha256=_require_str(entry, "sha256", path, where),
+            blobs=blobs,
+        )
+
+    @staticmethod
+    def _blob(b: object, path: Path, where: str) -> Blob:
+        if not isinstance(b, dict):
+            raise IndexError_(
+                f"{path}: {where}: each blob must be a mapping, got {type(b).__name__}"
+            )
+        return Blob(
+            role=_require_str(b, "role", path, where),
+            path=_require_str(b, "path", path, where),
+            sha256=_require_str(b, "sha256", path, where),
         )
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_schema.py -v`
-Expected: `7 passed`
+Expected: `21 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -747,7 +1070,7 @@ git commit -m "feat: add metadata index schema with validation"
 
 ### Task 5: Seed the shipped index
 
-The BlackShark entry deliberately has an **empty** `firmware` list. We do not yet know a real download URL or checksum, and inventing one would be worse than admitting we don't know — `check` will report `no firmware known` rather than a fabricated "up to date".
+The BlackShark is seeded with **two** entries — `1532:0576` (USB-cable mode) and `1532:0577` (2.4 GHz wireless dongle) — the same physical headset under two USB product IDs, discovered on real hardware during implementation. Both carry an **empty** `firmware` list. We do not yet know a real download URL or checksum, and inventing one would be worse than admitting we don't know — `check` will report `no firmware known` rather than a fabricated "up to date".
 
 **Files:**
 - Create: `src/razerfw/index/devices.yaml`
@@ -777,6 +1100,16 @@ def test_blackshark_v3_pro_present():
     entry = next(d for d in index.devices if d.usb_id == "1532:0576")
     assert entry.driver == "kraken"
     assert entry.trust is Trust.UNTESTED
+
+
+def test_blackshark_recognised_in_both_usb_and_wireless_modes():
+    """The BlackShark V3 Pro presents 1532:0576 on its USB cable and 1532:0577
+    on the wireless dongle. Both must be recognised so `check` never reports the
+    headset as unknown just because it is on the dongle."""
+    by_id = {d.usb_id: d for d in Index.load(shipped_path()).devices}
+    assert "1532:0576" in by_id, "USB-cable PID missing"
+    assert "1532:0577" in by_id, "wireless-dongle PID missing"
+    assert by_id["1532:0576"].driver == by_id["1532:0577"].driver == "kraken"
 
 
 def test_no_device_claims_verified_without_firmware():
@@ -809,24 +1142,41 @@ Create `src/razerfw/index/devices.yaml`:
 #   maintainer-verified - a maintainer flashed it and confirmed the result
 #
 # Never raise a trust tier without evidence. Never commit firmware blobs.
+#
+# Some Razer devices present different USB product IDs depending on how they
+# are connected. The BlackShark V3 Pro enumerates as 1532:0576 over its USB
+# cable ("BlackShark V3 Pro USB") and 1532:0577 on the 2.4 GHz wireless dongle
+# ("BlackShark V3 Pro"). Both are the same headset and both must be recognised
+# by `check`, but firmware is flashed over the USB cable only (the 0576 PID).
 schema_version: 1
 devices:
-  - name: "Razer BlackShark V3 Pro"
+  - name: "Razer BlackShark V3 Pro (USB)"
     usb_id: "1532:0576"
     driver: kraken
     trust: untested
     bootloader_usb_id: null   # unknown until observed in bootloader mode
     notes: >-
-      Wireless headset. Interfaces 0-4 are USB Audio Class; interface 5 is the
-      HID control channel. Two firmware images expected (headset + dongle).
-      Flash over USB cable only.
+      Wireless headset in USB-cable mode. Interfaces 0-4 are USB Audio Class;
+      interface 5 is the HID control channel. Two firmware images expected
+      (headset + dongle). This is the PID to flash over — flash via USB cable only.
     firmware: []              # no verified download URL or checksum yet
+
+  - name: "Razer BlackShark V3 Pro (Wireless)"
+    usb_id: "1532:0577"
+    driver: kraken
+    trust: untested
+    bootloader_usb_id: null
+    notes: >-
+      Same headset as 1532:0576, enumerated on the 2.4 GHz wireless dongle.
+      Recognised by `check` so the device is not reported as unknown when on
+      the dongle, but firmware must be flashed in USB-cable mode (1532:0576).
+    firmware: []              # flash over the USB PID, not this one
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_shipped_index.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -886,6 +1236,11 @@ devices:
     driver: mouse
     trust: untested
     firmware: []
+  - name: "Razer Test Keyboard"
+    usb_id: "1532:0002"
+    driver: keyboard
+    trust: untested
+    firmware: []
 """
 
 
@@ -905,6 +1260,13 @@ def test_resolves_known_device(tmp_path):
     entry = resolve(build_index(tmp_path), device(0x0001))
     assert entry is not None
     assert entry.name == "Razer Test Mouse"
+
+
+def test_resolves_correct_entry_among_several(tmp_path):
+    """A multi-device index must return the matching entry, not just the first."""
+    entry = resolve(build_index(tmp_path), device(0x0002))
+    assert entry is not None
+    assert entry.name == "Razer Test Keyboard"
 
 
 def test_unknown_device_resolves_to_none(tmp_path):
@@ -965,7 +1327,7 @@ def resolve(index: Index, device: DetectedDevice) -> IndexEntry | None:
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/pytest tests/core/test_device.py tests/index/test_resolver.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1037,6 +1399,41 @@ def test_results_sorted_by_usb_id(tmp_path):
     make_node(tmp_path, "hidraw0", "0003:00001532:00000111", "Razer A")
     found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
     assert [d.usb_id for d in found] == ["1532:0111", "1532:0999"]
+
+
+def test_tolerates_undecodable_uevent(tmp_path):
+    """A uevent with invalid UTF-8 must skip that node, not crash the whole scan."""
+    good = tmp_path / "hidraw6" / "device"
+    good.mkdir(parents=True)
+    (good / "uevent").write_text("HID_ID=0003:00001532:00000576\nHID_NAME=Razer X\n")
+    bad = tmp_path / "hidraw7" / "device"
+    bad.mkdir(parents=True)
+    (bad / "uevent").write_bytes(b"\xff\xfe not valid utf-8")
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert len(found) == 1
+    assert found[0].usb_id == "1532:0576"
+
+
+def test_skips_device_with_malformed_hid_id(tmp_path):
+    make_node(tmp_path, "hidraw6", "not-a-valid-hid-id", "Razer X")
+    make_node(tmp_path, "hidraw7", "0003:00001532:00000576", "Razer Y")
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert [d.usb_id for d in found] == ["1532:0576"]
+
+
+def test_uevent_value_containing_equals_is_preserved(tmp_path):
+    """MODALIAS lines contain '='/':'; splitting on the first '=' must not drop the device."""
+    d = tmp_path / "hidraw6" / "device"
+    d.mkdir(parents=True)
+    (d / "uevent").write_text(
+        "DRIVER=razerkraken\n"
+        "HID_ID=0003:00001532:00000576\n"
+        "MODALIAS=hid:b0003g0001v00001532p00000576\n"
+        "HID_NAME=Razer X\n"
+    )
+    found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
+    assert len(found) == 1
+    assert found[0].usb_id == "1532:0576"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1098,7 +1495,7 @@ def detect_devices(
         uevent = node / "device" / "uevent"
         try:
             fields = _parse_uevent(uevent.read_text())
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
 
         ids = _parse_hid_id(fields.get("HID_ID", ""))
@@ -1122,14 +1519,20 @@ def detect_devices(
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_detect.py -v`
-Expected: `6 passed`
+Expected: `9 passed`
 
 - [ ] **Step 5: Verify against real hardware (read-only, no device I/O)**
 
 Run: `.venv/bin/python -c "from razerfw.core.detect import detect_devices; print(detect_devices())"`
-Expected: exactly one `DetectedDevice` with `usb_id='1532:0576'` and `hidraw_path=PosixPath('/dev/hidraw6')`.
+Expected: exactly one `DetectedDevice` for the BlackShark V3 Pro. Its `usb_id` is
+**either `1532:0576` (USB-cable mode) or `1532:0577` (wireless dongle mode)** —
+the same headset presents different PIDs by connection mode and switches live, so
+do not assert a specific one. Cross-check the printed `usb_id` against
+`lsusb -d 1532:`; they must agree. The `hidraw_path` is typically
+`/dev/hidraw6` but the number moves on re-enumeration.
 
-If the hidraw number differs from 6, that's fine — the device was re-enumerated. Note the actual path; later hardware steps use it.
+Record the actual `usb_id` and `hidraw_path` you observe — Task 12's probe targets
+this same device.
 
 - [ ] **Step 6: Commit**
 
@@ -1155,7 +1558,13 @@ Create `tests/transport/test_base.py`:
 ```python
 import pytest
 
-from razerfw.transport.base import FakeTransport, TransportError
+from razerfw.transport.base import FakeTransport, Transport, TransportError
+
+
+def test_fake_transport_satisfies_transport_protocol():
+    """FakeTransport must be a structural Transport, or drivers tested against it
+    would pass while diverging from the real HidrawTransport interface."""
+    assert isinstance(FakeTransport(responses=[]), Transport)
 
 
 def test_records_sent_reports():
@@ -1240,7 +1649,7 @@ class FakeTransport:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/transport/test_base.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1447,6 +1856,15 @@ def test_rejects_device_failure_status():
     transport = FakeTransport(responses=[response(1, 2, status=0x03)])
     with pytest.raises(DriverError, match="status"):
         KrakenDriver(transport).read_version()
+
+
+@pytest.mark.parametrize("raw", [bytes(0), bytes(50), bytes(89), bytes(91), bytes(200)])
+def test_rejects_wrong_length_response_without_crashing(raw):
+    """A truncated or over-long hidraw read must raise DriverError, never
+    IndexError (raw[88]) or ValueError (checksum() on a non-90-byte buffer)."""
+    transport = FakeTransport(responses=[raw])
+    with pytest.raises(DriverError, match="90-byte response"):
+        KrakenDriver(transport).read_version()
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1491,7 +1909,9 @@ class KrakenDriver(RazerDriver):
         self.transport.send_feature_report(request.pack())
         raw = self.transport.get_feature_report()
 
-        if len(raw) != 90 or raw[88] != checksum(raw):
+        if len(raw) != 90:
+            raise DriverError(f"expected a 90-byte response, got {len(raw)} bytes")
+        if raw[88] != checksum(raw):
             raise DriverError("response failed checksum validation")
 
         reply = RazerReport.unpack(raw)
@@ -1510,7 +1930,7 @@ class KrakenDriver(RazerDriver):
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/drivers/test_kraken.py -v`
-Expected: `6 passed`
+Expected: `11 passed`
 
 - [ ] **Step 5: Write the failing registry test**
 
@@ -1519,8 +1939,11 @@ Create `tests/drivers/test_registry.py`:
 ```python
 import pytest
 
+from importlib.resources import files
+
 from razerfw.drivers.kraken import KrakenDriver
 from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.index.schema import Index
 
 
 def test_resolves_kraken_by_name():
@@ -1533,8 +1956,17 @@ def test_unknown_driver_name_raises():
 
 
 def test_error_lists_available_drivers():
-    with pytest.raises(UnknownDriverError, match="kraken"):
+    with pytest.raises(UnknownDriverError, match="available drivers"):
         driver_for("nosuchdriver")
+
+
+def test_every_shipped_driver_name_resolves():
+    """Every `driver:` in the shipped index must map to a real driver, or `check`
+    would raise UnknownDriverError at runtime instead of at test time. Catches a
+    typo like `driver: krakn` in devices.yaml."""
+    index = Index.load(files("razerfw.index").joinpath("devices.yaml"))
+    for entry in index.devices:
+        assert driver_for(entry.driver) is not None
 ```
 
 - [ ] **Step 6: Run it to verify it fails**
@@ -1577,7 +2009,7 @@ def driver_for(name: str) -> type[RazerDriver]:
 - [ ] **Step 8: Run all driver tests to verify they pass**
 
 Run: `.venv/bin/pytest tests/drivers/ -v`
-Expected: `16 passed` (7 base + 6 kraken + 3 registry)
+Expected: `22 passed` (7 base + 11 kraken + 4 registry)
 
 - [ ] **Step 9: Commit**
 
@@ -1595,8 +2027,15 @@ Real device I/O via `HIDIOCSFEATURE`/`HIDIOCGFEATURE` ioctls. The buffer is 91 b
 **Files:**
 - Create: `src/razerfw/transport/hidraw.py`
 - Create: `packaging/udev/99-razerfw.rules`
-- Create: `docs/hardware-notes.md`
 - Test: `tests/transport/test_hidraw.py`
+
+(`docs/hardware-notes.md` is created by Task 12, not here.)
+
+The ioctl request numbers this task computes have been verified on Python 3.14:
+`hidiocsfeature(91) == 0xC05B4806` and `hidiocgfeature(91) == 0xC05B4807`. Both have
+the high bit set, but `fcntl.ioctl` accepts them (the syscall reaches the kernel and
+returns `ENOTTY` on a non-hidraw fd rather than raising `OverflowError`) — so the real
+I/O in Task 12 will not trip over the historical large-request-number limitation.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1776,8 +2215,12 @@ from pathlib import Path
 
 from razerfw.core.detect import detect_devices
 from razerfw.drivers.kraken import CANDIDATE_TRANSACTION_IDS, KrakenDriver
-from razerfw.transport.base import TransportError
 from razerfw.transport.hidraw import HidrawTransport
+
+# Versions that parse fine but almost certainly mean the device echoed an empty
+# or saturated buffer rather than a real answer — a wrong transaction_id can
+# still yield a status byte that passes validation.
+_SUSPICIOUS = {"0.00", "255.255"}
 
 
 def main() -> int:
@@ -1790,15 +2233,22 @@ def main() -> int:
             return 1
         path = devices[0].hidraw_path
 
-    print(f"probing {path} (read-only)\n")
+    print(f"probing {path} (read-only)")
+    print(
+        "note: if the OpenRazer daemon is running it polls this device concurrently, "
+        "which can corrupt a probe read. If results look inconsistent between runs, "
+        "stop it first (`sudo systemctl stop openrazer-daemon` or kill the user unit) "
+        "and re-run.\n"
+    )
     for candidate in CANDIDATE_TRANSACTION_IDS:
         try:
             with HidrawTransport(path) as transport:
                 driver = KrakenDriver(transport)
                 driver.transaction_id = candidate
                 version = driver.read_version()
-            print(f"  0x{candidate:02X}  ->  OK, firmware {version}")
-        except (TransportError, Exception) as exc:  # noqa: BLE001 - probe reports everything
+            flag = "  <-- SUSPICIOUS, likely not a real answer" if str(version) in _SUSPICIOUS else ""
+            print(f"  0x{candidate:02X}  ->  OK, firmware {version}{flag}")
+        except Exception as exc:  # noqa: BLE001 - a probe reports every failure verbatim
             print(f"  0x{candidate:02X}  ->  {type(exc).__name__}: {exc}")
     return 0
 
@@ -1824,15 +2274,24 @@ Create `docs/hardware-notes.md`:
 
 Empirical findings from real devices. Update when new hardware is tested.
 
-## Razer BlackShark V3 Pro (`1532:0576`)
+## Razer BlackShark V3 Pro
 
-- hidraw node: `/dev/hidraw6` (varies with re-enumeration)
+Presents two USB product IDs for the same physical headset, switching live with
+connection mode:
+
+- `1532:0576` — "BlackShark V3 Pro USB", USB-cable mode. **Flash target.**
+- `1532:0577` — "BlackShark V3 Pro", 2.4 GHz wireless dongle mode.
+
+- hidraw node: typically `/dev/hidraw6` (varies with re-enumeration).
 - Interfaces 0–4: USB Audio Class. Interface 5: HID control channel.
 - OpenRazer binds `razerkraken` to this device.
 
 ### Transaction ID
 
-Probed with `tools/probe_transaction_id.py` on 2026-07-24:
+Probed with `tools/probe_transaction_id.py` on 2026-07-24.
+
+**PID probed:** _fill in — 0576 or 0577, whichever was connected_
+**hidraw node:** _fill in_
 
 | Candidate | Result |
 |---|---|
@@ -1844,6 +2303,8 @@ Probed with `tools/probe_transaction_id.py` on 2026-07-24:
 **Confirmed transaction ID:** _fill in_
 **Firmware version read:** _fill in_
 
+If the confirmed ID differs between the USB and wireless PIDs, record both.
+
 ### Bootloader
 
 Unknown. Requires observing the device in bootloader mode (`lsusb -v`) to
@@ -1851,7 +2312,9 @@ determine its PID and whether it presents a standard USB DFU interface
 (class 0xFE, subclass 0x01). See CLAUDE.md open questions.
 ```
 
-Replace each `_fill in_` with the actual probe output. Leave the bootloader section as-is; it is phase 2 work.
+Replace each `_fill in_` with the actual probe output. Record which PID was
+connected when you probed (the headset may be on either 0576 or 0577). Leave the
+bootloader section as-is; it is phase 2 work.
 
 - [ ] **Step 4: Update the driver if needed**
 
@@ -1887,6 +2350,8 @@ Create `tests/core/test_session.py`:
 
 ```python
 from pathlib import Path
+
+import pytest
 
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import Status, run_check
@@ -1938,6 +2403,10 @@ def reader(version):
 
 def failing_reader(_device, _entry):
     raise DriverError("device did not respond")
+
+
+def exploding_reader(_device, _entry):
+    raise ValueError("a bug, not a device-failure mode")
 
 
 def test_reports_outdated(tmp_path):
@@ -1995,6 +2464,19 @@ def test_unreadable_version_is_unreadable_not_up_to_date(tmp_path):
     )
     assert results[0].status is Status.UNREADABLE
     assert results[0].current is None
+
+
+def test_unexpected_exception_propagates_not_swallowed(tmp_path):
+    """run_check isolates the *expected* device-failure modes only. An unexpected
+    exception is a bug and must propagate to the CLI's top-level handler, not be
+    hidden as UNREADABLE. If someone broadens the except to bare Exception, this
+    fails — and the CLI's error path would silently become dead code."""
+    with pytest.raises(ValueError, match="a bug"):
+        run_check(
+            devices=[device()],
+            index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+            read_version=exploding_reader,
+        )
 
 
 def test_one_failing_device_does_not_hide_others(tmp_path):
@@ -2074,8 +2556,14 @@ def run_check(
     index: Index,
     read_version: VersionReader = read_version_over_hidraw,
 ) -> list[CheckResult]:
-    """Check every device. Never raises: a failure on one device becomes a
-    status on that row so it cannot hide the others."""
+    """Check every device, isolating per-device failures.
+
+    Every *expected* device-failure mode — a driver error, a transport/permission
+    error, or an unknown driver — becomes an UNREADABLE status row rather than
+    aborting the whole check, so one bad device can't hide the others. An
+    unexpected exception (a genuine bug) is deliberately NOT swallowed: it
+    propagates, and the CLI's top-level handler turns it into an error exit rather
+    than this function hiding it as "unreadable"."""
     results = []
     for device in devices:
         entry = resolve(index, device)
@@ -2111,7 +2599,7 @@ def run_check(
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_session.py -v`
-Expected: `7 passed`
+Expected: `8 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2136,7 +2624,14 @@ Create `tests/cli/__init__.py` (empty) and `tests/cli/test_main.py`:
 ```python
 from pathlib import Path
 
-from razerfw.cli.main import EXIT_NO_DEVICES, EXIT_OK, EXIT_OUTDATED, format_table, main
+from razerfw.cli.main import (
+    EXIT_ERROR,
+    EXIT_NO_DEVICES,
+    EXIT_OK,
+    EXIT_OUTDATED,
+    format_table,
+    main,
+)
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import CheckResult, Status
 from razerfw.core.version import Version
@@ -2186,6 +2681,19 @@ def test_exit_code_when_no_devices(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
     monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [])
     assert main(["check"]) == EXIT_NO_DEVICES
+
+
+def test_unexpected_error_becomes_clean_exit(monkeypatch, capsys):
+    """An unexpected exception (which run_check deliberately lets propagate) must
+    surface as a clean error exit, never a raw traceback dumped at the user."""
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
+
+    def boom(**_):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("razerfw.cli.main.run_check", boom)
+    assert main(["check"]) == EXIT_ERROR
+    assert "kaboom" in capsys.readouterr().err
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -2207,6 +2715,7 @@ network I/O — the index ships with the package.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from importlib.resources import files
 
@@ -2280,10 +2789,18 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
 
-    args = parser.parse_args(argv)
-    if args.command == "check":
-        return _check()
-    return EXIT_ERROR
+    args = parser.parse_args(argv)  # argparse exits on bad args; let that through
+    try:
+        if args.command == "check":
+            return _check()
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - top-level guard: never dump a traceback at a user
+        # run_check deliberately lets unexpected exceptions propagate; this is
+        # where they stop. Set RAZERFW_DEBUG=1 to get the traceback for a bug report.
+        if os.environ.get("RAZERFW_DEBUG"):
+            raise
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":
@@ -2293,27 +2810,33 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/cli/test_main.py -v`
-Expected: `6 passed`
+Expected: `7 passed`
 
 - [ ] **Step 5: Run the whole suite**
 
 Run: `.venv/bin/pytest -v`
-Expected: all tests pass, roughly 60 total.
+Expected: all tests pass (114 at this point).
 
 - [ ] **Step 6: Run against real hardware**
 
 Run: `.venv/bin/razerfw check`
 
-Expected output shape:
+Expected output shape (one row for whichever PID is connected — `1532:0576`
+USB-cable mode or `1532:0577` wireless dongle mode):
 ```
-DEVICE                          USB ID     CURRENT  LATEST  STATUS
-------------------------------  ---------  -------  ------  -----------------
-Razer Inc BlackShark V3 Pro USB 1532:0576  1.02     -       no firmware known
+DEVICE                       USB ID     CURRENT  LATEST  STATUS
+---------------------------  ---------  -------  ------  -----------------
+Razer Inc BlackShark V3 Pro  1532:0577  2.05     -       no firmware known
 ```
 
-`LATEST` is `-` and the status is `no firmware known` because the index carries no firmware entries yet. That is correct behaviour for phase 1, not a bug.
+`LATEST` is `-` and the status is `no firmware known` because the index carries no
+firmware entries yet. That is correct behaviour for phase 1, not a bug.
 
-If `CURRENT` shows `-` with status `unreadable`, revisit Task 12.
+`CURRENT` only shows a real version if Task 12 has confirmed the driver's
+`transaction_id` against the hardware. Until then — or if the wrong id is set —
+`CURRENT` is `-` and the status is `unreadable`; that is expected and points back at
+Task 12, not a defect in this task. Needs `sudo` or the udev rule (Task 11) to reach
+the device.
 
 - [ ] **Step 7: Commit**
 
@@ -2409,7 +2932,7 @@ def resolve_bootloader(index: Index, device: DetectedDevice) -> IndexEntry | Non
 - [ ] **Step 4: Run it to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_resolver.py -v`
-Expected: `5 passed`
+Expected: `6 passed` (3 from Task 6 + 3 here)
 
 - [ ] **Step 5: Write the failing session test**
 
@@ -2428,7 +2951,9 @@ devices:
 """
 
 
-def exploding_reader(_device, _entry):
+def reader_must_not_run(_device, _entry):
+    # Named distinctly from exploding_reader (already defined for the propagation
+    # test) to avoid silently redefining it in this same module.
     raise AssertionError("must not query a device that is in bootloader mode")
 
 
@@ -2436,7 +2961,7 @@ def test_device_matching_bootloader_id_reports_in_bootloader(tmp_path):
     results = run_check(
         devices=[device(pid=0x0577)],
         index=index_from(tmp_path, YAML_WITH_BOOTLOADER_ID),
-        read_version=exploding_reader,
+        read_version=reader_must_not_run,
     )
     assert results[0].status is Status.IN_BOOTLOADER
     assert results[0].entry.name == "Razer Test Headset"
@@ -2446,7 +2971,7 @@ def test_generic_razer_bootloader_id_detected_without_index_entry(tmp_path):
     results = run_check(
         devices=[device(pid=0x110D)],
         index=index_from(tmp_path, YAML_WITH_FIRMWARE),
-        read_version=exploding_reader,
+        read_version=reader_must_not_run,
     )
     assert results[0].status is Status.IN_BOOTLOADER
 ```
@@ -2625,8 +3150,26 @@ git commit -m "docs: add README and mark phase 1 complete"
 
 ## Definition of done
 
-- [ ] `.venv/bin/pytest` passes with no hardware attached
-- [ ] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version
-- [ ] `docs/hardware-notes.md` records the confirmed transaction ID
-- [ ] No firmware blobs, `.exe` files, or vendor binaries are tracked in git (`git ls-files | grep -Ei '\.(exe|bin|img)$'` returns nothing)
-- [ ] No `RazerDriver` method other than `read_version()` has an implementation
+- [x] `.venv/bin/pytest` passes with no hardware attached — **133 passing**
+- [x] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version — **confirmed 2026-07-24: `1532:0577  1.0  no firmware known`, read via OpenRazer cooperation** (the standard-protocol transaction-ID probe failed; the Kraken family uses a non-standard report — see hardware-notes)
+- [x] `docs/hardware-notes.md` records the outcome — the standard protocol doesn't apply to this family; firmware read via OpenRazer sysfs (`v1.0`) is recorded instead
+- [x] No firmware blobs, `.exe` files, or vendor binaries are tracked in git (`git ls-files | grep -Ei '\.(exe|bin|img)$'` returns nothing)
+- [x] No `RazerDriver` method other than `read_version()` has an implementation (all four flashing methods raise `NotImplementedError`, pinned by a test)
+
+## Post-review hardening (after the 16 tasks)
+
+A final holistic review rated the phase READY TO MERGE. These follow-ups were applied on top; the per-task code blocks above predate them, so the committed source is authoritative where they differ.
+
+- **Exit-code contract** (`cli/main.py`): added `EXIT_ATTENTION = 4`. A run where a
+  device is `UNREADABLE` or `IN_BOOTLOADER` (and nothing is outdated) now returns 4
+  instead of 0, so `razerfw check && …` can't read "couldn't check" as success.
+  Precedence: `NO_DEVICES` / `OUTDATED` / `ATTENTION` / `OK`.
+- **Production-wiring coverage** (`tests/core/test_session.py`): added a test for
+  `read_version_over_hidraw` — the real `driver_for` → `HidrawTransport` → driver
+  glue — which every other test had bypassed via an injected reader.
+- **`bootloader_usb_id` normalisation** (`index/schema.py`): now lowercased at load,
+  matching `usb_id`, so a caller reading it directly can't silently fail to match.
+- **Doc corrections**: the "one module + one index entry" reusability claim now names
+  the one-line registry edit; the README sample output is marked illustrative and
+  documents exit code 4; `docs/known-issues.md` records the 2-vs-3-component version
+  rendering asymmetry that surfaces once phase 2 adds real firmware entries.

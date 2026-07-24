@@ -1,0 +1,250 @@
+import pytest
+
+from razerfw.core.version import Version
+from razerfw.index.schema import Index, IndexError_, Trust
+
+VALID = """
+schema_version: 1
+devices:
+  - name: "Razer Test Mouse"
+    usb_id: "1532:0001"
+    driver: mouse
+    trust: untested
+    bootloader_usb_id: null
+    notes: "fixture"
+    firmware:
+      - version: "1.02.00"
+        url: "https://example.invalid/a.exe"
+        sha256: "aa"
+        blobs:
+          - role: main
+            path: "Resources/fw.bin"
+            sha256: "bb"
+      - version: "1.04.00"
+        url: "https://example.invalid/b.exe"
+        sha256: "cc"
+        blobs:
+          - role: main
+            path: "Resources/fw.bin"
+            sha256: "dd"
+"""
+
+
+def test_loads_devices(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(VALID)
+    index = Index.load(path)
+    assert len(index.devices) == 1
+    assert index.devices[0].name == "Razer Test Mouse"
+    assert index.devices[0].driver == "mouse"
+    assert index.devices[0].trust is Trust.UNTESTED
+
+
+def test_latest_returns_highest_version_not_last_listed(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(VALID)
+    entry = Index.load(path).devices[0]
+    assert entry.latest.version == Version.parse("1.04.00")
+
+
+def test_rejects_unknown_schema_version(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 99\ndevices: []\n")
+    with pytest.raises(IndexError_, match="unsupported schema_version"):
+        Index.load(path)
+
+
+def test_rejects_malformed_usb_id(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "nope"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="malformed usb_id"):
+        Index.load(path)
+
+
+def test_rejects_unknown_trust_value(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: totally-fine\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="unknown trust"):
+        Index.load(path)
+
+
+def test_rejects_unparseable_firmware_version(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "not-a-version"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
+        Index.load(path)
+
+
+def test_entry_with_no_firmware_has_no_latest(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: []\n"
+    )
+    assert Index.load(path).devices[0].latest is None
+
+
+def test_missing_required_field_names_the_field(tmp_path):
+    """A contributor who omits a key must get an actionable error, not a KeyError."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="missing required field 'name'"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_document(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("- just\n- a\n- list\n")
+    with pytest.raises(IndexError_, match="top-level document must be a mapping"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_device_entry(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices:\n  - just-a-string\n")
+    with pytest.raises(IndexError_, match="each device entry must be a mapping"):
+        Index.load(path)
+
+
+def test_rejects_missing_devices_key(tmp_path):
+    """A missing `devices:` key is an editing mistake, not an empty index."""
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\n")
+    with pytest.raises(IndexError_, match="missing required top-level"):
+        Index.load(path)
+
+
+def test_rejects_non_list_devices(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices: not-a-list\n")
+    with pytest.raises(IndexError_, match="'devices' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_list_firmware(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: not-a-list\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_list_blobs(tmp_path):
+    """Forgetting the '- ' on a single blob is a plausible hand-editing slip."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          role: main\n          path: "x"\n          sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_blob(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n          - "path role sha256"\n'
+    )
+    with pytest.raises(IndexError_, match="each blob must be a mapping"):
+        Index.load(path)
+
+
+def test_require_str_rejects_non_mapping_directly(tmp_path):
+    """_require_str must not rely on callers having type-checked for it."""
+    from razerfw.index.schema import _require_str
+
+    with pytest.raises(IndexError_, match="expected a mapping"):
+        _require_str("not-a-dict", "role", tmp_path / "devices.yaml", "ctx")
+
+
+def test_rejects_empty_mapping_firmware(tmp_path):
+    """`or []` would coerce a wrong-type falsy value before the list check runs."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: {}\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_empty_mapping_blobs(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs: {}\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_field_value(tmp_path):
+    """A list where a string belongs must not silently stringify."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          - role: [a, b]\n            path: "x"\n            sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
+
+
+def test_rejects_non_string_version(tmp_path):
+    """An unquoted YAML version parses as a float and must not crash the loader."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        "      - version: 1.0\n"  # deliberately unquoted
+        '        url: "https://example.invalid/a.exe"\n        sha256: "aa"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
+        Index.load(path)
+
+
+def test_bootloader_usb_id_is_normalised_lowercase(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        '    driver: mouse\n    trust: untested\n    bootloader_usb_id: "1532:0ABC"\n'
+        "    firmware: []\n"
+    )
+    entry = Index.load(path).devices[0]
+    assert entry.bootloader_usb_id == "1532:0abc"
+
+
+def test_rejects_non_scalar_optional_field(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    notes: [a, b]\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)

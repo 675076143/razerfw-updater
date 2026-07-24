@@ -1,0 +1,45 @@
+"""Read a device's firmware version from OpenRazer's kernel sysfs node.
+
+The OpenRazer kernel drivers (razerkraken and siblings) expose a read-only
+`firmware_version` attribute on the HID device, next to the hidraw node. It is
+the only place a device's firmware is exposed when the OpenRazer *daemon* does
+not register the device over D-Bus — the kernel driver reads it regardless.
+
+This is OpenRazer's internal sysfs interface, not a stable API, so this source
+is deliberately best-effort: any failure (node absent, unreadable, contents we
+can't parse) returns ``None`` so the caller falls through to the next source.
+
+The node is `0440 root:openrazer` — readable with `openrazer` group membership.
+OpenRazer formats the value as ``"v%x.%x"`` (a leading ``v``); a component with a
+value >= 0x0A prints as a hex letter and will not parse (see docs/known-issues).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from razerfw.core.device import DetectedDevice
+from razerfw.core.version import Version
+
+DEFAULT_SYSFS_ROOT = Path("/sys/class/hidraw")
+
+
+def firmware_from_sysfs(
+    device: DetectedDevice,
+    sysfs_root: Path = DEFAULT_SYSFS_ROOT,
+) -> Version | None:
+    """Return the firmware version OpenRazer's kernel driver read, or None.
+
+    None means "this source can't help" (OpenRazer absent, node unreadable, or
+    contents unparseable) — never an error to propagate.
+    """
+    node = sysfs_root / device.hidraw_path.name / "device" / "firmware_version"
+    try:
+        raw = node.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        # OSError: node absent or root-gated. UnicodeDecodeError: a malformed node
+        # must not crash the whole check — this source just passes. (Same defensive
+        # posture as core.detect for the same class of sysfs input.)
+        return None
+    text = raw[1:] if raw[:1] in ("v", "V") else raw
+    return Version.parse(text)

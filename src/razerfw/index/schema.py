@@ -1,0 +1,229 @@
+"""Metadata index: what firmware exists, for which device.
+
+The index ships inside the installed package and is never fetched over the
+network. Updating it means updating razerfw.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+import yaml
+
+from razerfw.core.version import Version
+
+SCHEMA_VERSION = 1
+_USB_ID = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$")
+
+
+class IndexError_(Exception):
+    """Raised when the index file is malformed. Named with a trailing underscore
+    to avoid shadowing the builtin IndexError."""
+
+
+def _require_str(raw: object, key: str, path: Path, context: str) -> str:
+    """Fetch a required string field, naming what is missing and where.
+
+    devices.yaml is community-maintained, so a contributor who omits a field
+    must get an actionable message. Direct indexing would raise a bare
+    KeyError, which the CLI does not catch — it only handles IndexError_.
+
+    Takes `object` rather than `dict` deliberately: `key not in raw` is generic
+    containment and can spuriously succeed on a string, so this must reject
+    non-mappings itself rather than trusting callers to have checked.
+    """
+    if not isinstance(raw, dict):
+        raise IndexError_(
+            f"{path}: {context}: expected a mapping, got {type(raw).__name__}"
+        )
+    if key not in raw:
+        raise IndexError_(f"{path}: {context}: missing required field {key!r}")
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, "
+            f"got {type(value).__name__}"
+        )
+    return str(value)
+
+
+def _optional_str(
+    raw: dict, key: str, path: Path, context: str, default: str | None
+) -> str | None:
+    """Like _require_str but the field may be absent. A present container value
+    is still rejected — a list where a string belongs is a mistake, not a default."""
+    if key not in raw or raw[key] is None:
+        return default
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, got {type(value).__name__}"
+        )
+    return str(value)
+
+
+def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
+    """Fetch a field that must be a list, defaulting an absent (None) value to [].
+
+    Deliberately checks `is None` rather than falsiness: `{}` is falsy but not a
+    list, and must still be rejected rather than silently coerced to [].
+    """
+    value = raw.get(key)
+    if value is None:
+        value = []
+    if not isinstance(value, list):
+        raise IndexError_(
+            f"{path}: {context}: {key!r} must be a list, got {type(value).__name__}"
+        )
+    return value
+
+
+class Trust(Enum):
+    UNTESTED = "untested"
+    COMMUNITY_TESTED = "community-tested"
+    MAINTAINER_VERIFIED = "maintainer-verified"
+
+
+@dataclass(frozen=True)
+class Blob:
+    role: str
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class FirmwareRelease:
+    version: Version
+    url: str
+    sha256: str
+    blobs: tuple[Blob, ...]
+
+
+@dataclass(frozen=True)
+class IndexEntry:
+    name: str
+    usb_id: str          # normalised lowercase "1532:0576"
+    driver: str
+    trust: Trust
+    bootloader_usb_id: str | None
+    notes: str
+    firmware: tuple[FirmwareRelease, ...]
+
+    @property
+    def latest(self) -> FirmwareRelease | None:
+        """Highest version, not last listed — ordering in the file is not trusted."""
+        if not self.firmware:
+            return None
+        return max(self.firmware, key=lambda release: release.version)
+
+
+@dataclass(frozen=True)
+class Index:
+    devices: tuple[IndexEntry, ...]
+
+    @classmethod
+    def load(cls, path: Path) -> Index:
+        try:
+            data = yaml.safe_load(path.read_text()) or {}
+        except yaml.YAMLError as exc:
+            raise IndexError_(f"{path}: invalid YAML: {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise IndexError_(
+                f"{path}: top-level document must be a mapping, got {type(data).__name__}"
+            )
+
+        version = data.get("schema_version")
+        if version != SCHEMA_VERSION:
+            raise IndexError_(
+                f"{path}: unsupported schema_version {version!r}, expected {SCHEMA_VERSION}"
+            )
+
+        devices = data.get("devices")
+        if devices is None:
+            raise IndexError_(f"{path}: missing required top-level 'devices' key")
+        if not isinstance(devices, list):
+            raise IndexError_(
+                f"{path}: 'devices' must be a list, got {type(devices).__name__}"
+            )
+
+        return cls(devices=tuple(cls._entry(raw, path) for raw in devices))
+
+    @staticmethod
+    def _entry(raw: object, path: Path) -> IndexEntry:
+        if not isinstance(raw, dict):
+            raise IndexError_(
+                f"{path}: each device entry must be a mapping, got {type(raw).__name__}"
+            )
+
+        usb_id = str(raw.get("usb_id", ""))
+        if not _USB_ID.match(usb_id):
+            raise IndexError_(f"{path}: malformed usb_id {usb_id!r}, expected 'vvvv:pppp'")
+
+        try:
+            trust = Trust(raw.get("trust"))
+        except ValueError as exc:
+            valid = ", ".join(t.value for t in Trust)
+            raise IndexError_(
+                f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
+            ) from exc
+
+        firmware_raw = _require_list(raw, "firmware", path, usb_id)
+        releases = tuple(Index._firmware(entry, path, usb_id) for entry in firmware_raw)
+
+        bootloader = _optional_str(raw, "bootloader_usb_id", path, usb_id, default=None)
+
+        return IndexEntry(
+            name=_require_str(raw, "name", path, usb_id),
+            usb_id=usb_id.lower(),
+            driver=_require_str(raw, "driver", path, usb_id),
+            trust=trust,
+            bootloader_usb_id=bootloader.lower() if bootloader else None,
+            notes=_optional_str(raw, "notes", path, usb_id, default=""),
+            firmware=releases,
+        )
+
+    @staticmethod
+    def _firmware(entry: object, path: Path, usb_id: str) -> FirmwareRelease:
+        if not isinstance(entry, dict):
+            raise IndexError_(
+                f"{path}: {usb_id}: each firmware entry must be a mapping, "
+                f"got {type(entry).__name__}"
+            )
+
+        # `version` is the one required field that bypasses _require_str and goes
+        # straight to Version.parse, which assumes str | None. An unquoted YAML
+        # version (e.g. `version: 1.0`) parses as a float, so the type must be
+        # checked here rather than trusting parse() to reject it gracefully.
+        version_value = entry.get("version")
+        parsed = Version.parse(version_value) if isinstance(version_value, str) else None
+        if parsed is None:
+            raise IndexError_(
+                f"{path}: {usb_id}: unparseable firmware version {version_value!r}"
+            )
+        where = f"{usb_id} firmware {parsed}"
+
+        blobs_raw = _require_list(entry, "blobs", path, where)
+        blobs = tuple(Index._blob(b, path, where) for b in blobs_raw)
+
+        return FirmwareRelease(
+            version=parsed,
+            url=_require_str(entry, "url", path, where),
+            sha256=_require_str(entry, "sha256", path, where),
+            blobs=blobs,
+        )
+
+    @staticmethod
+    def _blob(b: object, path: Path, where: str) -> Blob:
+        if not isinstance(b, dict):
+            raise IndexError_(
+                f"{path}: {where}: each blob must be a mapping, got {type(b).__name__}"
+            )
+        return Blob(
+            role=_require_str(b, "role", path, where),
+            path=_require_str(b, "path", path, where),
+            sha256=_require_str(b, "sha256", path, where),
+        )
