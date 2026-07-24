@@ -52,3 +52,12 @@ def test_rejects_device_failure_status():
     transport = FakeTransport(responses=[response(1, 2, status=0x03)])
     with pytest.raises(DriverError, match="status"):
         KrakenDriver(transport).read_version()
+
+
+@pytest.mark.parametrize("raw", [bytes(0), bytes(50), bytes(89), bytes(91), bytes(200)])
+def test_rejects_wrong_length_response_without_crashing(raw):
+    """A truncated or over-long hidraw read must raise DriverError, never
+    IndexError (raw[88]) or ValueError (checksum() on a non-90-byte buffer)."""
+    transport = FakeTransport(responses=[raw])
+    with pytest.raises(DriverError, match="90-byte response"):
+        KrakenDriver(transport).read_version()

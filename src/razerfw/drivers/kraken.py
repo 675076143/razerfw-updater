@@ -30,7 +30,9 @@ class KrakenDriver(RazerDriver):
         self.transport.send_feature_report(request.pack())
         raw = self.transport.get_feature_report()
 
-        if len(raw) != 90 or raw[88] != checksum(raw):
+        if len(raw) != 90:
+            raise DriverError(f"expected a 90-byte response, got {len(raw)} bytes")
+        if raw[88] != checksum(raw):
             raise DriverError("response failed checksum validation")
 
         reply = RazerReport.unpack(raw)
