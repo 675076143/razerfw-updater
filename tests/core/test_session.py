@@ -192,6 +192,7 @@ def test_layered_reader_prefers_openrazer_over_hidraw(monkeypatch, tmp_path):
     NOT fall through to a direct hidraw read."""
     from razerfw.core import session
 
+    monkeypatch.setattr(session, "firmware_from_dbus", lambda dev: None)
     monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: Version.parse("3.01"))
 
     def hidraw_must_not_run(dev, ent):
@@ -205,6 +206,7 @@ def test_layered_reader_falls_back_to_hidraw_when_openrazer_silent(monkeypatch):
     """When OpenRazer can't help (returns None), fall through to the hidraw read."""
     from razerfw.core import session
 
+    monkeypatch.setattr(session, "firmware_from_dbus", lambda dev: None)
     monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: None)
     monkeypatch.setattr(session, "read_version_over_hidraw", lambda dev, ent: Version.parse("1.00"))
     assert session.read_version_layered(device(), object()) == Version.parse("1.00")
