@@ -197,7 +197,35 @@ def test_equality_ignores_zero_padding_differences():
 @pytest.mark.parametrize("older,newer", [("1.0.0", "1.0.1"), ("1.0.9", "1.1.0"), ("0.9", "1.0")])
 def test_ordering(older, newer):
     assert Version.parse(older) < Version.parse(newer)
+
+
+def test_equal_versions_have_equal_hash():
+    assert hash(Version.parse("1.2")) == hash(Version.parse("1.2.0")) == hash(Version.parse("1.2.0.0"))
+
+
+def test_version_usable_as_set_member():
+    assert len({Version.parse("1.2"), Version.parse("1.2.0")}) == 1
+
+
+def test_version_usable_as_dict_key():
+    lookup = {Version.parse("1.2.0"): "found"}
+    assert lookup[Version.parse("1.2")] == "found"
+
+
+def test_parse_none_returns_none():
+    assert Version.parse(None) is None
+
+
+def test_absurdly_long_input_returns_none_rather_than_raising():
+    """parse() must never raise. Python's int() rejects >4300-digit strings."""
+    assert Version.parse("9" * 5000) is None
 ```
+
+The last five tests pin the properties this module exists to guarantee. `__hash__` is
+hand-written, so without them a later "simplification" to `hash(self.components)` would
+silently break dict/set lookups with no failing test. And `parse()` returning `Optional`
+is the module's whole contract — the index loader in Task 4 feeds it values straight from
+a YAML file, so an exception escaping from `int()` is a real crash path, not a hypothetical.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -217,7 +245,7 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
-_PATTERN = re.compile(r"^\d+(\.\d+)*$")
+_PATTERN = re.compile(r"^\d+(\.\d+)*$", re.ASCII)
 
 
 def _pad(a: tuple[int, ...], b: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -243,7 +271,14 @@ class Version:
         text = text.strip()
         if not _PATTERN.match(text):
             return None
-        return cls(components=tuple(int(p) for p in text.split(".")), raw=text)
+        try:
+            components = tuple(int(p) for p in text.split("."))
+        except ValueError:
+            # Backstop, not a replacement for the regex gate above: int()
+            # rejects absurdly long digit strings (Python's integer-string
+            # conversion limit). parse() must never raise.
+            return None
+        return cls(components=components, raw=text)
 
     def __str__(self) -> str:
         return self.raw
@@ -254,7 +289,7 @@ class Version:
         left, right = _pad(self.components, other.components)
         return left == right
 
-    def __lt__(self, other: Version) -> bool:
+    def __lt__(self, other: object) -> bool:
         if not isinstance(other, Version):
             return NotImplemented
         left, right = _pad(self.components, other.components)
@@ -270,7 +305,7 @@ class Version:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/core/test_version.py -v`
-Expected: `9 passed` (6 plain tests + 1 parametrized test with 3 cases)
+Expected: `14 passed` (11 plain tests + 1 parametrized test with 3 cases)
 
 - [ ] **Step 5: Commit**
 
