@@ -1893,8 +1893,11 @@ Create `tests/drivers/test_registry.py`:
 ```python
 import pytest
 
+from importlib.resources import files
+
 from razerfw.drivers.kraken import KrakenDriver
 from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.index.schema import Index
 
 
 def test_resolves_kraken_by_name():
@@ -1907,8 +1910,17 @@ def test_unknown_driver_name_raises():
 
 
 def test_error_lists_available_drivers():
-    with pytest.raises(UnknownDriverError, match="kraken"):
+    with pytest.raises(UnknownDriverError, match="available drivers"):
         driver_for("nosuchdriver")
+
+
+def test_every_shipped_driver_name_resolves():
+    """Every `driver:` in the shipped index must map to a real driver, or `check`
+    would raise UnknownDriverError at runtime instead of at test time. Catches a
+    typo like `driver: krakn` in devices.yaml."""
+    index = Index.load(files("razerfw.index").joinpath("devices.yaml"))
+    for entry in index.devices:
+        assert driver_for(entry.driver) is not None
 ```
 
 - [ ] **Step 6: Run it to verify it fails**
@@ -1951,7 +1963,7 @@ def driver_for(name: str) -> type[RazerDriver]:
 - [ ] **Step 8: Run all driver tests to verify they pass**
 
 Run: `.venv/bin/pytest tests/drivers/ -v`
-Expected: `16 passed` (7 base + 6 kraken + 3 registry)
+Expected: `17 passed` (7 base + 6 kraken + 4 registry)
 
 - [ ] **Step 9: Commit**
 
