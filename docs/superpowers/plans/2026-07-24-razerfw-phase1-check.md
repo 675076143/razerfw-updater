@@ -1070,7 +1070,7 @@ git commit -m "feat: add metadata index schema with validation"
 
 ### Task 5: Seed the shipped index
 
-The BlackShark entry deliberately has an **empty** `firmware` list. We do not yet know a real download URL or checksum, and inventing one would be worse than admitting we don't know — `check` will report `no firmware known` rather than a fabricated "up to date".
+The BlackShark is seeded with **two** entries — `1532:0576` (USB-cable mode) and `1532:0577` (2.4 GHz wireless dongle) — the same physical headset under two USB product IDs, discovered on real hardware during implementation. Both carry an **empty** `firmware` list. We do not yet know a real download URL or checksum, and inventing one would be worse than admitting we don't know — `check` will report `no firmware known` rather than a fabricated "up to date".
 
 **Files:**
 - Create: `src/razerfw/index/devices.yaml`
@@ -1100,6 +1100,16 @@ def test_blackshark_v3_pro_present():
     entry = next(d for d in index.devices if d.usb_id == "1532:0576")
     assert entry.driver == "kraken"
     assert entry.trust is Trust.UNTESTED
+
+
+def test_blackshark_recognised_in_both_usb_and_wireless_modes():
+    """The BlackShark V3 Pro presents 1532:0576 on its USB cable and 1532:0577
+    on the wireless dongle. Both must be recognised so `check` never reports the
+    headset as unknown just because it is on the dongle."""
+    by_id = {d.usb_id: d for d in Index.load(shipped_path()).devices}
+    assert "1532:0576" in by_id, "USB-cable PID missing"
+    assert "1532:0577" in by_id, "wireless-dongle PID missing"
+    assert by_id["1532:0576"].driver == by_id["1532:0577"].driver == "kraken"
 
 
 def test_no_device_claims_verified_without_firmware():
@@ -1132,24 +1142,41 @@ Create `src/razerfw/index/devices.yaml`:
 #   maintainer-verified - a maintainer flashed it and confirmed the result
 #
 # Never raise a trust tier without evidence. Never commit firmware blobs.
+#
+# Some Razer devices present different USB product IDs depending on how they
+# are connected. The BlackShark V3 Pro enumerates as 1532:0576 over its USB
+# cable ("BlackShark V3 Pro USB") and 1532:0577 on the 2.4 GHz wireless dongle
+# ("BlackShark V3 Pro"). Both are the same headset and both must be recognised
+# by `check`, but firmware is flashed over the USB cable only (the 0576 PID).
 schema_version: 1
 devices:
-  - name: "Razer BlackShark V3 Pro"
+  - name: "Razer BlackShark V3 Pro (USB)"
     usb_id: "1532:0576"
     driver: kraken
     trust: untested
     bootloader_usb_id: null   # unknown until observed in bootloader mode
     notes: >-
-      Wireless headset. Interfaces 0-4 are USB Audio Class; interface 5 is the
-      HID control channel. Two firmware images expected (headset + dongle).
-      Flash over USB cable only.
+      Wireless headset in USB-cable mode. Interfaces 0-4 are USB Audio Class;
+      interface 5 is the HID control channel. Two firmware images expected
+      (headset + dongle). This is the PID to flash over — flash via USB cable only.
     firmware: []              # no verified download URL or checksum yet
+
+  - name: "Razer BlackShark V3 Pro (Wireless)"
+    usb_id: "1532:0577"
+    driver: kraken
+    trust: untested
+    bootloader_usb_id: null
+    notes: >-
+      Same headset as 1532:0576, enumerated on the 2.4 GHz wireless dongle.
+      Recognised by `check` so the device is not reported as unknown when on
+      the dongle, but firmware must be flashed in USB-cable mode (1532:0576).
+    firmware: []              # flash over the USB PID, not this one
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_shipped_index.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 

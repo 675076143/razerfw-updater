@@ -6,15 +6,32 @@
 #   maintainer-verified - a maintainer flashed it and confirmed the result
 #
 # Never raise a trust tier without evidence. Never commit firmware blobs.
+#
+# Some Razer devices present different USB product IDs depending on how they
+# are connected. The BlackShark V3 Pro enumerates as 1532:0576 over its USB
+# cable ("BlackShark V3 Pro USB") and 1532:0577 on the 2.4 GHz wireless dongle
+# ("BlackShark V3 Pro"). Both are the same headset and both must be recognised
+# by `check`, but firmware is flashed over the USB cable only (the 0576 PID).
 schema_version: 1
 devices:
-  - name: "Razer BlackShark V3 Pro"
+  - name: "Razer BlackShark V3 Pro (USB)"
     usb_id: "1532:0576"
     driver: kraken
     trust: untested
     bootloader_usb_id: null   # unknown until observed in bootloader mode
     notes: >-
-      Wireless headset. Interfaces 0-4 are USB Audio Class; interface 5 is the
-      HID control channel. Two firmware images expected (headset + dongle).
-      Flash over USB cable only.
+      Wireless headset in USB-cable mode. Interfaces 0-4 are USB Audio Class;
+      interface 5 is the HID control channel. Two firmware images expected
+      (headset + dongle). This is the PID to flash over — flash via USB cable only.
     firmware: []              # no verified download URL or checksum yet
+
+  - name: "Razer BlackShark V3 Pro (Wireless)"
+    usb_id: "1532:0577"
+    driver: kraken
+    trust: untested
+    bootloader_usb_id: null
+    notes: >-
+      Same headset as 1532:0576, enumerated on the 2.4 GHz wireless dongle.
+      Recognised by `check` so the device is not reported as unknown when on
+      the dongle, but firmware must be flashed in USB-cable mode (1532:0576).
+    firmware: []              # flash over the USB PID, not this one
