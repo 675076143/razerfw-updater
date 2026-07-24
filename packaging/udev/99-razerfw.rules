@@ -1,0 +1,9 @@
+# Grant the 'razerfw' group read-write access to Razer HID devices.
+# Feature reports require O_RDWR even for read-only version queries.
+#
+# Install:
+#   sudo groupadd -f razerfw && sudo usermod -aG razerfw "$USER"
+#   sudo cp packaging/udev/99-razerfw.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#   # log out and back in for the group change to take effect
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", MODE="0660", GROUP="razerfw"
