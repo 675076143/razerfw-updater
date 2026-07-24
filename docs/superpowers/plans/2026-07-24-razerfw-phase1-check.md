@@ -657,7 +657,37 @@ def test_entry_with_no_firmware_has_no_latest(tmp_path):
         "    driver: mouse\n    trust: untested\n    firmware: []\n"
     )
     assert Index.load(path).devices[0].latest is None
+
+
+def test_missing_required_field_names_the_field(tmp_path):
+    """A contributor who omits a key must get an actionable error, not a KeyError."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="name"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_document(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("- just\n- a\n- list\n")
+    with pytest.raises(IndexError_, match="mapping"):
+        Index.load(path)
+
+
+def test_rejects_non_mapping_device_entry(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices:\n  - just-a-string\n")
+    with pytest.raises(IndexError_, match="mapping"):
+        Index.load(path)
 ```
+
+The last three tests exist because `devices.yaml` is edited by hand by contributors
+adding hardware. Every malformed-input path must surface as `IndexError_`, because
+that is the only exception the CLI catches — anything else reaches the user as an
+unhandled traceback.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -693,6 +723,18 @@ _USB_ID = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$")
 class IndexError_(Exception):
     """Raised when the index file is malformed. Named with a trailing underscore
     to avoid shadowing the builtin IndexError."""
+
+
+def _require_str(raw: dict, key: str, path: Path, context: str) -> str:
+    """Fetch a required string field, naming what is missing and where.
+
+    devices.yaml is community-maintained, so a contributor who omits a field
+    must get an actionable message. Direct indexing would raise a bare
+    KeyError, which the CLI does not catch — it only handles IndexError_.
+    """
+    if key not in raw:
+        raise IndexError_(f"{path}: {context}: missing required field {key!r}")
+    return str(raw[key])
 
 
 class Trust(Enum):
@@ -745,6 +787,11 @@ class Index:
         except yaml.YAMLError as exc:
             raise IndexError_(f"{path}: invalid YAML: {exc}") from exc
 
+        if not isinstance(data, dict):
+            raise IndexError_(
+                f"{path}: top-level document must be a mapping, got {type(data).__name__}"
+            )
+
         version = data.get("schema_version")
         if version != SCHEMA_VERSION:
             raise IndexError_(
@@ -754,7 +801,12 @@ class Index:
         return cls(devices=tuple(cls._entry(raw, path) for raw in data.get("devices") or []))
 
     @staticmethod
-    def _entry(raw: dict, path: Path) -> IndexEntry:
+    def _entry(raw: object, path: Path) -> IndexEntry:
+        if not isinstance(raw, dict):
+            raise IndexError_(
+                f"{path}: each device entry must be a mapping, got {type(raw).__name__}"
+            )
+
         usb_id = str(raw.get("usb_id", ""))
         if not _USB_ID.match(usb_id):
             raise IndexError_(f"{path}: malformed usb_id {usb_id!r}, expected 'vvvv:pppp'")
@@ -769,27 +821,37 @@ class Index:
 
         releases = []
         for entry in raw.get("firmware") or []:
+            if not isinstance(entry, dict):
+                raise IndexError_(
+                    f"{path}: {usb_id}: each firmware entry must be a mapping, "
+                    f"got {type(entry).__name__}"
+                )
             parsed = Version.parse(entry.get("version"))
             if parsed is None:
                 raise IndexError_(
                     f"{path}: {usb_id}: unparseable firmware version {entry.get('version')!r}"
                 )
+            where = f"{usb_id} firmware {parsed}"
             releases.append(
                 FirmwareRelease(
                     version=parsed,
-                    url=entry["url"],
-                    sha256=entry["sha256"],
+                    url=_require_str(entry, "url", path, where),
+                    sha256=_require_str(entry, "sha256", path, where),
                     blobs=tuple(
-                        Blob(role=b["role"], path=b["path"], sha256=b["sha256"])
+                        Blob(
+                            role=_require_str(b, "role", path, where),
+                            path=_require_str(b, "path", path, where),
+                            sha256=_require_str(b, "sha256", path, where),
+                        )
                         for b in entry.get("blobs") or []
                     ),
                 )
             )
 
         return IndexEntry(
-            name=raw["name"],
+            name=_require_str(raw, "name", path, usb_id),
             usb_id=usb_id.lower(),
-            driver=raw["driver"],
+            driver=_require_str(raw, "driver", path, usb_id),
             trust=trust,
             bootloader_usb_id=raw.get("bootloader_usb_id"),
             notes=raw.get("notes", ""),
@@ -800,7 +862,7 @@ class Index:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_schema.py -v`
-Expected: `7 passed`
+Expected: `10 passed`
 
 - [ ] **Step 5: Commit**
 
