@@ -214,3 +214,26 @@ def test_rejects_non_scalar_field_value(tmp_path):
     )
     with pytest.raises(IndexError_, match="must be a scalar"):
         Index.load(path)
+
+
+def test_rejects_non_string_version(tmp_path):
+    """An unquoted YAML version parses as a float and must not crash the loader."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        "      - version: 1.0\n"  # deliberately unquoted
+        '        url: "https://example.invalid/a.exe"\n        sha256: "aa"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="unparseable firmware version"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_optional_field(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    notes: [a, b]\n    firmware: []\n"
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
