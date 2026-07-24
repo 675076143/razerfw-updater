@@ -2169,8 +2169,12 @@ from pathlib import Path
 
 from razerfw.core.detect import detect_devices
 from razerfw.drivers.kraken import CANDIDATE_TRANSACTION_IDS, KrakenDriver
-from razerfw.transport.base import TransportError
 from razerfw.transport.hidraw import HidrawTransport
+
+# Versions that parse fine but almost certainly mean the device echoed an empty
+# or saturated buffer rather than a real answer — a wrong transaction_id can
+# still yield a status byte that passes validation.
+_SUSPICIOUS = {"0.00", "255.255"}
 
 
 def main() -> int:
@@ -2183,15 +2187,22 @@ def main() -> int:
             return 1
         path = devices[0].hidraw_path
 
-    print(f"probing {path} (read-only)\n")
+    print(f"probing {path} (read-only)")
+    print(
+        "note: if the OpenRazer daemon is running it polls this device concurrently, "
+        "which can corrupt a probe read. If results look inconsistent between runs, "
+        "stop it first (`sudo systemctl stop openrazer-daemon` or kill the user unit) "
+        "and re-run.\n"
+    )
     for candidate in CANDIDATE_TRANSACTION_IDS:
         try:
             with HidrawTransport(path) as transport:
                 driver = KrakenDriver(transport)
                 driver.transaction_id = candidate
                 version = driver.read_version()
-            print(f"  0x{candidate:02X}  ->  OK, firmware {version}")
-        except (TransportError, Exception) as exc:  # noqa: BLE001 - probe reports everything
+            flag = "  <-- SUSPICIOUS, likely not a real answer" if str(version) in _SUSPICIOUS else ""
+            print(f"  0x{candidate:02X}  ->  OK, firmware {version}{flag}")
+        except Exception as exc:  # noqa: BLE001 - a probe reports every failure verbatim
             print(f"  0x{candidate:02X}  ->  {type(exc).__name__}: {exc}")
     return 0
 
@@ -2217,15 +2228,24 @@ Create `docs/hardware-notes.md`:
 
 Empirical findings from real devices. Update when new hardware is tested.
 
-## Razer BlackShark V3 Pro (`1532:0576`)
+## Razer BlackShark V3 Pro
 
-- hidraw node: `/dev/hidraw6` (varies with re-enumeration)
+Presents two USB product IDs for the same physical headset, switching live with
+connection mode:
+
+- `1532:0576` — "BlackShark V3 Pro USB", USB-cable mode. **Flash target.**
+- `1532:0577` — "BlackShark V3 Pro", 2.4 GHz wireless dongle mode.
+
+- hidraw node: typically `/dev/hidraw6` (varies with re-enumeration).
 - Interfaces 0–4: USB Audio Class. Interface 5: HID control channel.
 - OpenRazer binds `razerkraken` to this device.
 
 ### Transaction ID
 
-Probed with `tools/probe_transaction_id.py` on 2026-07-24:
+Probed with `tools/probe_transaction_id.py` on 2026-07-24.
+
+**PID probed:** _fill in — 0576 or 0577, whichever was connected_
+**hidraw node:** _fill in_
 
 | Candidate | Result |
 |---|---|
@@ -2237,6 +2257,8 @@ Probed with `tools/probe_transaction_id.py` on 2026-07-24:
 **Confirmed transaction ID:** _fill in_
 **Firmware version read:** _fill in_
 
+If the confirmed ID differs between the USB and wireless PIDs, record both.
+
 ### Bootloader
 
 Unknown. Requires observing the device in bootloader mode (`lsusb -v`) to
@@ -2244,7 +2266,9 @@ determine its PID and whether it presents a standard USB DFU interface
 (class 0xFE, subclass 0x01). See CLAUDE.md open questions.
 ```
 
-Replace each `_fill in_` with the actual probe output. Leave the bootloader section as-is; it is phase 2 work.
+Replace each `_fill in_` with the actual probe output. Record which PID was
+connected when you probed (the headset may be on either 0576 or 0577). Leave the
+bootloader section as-is; it is phase 2 work.
 
 - [ ] **Step 4: Update the driver if needed**
 
