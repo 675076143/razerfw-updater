@@ -1,7 +1,9 @@
 """Device-family driver interface.
 
-Adding hardware support should mean one new module here plus one index entry,
-and no other code changes. If it doesn't, the abstraction is wrong.
+Adding hardware support means one new module here, one index entry, and one line
+registering the class in `registry.py`'s `_DRIVERS` map — nothing in `resolver.py`
+or `session.py`, which are driver-agnostic. If it takes more than that, the
+abstraction is wrong.
 """
 
 from __future__ import annotations

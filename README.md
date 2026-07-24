@@ -37,14 +37,18 @@ one-off.
 razerfw check
 ```
 
+Illustrative output (a real `CURRENT` version requires the per-device protocol id
+to be confirmed against hardware — see `docs/hardware-notes.md`):
+
 ```
 DEVICE                   USB ID     CURRENT  LATEST  STATUS
 -----------------------  ---------  -------  ------  -----------------
 Razer BlackShark V3 Pro  1532:0577  2.05     -       no firmware known
 ```
 
-Exit codes: `0` all current · `1` something outdated · `2` no devices found ·
-`3` error.
+Exit codes: `0` all current (or nothing to check) · `1` something outdated ·
+`2` no devices found · `3` error · `4` a device is unreadable or stranded in
+bootloader mode.
 
 Set `RAZERFW_DEBUG=1` to get a full traceback instead of a one-line error, for
 bug reports.

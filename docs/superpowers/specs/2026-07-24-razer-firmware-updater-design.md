@@ -138,8 +138,12 @@ class RazerDriver(ABC):
     def reset(self) -> None: ...
 ```
 
-Adding a device family is one new module plus one index entry. No other code
-changes.
+Adding a device family is one new driver module, one index entry, and one line
+registering the driver in `drivers/registry.py`'s `_DRIVERS` map. Nothing in
+`resolver.py` or `session.py` changes — they are driver-agnostic and keyed by the
+`driver:` string. (A future refactor could auto-discover drivers via
+`__init_subclass__` or entry points and drop the registry edit, making it
+literally "module + index entry".)
 
 ### Key decisions
 
