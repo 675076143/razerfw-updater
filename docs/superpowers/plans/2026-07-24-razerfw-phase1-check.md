@@ -2589,7 +2589,14 @@ Create `tests/cli/__init__.py` (empty) and `tests/cli/test_main.py`:
 ```python
 from pathlib import Path
 
-from razerfw.cli.main import EXIT_NO_DEVICES, EXIT_OK, EXIT_OUTDATED, format_table, main
+from razerfw.cli.main import (
+    EXIT_ERROR,
+    EXIT_NO_DEVICES,
+    EXIT_OK,
+    EXIT_OUTDATED,
+    format_table,
+    main,
+)
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import CheckResult, Status
 from razerfw.core.version import Version
@@ -2639,6 +2646,19 @@ def test_exit_code_when_no_devices(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
     monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [])
     assert main(["check"]) == EXIT_NO_DEVICES
+
+
+def test_unexpected_error_becomes_clean_exit(monkeypatch, capsys):
+    """An unexpected exception (which run_check deliberately lets propagate) must
+    surface as a clean error exit, never a raw traceback dumped at the user."""
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
+
+    def boom(**_):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr("razerfw.cli.main.run_check", boom)
+    assert main(["check"]) == EXIT_ERROR
+    assert "kaboom" in capsys.readouterr().err
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -2660,6 +2680,7 @@ network I/O — the index ships with the package.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from importlib.resources import files
 
@@ -2733,10 +2754,18 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
 
-    args = parser.parse_args(argv)
-    if args.command == "check":
-        return _check()
-    return EXIT_ERROR
+    args = parser.parse_args(argv)  # argparse exits on bad args; let that through
+    try:
+        if args.command == "check":
+            return _check()
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - top-level guard: never dump a traceback at a user
+        # run_check deliberately lets unexpected exceptions propagate; this is
+        # where they stop. Set RAZERFW_DEBUG=1 to get the traceback for a bug report.
+        if os.environ.get("RAZERFW_DEBUG"):
+            raise
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":
@@ -2746,27 +2775,33 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/cli/test_main.py -v`
-Expected: `6 passed`
+Expected: `7 passed`
 
 - [ ] **Step 5: Run the whole suite**
 
 Run: `.venv/bin/pytest -v`
-Expected: all tests pass, roughly 60 total.
+Expected: all tests pass (114 at this point).
 
 - [ ] **Step 6: Run against real hardware**
 
 Run: `.venv/bin/razerfw check`
 
-Expected output shape:
+Expected output shape (one row for whichever PID is connected — `1532:0576`
+USB-cable mode or `1532:0577` wireless dongle mode):
 ```
-DEVICE                          USB ID     CURRENT  LATEST  STATUS
-------------------------------  ---------  -------  ------  -----------------
-Razer Inc BlackShark V3 Pro USB 1532:0576  1.02     -       no firmware known
+DEVICE                       USB ID     CURRENT  LATEST  STATUS
+---------------------------  ---------  -------  ------  -----------------
+Razer Inc BlackShark V3 Pro  1532:0577  2.05     -       no firmware known
 ```
 
-`LATEST` is `-` and the status is `no firmware known` because the index carries no firmware entries yet. That is correct behaviour for phase 1, not a bug.
+`LATEST` is `-` and the status is `no firmware known` because the index carries no
+firmware entries yet. That is correct behaviour for phase 1, not a bug.
 
-If `CURRENT` shows `-` with status `unreadable`, revisit Task 12.
+`CURRENT` only shows a real version if Task 12 has confirmed the driver's
+`transaction_id` against the hardware. Until then — or if the wrong id is set —
+`CURRENT` is `-` and the status is `unreadable`; that is expected and points back at
+Task 12, not a defect in this task. Needs `sudo` or the udev rule (Task 11) to reach
+the device.
 
 - [ ] **Step 7: Commit**
 
