@@ -147,16 +147,31 @@ literally "module + index entry".)
 
 ### Key decisions
 
-**No dependency on OpenRazer.** `razerfw` talks to `/dev/hidraw*` directly.
-OpenRazer's sysfs attributes are `0440 root:openrazer` and unreadable by a normal
-user, its driver binding is a moving target, and `razerfw` must support devices
-OpenRazer does not.
+**OpenRazer cooperation (revised 2026-07-24).** The original design avoided any
+OpenRazer dependency and read every device directly over `/dev/hidraw*`. Real
+hardware forced a revision: the Kraken/BlackShark family does not use the standard
+firmware-read report at all (it uses a custom `razer_kraken_request_report`), so a
+direct standard-protocol read returns `status 0x00`. Rather than reverse-engineer
+every family's protocol, `razerfw` now *cooperates* with OpenRazer, which has
+already solved them:
 
-**OpenRazer is an active hazard during flashing.** Its `razerkraken` driver is
-bound to the test headset and its daemon polls for battery and charge state. A
-poll landing mid-flash could corrupt the write. `update` therefore refuses to run
-until the daemon is stopped and the driver unbound — a hard preflight gate, not a
-warning.
+- **Reads (`check`)** try OpenRazer first — its D-Bus API (`org.razer` →
+  `getFirmware`), then its kernel `firmware_version` sysfs node — and fall back to
+  a direct hidraw read for families whose protocol we've implemented and where
+  OpenRazer is absent. OpenRazer is an *optional* dependency: the tool degrades to
+  direct hidraw when it isn't present, and never requires it to read a device we
+  can talk to directly.
+
+**OpenRazer is an active hazard during flashing — which we now manage.** Its
+`razerkraken` driver is bound to the test headset and its daemon polls the device.
+A poll landing mid-flash could corrupt the write. `update` (phase 2/3) therefore
+**stops the OpenRazer daemon, flashes with exclusive access, then restarts it** —
+automated daemon lifecycle management rather than a bare refusal to run.
+
+**Privileges via udev rule, not sudo.** Ship a rule granting a `razerfw` group
+write access to Razer hidraw nodes. `check` is read-only. (Reading firmware via
+OpenRazer's D-Bus needs no elevation at all; the sysfs fallback needs `openrazer`
+group membership.)
 
 **Privileges via udev rule, not sudo.** Ship a rule granting a `razerfw` group
 write access to Razer hidraw nodes. `check` is fully read-only.

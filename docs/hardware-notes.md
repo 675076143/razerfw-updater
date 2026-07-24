@@ -18,20 +18,55 @@ connection mode:
 
 Probed with `tools/probe_transaction_id.py` on 2026-07-24.
 
-**PID probed:** _pending — 0576 or 0577, whichever was connected_
-**hidraw node:** _pending_
+**PID probed:** 1532:0577 (wireless dongle mode, what was connected)
+**hidraw node:** /dev/hidraw6
 
 | Candidate | Result |
 |---|---|
-| 0x1F | _pending_ |
-| 0xFF | _pending_ |
-| 0x3F | _pending_ |
-| 0x08 | _pending_ |
+| 0x1F | `DriverError: device returned status 0x00, expected 0x02` |
+| 0xFF | `DriverError: device returned status 0x00, expected 0x02` |
+| 0x3F | `DriverError: device returned status 0x00, expected 0x02` |
+| 0x08 | `DriverError: device returned status 0x00, expected 0x02` |
 
-**Confirmed transaction ID:** _pending_
-**Firmware version read:** _pending_
+**Confirmed transaction ID:** none — the standard protocol is the wrong protocol
+for this device (see below).
+**Firmware version read (direct hidraw):** not achievable with the standard
+protocol.
 
-If the confirmed ID differs between the USB and wireless PIDs, record both.
+### Why the standard-protocol probe failed
+
+Consistent `status 0x00` across every transaction ID (with a *valid checksum* —
+otherwise it would be a checksum error) means the device echoed back an
+unprocessed buffer: it never understood the request. The cause is not the
+transaction ID — it is the whole report format.
+
+The **Kraken / BlackShark family does not use the standard 90-byte
+`command_class 0x00 / command 0x81` report.** OpenRazer's `razerkraken_driver.c`
+reads firmware with a **custom `razer_kraken_request_report`**: report id `0x04`,
+destination `0x20`, address `0x0030`, length `0x02`, **25 ms delay** after the
+SET_REPORT before reading, and the value is displayed as `"v%x.%x"` (hex).
+
+Consequences:
+- Our `KrakenDriver` currently implements the *standard* protocol and therefore
+  cannot read this device directly. It is effectively a "standard-protocol
+  reader", misnamed; it would work for a device family that does speak the
+  standard firmware command, but not for actual Kraken devices.
+- Reading the BlackShark's firmware directly requires implementing the
+  `razer_kraken_request_report` protocol above — deferred. Meanwhile the tool
+  reads firmware via **OpenRazer cooperation** (D-Bus `getFirmware`, or the
+  `firmware_version` sysfs node the `razerkraken` kernel driver populates). See
+  CLAUDE.md constraint 6.
+
+### OpenRazer state on the test machine (2026-07-24)
+
+- Kernel `razerkraken` (3.12.1) is bound and *has* read the firmware
+  (`.../0003:1532:0577.001A/firmware_version` exists, `0440` root-gated).
+- OpenRazer **daemon** (3.12.1) is running but `razer.devices.getDevices()`
+  returns `[]` — the wireless headset is rapidly bind/unbind flapping in the
+  daemon log and never stably registers, so the clean D-Bus `getFirmware` route
+  is not usable in this state. A daemon restart, or switching to the USB cable
+  (`0576`, stabler), may make it register. The sysfs route works with `openrazer`
+  group membership.
 
 ### Bootloader
 

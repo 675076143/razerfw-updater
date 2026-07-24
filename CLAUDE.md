@@ -53,9 +53,25 @@ without the maintainer explicitly saying so in the conversation.
    and user-initiated. A firmware flasher that runs unattended is a footgun.
 5. **`check` is read-only and performs no network I/O.** The index ships with the
    package.
-6. **Do not add a dependency on OpenRazer.** Talk to `/dev/hidraw*` directly.
-   OpenRazer is treated as a *hazard* to gate against during flashing, not a
-   dependency.
+6. **OpenRazer cooperation (revised 2026-07-24, supersedes the original
+   "no OpenRazer dependency" rule).** OpenRazer is now a sanctioned *optional*
+   dependency, because it already solves per-family read protocols we would
+   otherwise have to reverse-engineer (e.g. the Kraken/BlackShark family uses a
+   custom `razer_kraken_request_report`, not the standard 90-byte command — our
+   standard-protocol read returns `status 0x00` on those devices).
+   - **Reads (`check`) cooperate:** get the firmware version via OpenRazer when
+     available — its D-Bus API (`org.razer` → `getFirmware`) or, failing that, its
+     kernel `firmware_version` sysfs node — before falling back to a direct hidraw
+     read. This avoids fighting the daemon's polling and covers devices whose
+     native hidraw protocol we haven't implemented.
+   - **Writes (flashing, phase 2/3) manage the daemon lifecycle:** stop the
+     OpenRazer daemon, flash with exclusive device access, then restart it. A
+     daemon polling mid-flash can corrupt the write. OpenRazer is still a *hazard*
+     for writes — the difference is we now control it rather than just refusing to
+     run.
+   - Still true: we must degrade gracefully when OpenRazer is absent (direct
+     hidraw fallback for families whose protocol we've implemented), and never
+     require it merely to read a device we can talk to directly.
 
 ## Hardware context
 
