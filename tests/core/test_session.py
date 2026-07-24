@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import Status, run_check
 from razerfw.core.version import Version
@@ -50,6 +52,10 @@ def reader(version):
 
 def failing_reader(_device, _entry):
     raise DriverError("device did not respond")
+
+
+def exploding_reader(_device, _entry):
+    raise ValueError("a bug, not a device-failure mode")
 
 
 def test_reports_outdated(tmp_path):
@@ -107,6 +113,19 @@ def test_unreadable_version_is_unreadable_not_up_to_date(tmp_path):
     )
     assert results[0].status is Status.UNREADABLE
     assert results[0].current is None
+
+
+def test_unexpected_exception_propagates_not_swallowed(tmp_path):
+    """run_check isolates the *expected* device-failure modes only. An unexpected
+    exception is a bug and must propagate to the CLI's top-level handler, not be
+    hidden as UNREADABLE. If someone broadens the except to bare Exception, this
+    fails — and the CLI's error path would silently become dead code."""
+    with pytest.raises(ValueError, match="a bug"):
+        run_check(
+            devices=[device()],
+            index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+            read_version=exploding_reader,
+        )
 
 
 def test_one_failing_device_does_not_hide_others(tmp_path):
