@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
-_PATTERN = re.compile(r"^\d+(\.\d+)*$")
+_PATTERN = re.compile(r"^\d+(\.\d+)*$", re.ASCII)
 
 
 def _pad(a: tuple[int, ...], b: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -32,7 +32,14 @@ class Version:
         text = text.strip()
         if not _PATTERN.match(text):
             return None
-        return cls(components=tuple(int(p) for p in text.split(".")), raw=text)
+        try:
+            components = tuple(int(p) for p in text.split("."))
+        except ValueError:
+            # Backstop, not a replacement for the regex gate above: int()
+            # rejects absurdly long digit strings (Python's integer-string
+            # conversion limit). parse() must never raise.
+            return None
+        return cls(components=components, raw=text)
 
     def __str__(self) -> str:
         return self.raw
@@ -43,7 +50,7 @@ class Version:
         left, right = _pad(self.components, other.components)
         return left == right
 
-    def __lt__(self, other: Version) -> bool:
+    def __lt__(self, other: object) -> bool:
         if not isinstance(other, Version):
             return NotImplemented
         left, right = _pad(self.components, other.components)

@@ -36,3 +36,25 @@ def test_equality_ignores_zero_padding_differences():
 @pytest.mark.parametrize("older,newer", [("1.0.0", "1.0.1"), ("1.0.9", "1.1.0"), ("0.9", "1.0")])
 def test_ordering(older, newer):
     assert Version.parse(older) < Version.parse(newer)
+
+
+def test_equal_versions_have_equal_hash():
+    assert hash(Version.parse("1.2")) == hash(Version.parse("1.2.0")) == hash(Version.parse("1.2.0.0"))
+
+
+def test_version_usable_as_set_member():
+    assert len({Version.parse("1.2"), Version.parse("1.2.0")}) == 1
+
+
+def test_version_usable_as_dict_key():
+    lookup = {Version.parse("1.2.0"): "found"}
+    assert lookup[Version.parse("1.2")] == "found"
+
+
+def test_parse_none_returns_none():
+    assert Version.parse(None) is None
+
+
+def test_absurdly_long_input_returns_none_rather_than_raising():
+    """parse() must never raise. Python's int() rejects >4300-digit strings."""
+    assert Version.parse("9" * 5000) is None
