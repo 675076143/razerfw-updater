@@ -2897,7 +2897,7 @@ def resolve_bootloader(index: Index, device: DetectedDevice) -> IndexEntry | Non
 - [ ] **Step 4: Run it to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_resolver.py -v`
-Expected: `5 passed`
+Expected: `6 passed` (3 from Task 6 + 3 here)
 
 - [ ] **Step 5: Write the failing session test**
 
