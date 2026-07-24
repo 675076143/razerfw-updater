@@ -36,7 +36,10 @@ def firmware_from_sysfs(
     node = sysfs_root / device.hidraw_path.name / "device" / "firmware_version"
     try:
         raw = node.read_text().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # OSError: node absent or root-gated. UnicodeDecodeError: a malformed node
+        # must not crash the whole check — this source just passes. (Same defensive
+        # posture as core.detect for the same class of sysfs input.)
         return None
     text = raw[1:] if raw[:1] in ("v", "V") else raw
     return Version.parse(text)

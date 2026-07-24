@@ -55,3 +55,13 @@ def test_unparseable_contents_returns_none(tmp_path):
 def test_empty_contents_returns_none(tmp_path):
     write_fw(tmp_path, "hidraw6", "\n")
     assert firmware_from_sysfs(device(), sysfs_root=tmp_path) is None
+
+
+def test_undecodable_contents_returns_none_not_crash(tmp_path):
+    """A node with invalid UTF-8 must pass (return None), not raise a
+    UnicodeDecodeError that escapes run_check's caught set and crashes the whole
+    check for every device."""
+    node_dir = tmp_path / "hidraw6" / "device"
+    node_dir.mkdir(parents=True)
+    (node_dir / "firmware_version").write_bytes(b"\xff\xfe not utf-8")
+    assert firmware_from_sysfs(device(), sysfs_root=tmp_path) is None
