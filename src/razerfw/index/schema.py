@@ -97,7 +97,15 @@ class Index:
                 f"{path}: unsupported schema_version {version!r}, expected {SCHEMA_VERSION}"
             )
 
-        return cls(devices=tuple(cls._entry(raw, path) for raw in data.get("devices") or []))
+        devices = data.get("devices")
+        if devices is None:
+            raise IndexError_(f"{path}: missing required top-level 'devices' key")
+        if not isinstance(devices, list):
+            raise IndexError_(
+                f"{path}: 'devices' must be a list, got {type(devices).__name__}"
+            )
+
+        return cls(devices=tuple(cls._entry(raw, path) for raw in devices))
 
     @staticmethod
     def _entry(raw: object, path: Path) -> IndexEntry:

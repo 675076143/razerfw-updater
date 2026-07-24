@@ -118,3 +118,18 @@ def test_rejects_non_mapping_device_entry(tmp_path):
     path.write_text("schema_version: 1\ndevices:\n  - just-a-string\n")
     with pytest.raises(IndexError_, match="mapping"):
         Index.load(path)
+
+
+def test_rejects_missing_devices_key(tmp_path):
+    """A missing `devices:` key is an editing mistake, not an empty index."""
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\n")
+    with pytest.raises(IndexError_, match="devices"):
+        Index.load(path)
+
+
+def test_rejects_non_list_devices(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text("schema_version: 1\ndevices: not-a-list\n")
+    with pytest.raises(IndexError_, match="devices"):
+        Index.load(path)
