@@ -436,7 +436,7 @@ Layout mirrors OpenRazer's `struct razer_report`:
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 REPORT_SIZE = 90
 ARGUMENTS_SIZE = 80
@@ -500,10 +500,12 @@ class RazerReport:
             remaining_packets=remaining,
             protocol_type=protocol,
         )
-
-    def checksum_valid(self, raw: bytes) -> bool:
-        return len(raw) == REPORT_SIZE and raw[88] == checksum(raw)
 ```
+
+Note there is deliberately no `checksum_valid()` helper. Validating a *received*
+report is the driver's concern (Task 10 does it with the module-level `checksum()`),
+and an instance method that ignores `self` to validate someone else's bytes would be
+a confused API. Keep this module to framing only.
 
 - [ ] **Step 4: Run test to verify it passes**
 
