@@ -334,7 +334,7 @@ Create `tests/transport/__init__.py` (empty) and `tests/transport/test_report.py
 ```python
 import pytest
 
-from razerfw.transport.report import REPORT_SIZE, RazerReport, checksum
+from razerfw.transport.report import ARGUMENTS_SIZE, REPORT_SIZE, RazerReport, checksum
 
 
 def test_packed_report_is_90_bytes():
@@ -377,11 +377,26 @@ def test_pack_sets_checksum_byte():
     assert raw[88] == checksum(raw)
 
 
+def test_checksum_rejects_wrong_length():
+    with pytest.raises(ValueError, match="90"):
+        checksum(bytes(50))
+
+
 def test_arguments_are_zero_padded_to_80_bytes():
     report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=b"\x01")
     raw = report.pack()
     assert raw[8] == 0x01
     assert raw[9:88] == bytes(79)
+
+
+def test_arguments_normalised_to_80_bytes_on_construction():
+    report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=b"\x01")
+    assert len(report.arguments) == ARGUMENTS_SIZE
+
+
+def test_exactly_80_bytes_of_arguments_accepted():
+    report = RazerReport(command_class=0x00, command_id=0x81, data_size=0x02, arguments=bytes(80))
+    assert len(report.pack()) == REPORT_SIZE
 
 
 def test_arguments_longer_than_80_bytes_rejected():
@@ -400,6 +415,15 @@ def test_unpack_roundtrips():
     assert restored.data_size == 0x02
     assert restored.transaction_id == 0x1F
     assert restored.arguments[:2] == bytes([0x01, 0x02])
+
+
+def test_unpack_preserves_every_field():
+    original = RazerReport(
+        command_class=0x03, command_id=0x0A, data_size=0x05,
+        arguments=bytes(range(80)), transaction_id=0x1F,
+        status=0x01, remaining_packets=0xBEEF, protocol_type=0x02,
+    )
+    assert RazerReport.unpack(original.pack()) == original
 
 
 def test_unpack_rejects_wrong_length():
@@ -429,7 +453,7 @@ Layout mirrors OpenRazer's `struct razer_report`:
     [6]     command_class
     [7]     command_id
     [8:88]  arguments (80 bytes, zero-padded)
-    [88]    crc
+    [88]    checksum
     [89]    reserved
 """
 
@@ -443,13 +467,15 @@ ARGUMENTS_SIZE = 80
 _STRUCT = struct.Struct(">BBHBBBB80sBB")
 
 # Checksum covers these byte indices, inclusive of start, exclusive of stop.
-_CRC_START, _CRC_STOP = 2, 88
+_CHECKSUM_START, _CHECKSUM_STOP = 2, 88
 
 
 def checksum(raw: bytes) -> int:
     """XOR of report bytes 2..87. Matches OpenRazer's razer_calculate_crc()."""
+    if len(raw) != REPORT_SIZE:
+        raise ValueError(f"report must be exactly {REPORT_SIZE} bytes, got {len(raw)}")
     result = 0
-    for byte in raw[_CRC_START:_CRC_STOP]:
+    for byte in raw[_CHECKSUM_START:_CHECKSUM_STOP]:
         result ^= byte
     return result
 
@@ -465,11 +491,14 @@ class RazerReport:
     remaining_packets: int = 0x0000
     protocol_type: int = 0x00
 
-    def pack(self) -> bytes:
+    def __post_init__(self) -> None:
         if len(self.arguments) > ARGUMENTS_SIZE:
             raise ValueError(
                 f"arguments must be at most {ARGUMENTS_SIZE} bytes, got {len(self.arguments)}"
             )
+        object.__setattr__(self, "arguments", self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"))
+
+    def pack(self) -> bytes:
         raw = _STRUCT.pack(
             self.status,
             self.transaction_id,
@@ -478,11 +507,11 @@ class RazerReport:
             self.data_size,
             self.command_class,
             self.command_id,
-            self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"),
-            0x00,  # crc placeholder
+            self.arguments,
+            0x00,  # checksum placeholder
             0x00,  # reserved
         )
-        return raw[:88] + bytes([checksum(raw)]) + raw[89:]
+        return raw[:_CHECKSUM_STOP] + bytes([checksum(raw)]) + raw[_CHECKSUM_STOP + 1 :]
 
     @classmethod
     def unpack(cls, raw: bytes) -> RazerReport:
@@ -510,7 +539,7 @@ a confused API. Keep this module to framing only.
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/transport/test_report.py -v`
-Expected: `8 passed`
+Expected: `12 passed`
 
 - [ ] **Step 5: Commit**
 
