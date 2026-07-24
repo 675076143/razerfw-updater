@@ -1523,7 +1523,13 @@ Create `tests/transport/test_base.py`:
 ```python
 import pytest
 
-from razerfw.transport.base import FakeTransport, TransportError
+from razerfw.transport.base import FakeTransport, Transport, TransportError
+
+
+def test_fake_transport_satisfies_transport_protocol():
+    """FakeTransport must be a structural Transport, or drivers tested against it
+    would pass while diverging from the real HidrawTransport interface."""
+    assert isinstance(FakeTransport(responses=[]), Transport)
 
 
 def test_records_sent_reports():
@@ -1608,7 +1614,7 @@ class FakeTransport:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/transport/test_base.py -v`
-Expected: `4 passed`
+Expected: `5 passed`
 
 - [ ] **Step 5: Commit**
 
