@@ -178,3 +178,25 @@ def test_generic_razer_bootloader_id_detected_without_index_entry(tmp_path):
         read_version=reader_must_not_run,
     )
     assert results[0].status is Status.IN_BOOTLOADER
+
+
+def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypatch):
+    """The real production reader: index driver-name -> driver class -> transport
+    -> parsed Version. Bypassed by every other test's injected reader, so pin it."""
+    from razerfw.core.session import read_version_over_hidraw
+    from razerfw.transport.base import FakeTransport
+    from razerfw.transport.report import RazerReport
+
+    response = RazerReport(
+        command_class=0x00, command_id=0x81, data_size=0x02,
+        arguments=bytes([2, 5]), status=0x02,
+    ).pack()
+    fake = FakeTransport(responses=[response])
+    # HidrawTransport(path) is used as a context manager in read_version_over_hidraw;
+    # FakeTransport already supports the context-manager protocol.
+    monkeypatch.setattr("razerfw.core.session.HidrawTransport", lambda path: fake)
+
+    index = index_from(tmp_path, YAML_NO_FIRMWARE)  # its device is 1532:0576, driver kraken
+    entry = index.devices[0]
+    version = read_version_over_hidraw(device(0x0576), entry)
+    assert version == Version.parse("2.05")

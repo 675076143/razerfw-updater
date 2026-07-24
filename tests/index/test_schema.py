@@ -229,6 +229,17 @@ def test_rejects_non_string_version(tmp_path):
         Index.load(path)
 
 
+def test_bootloader_usb_id_is_normalised_lowercase(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        '    driver: mouse\n    trust: untested\n    bootloader_usb_id: "1532:0ABC"\n'
+        "    firmware: []\n"
+    )
+    entry = Index.load(path).devices[0]
+    assert entry.bootloader_usb_id == "1532:0abc"
+
+
 def test_rejects_non_scalar_optional_field(tmp_path):
     path = tmp_path / "devices.yaml"
     path.write_text(

@@ -19,6 +19,7 @@ EXIT_OK = 0
 EXIT_OUTDATED = 1
 EXIT_NO_DEVICES = 2
 EXIT_ERROR = 3
+EXIT_ATTENTION = 4  # a device is unreadable or stranded in bootloader mode
 
 _HEADERS = ("DEVICE", "USB ID", "CURRENT", "LATEST", "STATUS")
 
@@ -73,6 +74,8 @@ def _check() -> int:
         )
     if any(r.status is Status.OUTDATED for r in results):
         return EXIT_OUTDATED
+    if any(r.status in (Status.UNREADABLE, Status.IN_BOOTLOADER) for r in results):
+        return EXIT_ATTENTION
     return EXIT_OK
 
 

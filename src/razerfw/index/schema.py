@@ -174,12 +174,14 @@ class Index:
         firmware_raw = _require_list(raw, "firmware", path, usb_id)
         releases = tuple(Index._firmware(entry, path, usb_id) for entry in firmware_raw)
 
+        bootloader = _optional_str(raw, "bootloader_usb_id", path, usb_id, default=None)
+
         return IndexEntry(
             name=_require_str(raw, "name", path, usb_id),
             usb_id=usb_id.lower(),
             driver=_require_str(raw, "driver", path, usb_id),
             trust=trust,
-            bootloader_usb_id=_optional_str(raw, "bootloader_usb_id", path, usb_id, default=None),
+            bootloader_usb_id=bootloader.lower() if bootloader else None,
             notes=_optional_str(raw, "notes", path, usb_id, default=""),
             firmware=releases,
         )

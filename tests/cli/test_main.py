@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from razerfw.cli.main import (
+    EXIT_ATTENTION,
     EXIT_ERROR,
     EXIT_NO_DEVICES,
     EXIT_OK,
@@ -57,6 +58,27 @@ def test_exit_code_when_no_devices(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
     monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [])
     assert main(["check"]) == EXIT_NO_DEVICES
+
+
+def test_exit_attention_when_unreadable(monkeypatch):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.UNREADABLE).device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.UNREADABLE, current=None)])
+    assert main(["check"]) == EXIT_ATTENTION
+
+
+def test_exit_attention_when_in_bootloader(monkeypatch):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.IN_BOOTLOADER).device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.IN_BOOTLOADER, current=None)])
+    assert main(["check"]) == EXIT_ATTENTION
+
+
+def test_outdated_outranks_unreadable_in_exit_code(monkeypatch):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
+    monkeypatch.setattr(
+        "razerfw.cli.main.run_check",
+        lambda **_: [result(Status.OUTDATED), result(Status.UNREADABLE, current=None)],
+    )
+    assert main(["check"]) == EXIT_OUTDATED
 
 
 def test_unexpected_error_becomes_clean_exit(monkeypatch, capsys):
