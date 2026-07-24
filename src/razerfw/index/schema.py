@@ -39,7 +39,7 @@ def _require_str(raw: object, key: str, path: Path, context: str) -> str:
         raise IndexError_(
             f"{path}: {context}: expected a mapping, got {type(raw).__name__}"
         )
-    if key not in raw:
+    if key not in raw or raw[key] is None:
         raise IndexError_(f"{path}: {context}: missing required field {key!r}")
     value = raw[key]
     if isinstance(value, (list, dict)):
