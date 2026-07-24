@@ -10,7 +10,7 @@ from razerfw.core.device import DetectedDevice
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
 from razerfw.drivers.registry import UnknownDriverError, driver_for
-from razerfw.index.resolver import resolve
+from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
 from razerfw.index.schema import Index, IndexEntry
 from razerfw.transport.base import TransportError
 from razerfw.transport.hidraw import HidrawTransport
@@ -60,6 +60,22 @@ def run_check(
     than this function hiding it as "unreadable"."""
     results = []
     for device in devices:
+        # Bootloader mode first: the device presents a different PID and will
+        # not answer standard queries, so never try to read a version from it.
+        bootloader_entry = resolve_bootloader(index, device)
+        if bootloader_entry is not None or is_bootloader_id(device.usb_id):
+            results.append(
+                CheckResult(
+                    device,
+                    bootloader_entry,
+                    None,
+                    None,
+                    Status.IN_BOOTLOADER,
+                    "device is in bootloader mode; a previous flash may have been interrupted",
+                )
+            )
+            continue
+
         entry = resolve(index, device)
         if entry is None:
             results.append(
