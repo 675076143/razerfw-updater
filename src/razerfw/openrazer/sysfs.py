@@ -43,3 +43,26 @@ def firmware_from_sysfs(
         # posture as core.detect for the same class of sysfs input.)
         return None
     return parse_openrazer_version(raw)
+
+
+def battery_from_sysfs(
+    device: DetectedDevice,
+    sysfs_root: Path = DEFAULT_SYSFS_ROOT,
+) -> int | None:
+    """Return the battery charge as a percentage 0–100, or None if unavailable.
+
+    OpenRazer's `charge_level` is a 0–255 raw value; the daemon's own client
+    scales it as round(raw / 255 * 100). Best-effort: any failure returns None.
+    """
+    node = sysfs_root / device.hidraw_path.name / "device" / "charge_level"
+    try:
+        raw = node.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    if not 0 <= value <= 255:
+        return None
+    return round(value / 255 * 100)

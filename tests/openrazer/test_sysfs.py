@@ -2,7 +2,7 @@ from pathlib import Path
 
 from razerfw.core.device import DetectedDevice
 from razerfw.core.version import Version
-from razerfw.openrazer.sysfs import firmware_from_sysfs
+from razerfw.openrazer.sysfs import battery_from_sysfs, firmware_from_sysfs
 
 
 def device(node="hidraw6"):
@@ -65,3 +65,39 @@ def test_undecodable_contents_returns_none_not_crash(tmp_path):
     node_dir.mkdir(parents=True)
     (node_dir / "firmware_version").write_bytes(b"\xff\xfe not utf-8")
     assert firmware_from_sysfs(device(), sysfs_root=tmp_path) is None
+
+
+def _make_node(tmp_path, hidraw, attr, value):
+    d = tmp_path / hidraw / "device"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / attr).write_text(value)
+
+
+def _device(tmp_path, hidraw="hidraw6"):
+    from razerfw.core.device import DetectedDevice
+    from pathlib import Path
+    return DetectedDevice(0x1532, 0x0576, "Razer", Path("/dev") / hidraw)
+
+
+def test_battery_scales_255_to_100(tmp_path):
+    _make_node(tmp_path, "hidraw6", "charge_level", "255\n")
+    assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) == 100
+
+
+def test_battery_scales_half(tmp_path):
+    _make_node(tmp_path, "hidraw6", "charge_level", "128\n")
+    assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) == 50
+
+
+def test_battery_missing_node_returns_none(tmp_path):
+    assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) is None
+
+
+def test_battery_non_numeric_returns_none(tmp_path):
+    _make_node(tmp_path, "hidraw6", "charge_level", "n/a\n")
+    assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) is None
+
+
+def test_battery_out_of_range_returns_none(tmp_path):
+    _make_node(tmp_path, "hidraw6", "charge_level", "999\n")
+    assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) is None
