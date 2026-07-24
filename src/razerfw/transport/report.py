@@ -10,7 +10,7 @@ Layout mirrors OpenRazer's `struct razer_report`:
     [6]     command_class
     [7]     command_id
     [8:88]  arguments (80 bytes, zero-padded)
-    [88]    crc
+    [88]    checksum
     [89]    reserved
 """
 
@@ -24,13 +24,15 @@ ARGUMENTS_SIZE = 80
 _STRUCT = struct.Struct(">BBHBBBB80sBB")
 
 # Checksum covers these byte indices, inclusive of start, exclusive of stop.
-_CRC_START, _CRC_STOP = 2, 88
+_CHECKSUM_START, _CHECKSUM_STOP = 2, 88
 
 
 def checksum(raw: bytes) -> int:
     """XOR of report bytes 2..87. Matches OpenRazer's razer_calculate_crc()."""
+    if len(raw) != REPORT_SIZE:
+        raise ValueError(f"report must be exactly {REPORT_SIZE} bytes, got {len(raw)}")
     result = 0
-    for byte in raw[_CRC_START:_CRC_STOP]:
+    for byte in raw[_CHECKSUM_START:_CHECKSUM_STOP]:
         result ^= byte
     return result
 
@@ -46,11 +48,14 @@ class RazerReport:
     remaining_packets: int = 0x0000
     protocol_type: int = 0x00
 
-    def pack(self) -> bytes:
+    def __post_init__(self) -> None:
         if len(self.arguments) > ARGUMENTS_SIZE:
             raise ValueError(
                 f"arguments must be at most {ARGUMENTS_SIZE} bytes, got {len(self.arguments)}"
             )
+        object.__setattr__(self, "arguments", self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"))
+
+    def pack(self) -> bytes:
         raw = _STRUCT.pack(
             self.status,
             self.transaction_id,
@@ -59,11 +64,11 @@ class RazerReport:
             self.data_size,
             self.command_class,
             self.command_id,
-            self.arguments.ljust(ARGUMENTS_SIZE, b"\x00"),
-            0x00,  # crc placeholder
+            self.arguments,
+            0x00,  # checksum placeholder
             0x00,  # reserved
         )
-        return raw[:88] + bytes([checksum(raw)]) + raw[89:]
+        return raw[:_CHECKSUM_STOP] + bytes([checksum(raw)]) + raw[_CHECKSUM_STOP + 1 :]
 
     @classmethod
     def unpack(cls, raw: bytes) -> RazerReport:
