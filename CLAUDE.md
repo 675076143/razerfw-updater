@@ -40,13 +40,23 @@ without the maintainer explicitly saying so in the conversation.
 
 ## Hardware context
 
-The only Razer device available for development is a **Razer BlackShark V3 Pro
-USB (`1532:0576`)**, a wireless headset:
+The only Razer device available for development is a **Razer BlackShark V3 Pro**,
+a wireless headset. It presents **two different USB product IDs depending on
+connection mode**, and switches between them live as the cable is plugged/unplugged:
+
+- `1532:0576` — "BlackShark V3 Pro USB", **USB-cable mode**. This is the PID to
+  flash over; the spec's "flash over USB only" refers to this one.
+- `1532:0577` — "BlackShark V3 Pro", **2.4 GHz wireless dongle mode**.
+
+Both bind OpenRazer's `razerkraken` driver, both appear at the same physical USB
+port, and both are recognised by `check`. `detect_devices()` returns whichever is
+currently connected — do not hardcode `0576`; read the live PID (e.g. `lsusb -d
+1532:`). Other details:
 
 - Composite device. Interfaces 0–4 are USB Audio Class; **interface 5 is HID**
-  and is the control channel. Currently `/dev/hidraw6`.
-- OpenRazer's `razerkraken` driver is bound to it, and the daemon polls it. A
-  poll landing mid-flash could corrupt the write.
+  and is the control channel (typically `/dev/hidraw6`, but the number moves on
+  re-enumeration).
+- The OpenRazer daemon polls it. A poll landing mid-flash could corrupt the write.
 - Wireless headsets typically carry **two** firmware images (headset + dongle).
 - **It is the maintainer's daily-driver audio device. There is no sacrificial
   test unit.** Assume any write to it is high-stakes.
