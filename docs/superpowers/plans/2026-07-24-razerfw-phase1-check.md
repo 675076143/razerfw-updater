@@ -3150,8 +3150,26 @@ git commit -m "docs: add README and mark phase 1 complete"
 
 ## Definition of done
 
-- [ ] `.venv/bin/pytest` passes with no hardware attached
-- [ ] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version
-- [ ] `docs/hardware-notes.md` records the confirmed transaction ID
-- [ ] No firmware blobs, `.exe` files, or vendor binaries are tracked in git (`git ls-files | grep -Ei '\.(exe|bin|img)$'` returns nothing)
-- [ ] No `RazerDriver` method other than `read_version()` has an implementation
+- [x] `.venv/bin/pytest` passes with no hardware attached — **124 passing**
+- [ ] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version — *pending the Task 12 hardware probe*
+- [ ] `docs/hardware-notes.md` records the confirmed transaction ID — *pending the Task 12 hardware probe*
+- [x] No firmware blobs, `.exe` files, or vendor binaries are tracked in git (`git ls-files | grep -Ei '\.(exe|bin|img)$'` returns nothing)
+- [x] No `RazerDriver` method other than `read_version()` has an implementation (all four flashing methods raise `NotImplementedError`, pinned by a test)
+
+## Post-review hardening (after the 16 tasks)
+
+A final holistic review rated the phase READY TO MERGE. These follow-ups were applied on top; the per-task code blocks above predate them, so the committed source is authoritative where they differ.
+
+- **Exit-code contract** (`cli/main.py`): added `EXIT_ATTENTION = 4`. A run where a
+  device is `UNREADABLE` or `IN_BOOTLOADER` (and nothing is outdated) now returns 4
+  instead of 0, so `razerfw check && …` can't read "couldn't check" as success.
+  Precedence: `NO_DEVICES` / `OUTDATED` / `ATTENTION` / `OK`.
+- **Production-wiring coverage** (`tests/core/test_session.py`): added a test for
+  `read_version_over_hidraw` — the real `driver_for` → `HidrawTransport` → driver
+  glue — which every other test had bypassed via an injected reader.
+- **`bootloader_usb_id` normalisation** (`index/schema.py`): now lowercased at load,
+  matching `usb_id`, so a caller reading it directly can't silently fail to match.
+- **Doc corrections**: the "one module + one index entry" reusability claim now names
+  the one-line registry edit; the README sample output is marked illustrative and
+  documents exit code 4; `docs/known-issues.md` records the 2-vs-3-component version
+  rendering asymmetry that surfaces once phase 2 adds real firmware entries.
