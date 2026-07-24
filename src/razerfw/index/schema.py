@@ -39,7 +39,7 @@ def _require_str(raw: object, key: str, path: Path, context: str) -> str:
         raise IndexError_(
             f"{path}: {context}: expected a mapping, got {type(raw).__name__}"
         )
-    if key not in raw:
+    if key not in raw or raw[key] is None:
         raise IndexError_(f"{path}: {context}: missing required field {key!r}")
     value = raw[key]
     if isinstance(value, (list, dict)):
@@ -111,6 +111,7 @@ class IndexEntry:
     bootloader_usb_id: str | None
     notes: str
     firmware: tuple[FirmwareRelease, ...]
+    flash_usb_id: str | None = None
 
     @property
     def latest(self) -> FirmwareRelease | None:
@@ -184,6 +185,7 @@ class Index:
             bootloader_usb_id=bootloader.lower() if bootloader else None,
             notes=_optional_str(raw, "notes", path, usb_id, default=""),
             firmware=releases,
+            flash_usb_id=_optional_str(raw, "flash_usb_id", path, usb_id, default=None),
         )
 
     @staticmethod

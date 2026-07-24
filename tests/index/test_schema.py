@@ -248,3 +248,35 @@ def test_rejects_non_scalar_optional_field(tmp_path):
     )
     with pytest.raises(IndexError_, match="must be a scalar"):
         Index.load(path)
+
+
+def test_present_but_null_required_field_is_missing_not_none(tmp_path):
+    """`sha256:` with no value must raise 'missing', not coerce to the string 'None'."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        "        sha256:\n        blobs: []\n"
+    )
+    with pytest.raises(IndexError_, match="missing required field 'sha256'"):
+        Index.load(path)
+
+
+def test_flash_usb_id_defaults_to_none_and_parses(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0577"\n'
+        '    driver: kraken\n    trust: untested\n    flash_usb_id: "1532:0576"\n'
+        "    firmware: []\n"
+    )
+    assert Index.load(path).devices[0].flash_usb_id == "1532:0576"
+
+
+def test_flash_usb_id_absent_is_none(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0577"\n'
+        "    driver: kraken\n    trust: untested\n    firmware: []\n"
+    )
+    assert Index.load(path).devices[0].flash_usb_id is None

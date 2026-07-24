@@ -58,3 +58,4 @@ def test_parse_none_returns_none():
 def test_absurdly_long_input_returns_none_rather_than_raising():
     """parse() must never raise. Python's int() rejects >4300-digit strings."""
     assert Version.parse("9" * 5000) is None
+

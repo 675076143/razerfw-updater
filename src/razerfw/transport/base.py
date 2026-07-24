@@ -13,15 +13,23 @@ class TransportError(Exception):
 class Transport(Protocol):
     def send_feature_report(self, payload: bytes) -> None: ...
     def get_feature_report(self) -> bytes: ...
+    def send_output_report(self, payload: bytes) -> None: ...
+    def read_input_report(self, max_size: int, timeout_s: float) -> bytes: ...
     def close(self) -> None: ...
 
 
 class FakeTransport:
     """In-memory transport for tests. Records sends, replays queued responses."""
 
-    def __init__(self, responses: list[bytes]) -> None:
+    def __init__(
+        self,
+        responses: list[bytes] | None = None,
+        input_reports: list[bytes] | None = None,
+    ) -> None:
         self.sent: list[bytes] = []
-        self._responses = list(responses)
+        self.sent_output: list[bytes] = []
+        self._responses = list(responses or [])
+        self._input_reports = list(input_reports or [])
         self.closed = False
 
     def send_feature_report(self, payload: bytes) -> None:
@@ -31,6 +39,14 @@ class FakeTransport:
         if not self._responses:
             raise TransportError("no queued response")
         return self._responses.pop(0)
+
+    def send_output_report(self, payload: bytes) -> None:
+        self.sent_output.append(payload)
+
+    def read_input_report(self, max_size: int, timeout_s: float) -> bytes:
+        if not self._input_reports:
+            raise TransportError("no queued input report")
+        return self._input_reports.pop(0)
 
     def close(self) -> None:
         self.closed = True

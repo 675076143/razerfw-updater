@@ -83,3 +83,41 @@ Consequences:
 Unknown. Requires observing the device in bootloader mode (`lsusb -v`) to
 determine its PID and whether it presents a standard USB DFU interface
 (class 0xFE, subclass 0x01). See CLAUDE.md open questions.
+
+## Phase 2 findings (2026-07-24)
+
+All confirmed on the BlackShark V3 Pro, daemon **active**, device on the wireless
+dongle (`1532:0577`) at `/dev/hidraw6`.
+
+### Read path (three-source cascade)
+
+- **`razerfw check` reads firmware `1.0` unprivileged** (no sudo). D-Bus returned
+  `None` and the direct read timed out, so the value came from the **sysfs**
+  source — the `firmware_version` node is now group-readable on this machine (it
+  was root-gated in phase 1). End-to-end validation of the constraint-6 cascade.
+- **D-Bus `getFirmware`: `None`** even with the daemon active — the flapping
+  wireless headset still isn't registered over D-Bus (`getDevices` empty). The
+  source degrades gracefully to `None` as designed; unprivileged D-Bus reads
+  remain unvalidated on this machine.
+- **Direct Kraken read: TIMED OUT** (`DriverError: no input report from
+  /dev/hidraw6 within 1.0s`). The request output report is sent, but no response
+  input report reaches our passive hidraw `read()` — almost certainly the bound
+  `razerkraken` kernel driver (and/or the polling daemon) consumes it first. The
+  `razer_kraken_request_report` framing/driver logic is correct and unit-tested;
+  only the on-hardware round-trip is blocked by driver contention. It is the
+  cascade's last-resort source, so this causes no regression. See
+  `docs/known-issues.md`.
+
+### Battery
+
+`charge_level` is a **0–255** raw value (per OpenRazer's client convention, and
+confirmed by the maintainer). `battery_from_sysfs` scales it `round(raw/255*100)`.
+A live sample read `22` with `charge_status = -1` in wireless mode — battery
+reporting looks unreliable while on the dongle (possibly stale during a flap).
+
+### Updater / firmware (RE)
+
+Razer's official BlackShark V3 Pro updater (**v1.3.3_r1**, an Airoha-chipset .NET
+app) was located, downloaded, and decompiled. Latest firmware is **v1.3.3**; the
+device reads `1.0` → outdated. Full findings, hashes, and the flash-architecture
+notes are in `docs/re/blackshark-v3-updater.md`.

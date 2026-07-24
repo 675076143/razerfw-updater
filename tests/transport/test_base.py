@@ -32,3 +32,26 @@ def test_context_manager_marks_closed():
     with FakeTransport(responses=[]) as transport:
         assert not transport.closed
     assert transport.closed
+
+
+def test_records_sent_output_reports():
+    transport = FakeTransport(input_reports=[bytes(37)])
+    transport.send_output_report(bytes([0x04, 0x20]))
+    assert transport.sent_output == [bytes([0x04, 0x20])]
+
+
+def test_replays_input_reports_in_order():
+    first, second = bytes([1]) + bytes(36), bytes([2]) + bytes(36)
+    transport = FakeTransport(input_reports=[first, second])
+    assert transport.read_input_report(37, 1.0) == first
+    assert transport.read_input_report(37, 1.0) == second
+
+
+def test_read_input_report_raises_when_exhausted():
+    transport = FakeTransport(input_reports=[])
+    with pytest.raises(TransportError, match="no queued input report"):
+        transport.read_input_report(37, 1.0)
+
+
+def test_fake_transport_still_satisfies_transport_protocol_with_new_methods():
+    assert isinstance(FakeTransport(), Transport)

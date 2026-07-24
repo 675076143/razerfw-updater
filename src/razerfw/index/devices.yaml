@@ -18,18 +18,34 @@ devices:
     usb_id: "1532:0576"
     driver: kraken
     trust: untested
-    bootloader_usb_id: null   # unknown until observed in bootloader mode
+    bootloader_usb_id: null      # unknown until observed in bootloader mode
+    flash_usb_id: "1532:0576"    # flash over the USB-cable PID only
     notes: >-
-      Wireless headset in USB-cable mode. Interfaces 0-4 are USB Audio Class;
-      interface 5 is the HID control channel. Two firmware images expected
-      (headset + dongle). This is the PID to flash over — flash via USB cable only.
-    firmware: []              # no verified download URL or checksum yet
+      Airoha-chipset wireless headset in USB-cable mode. Interface 5 is the HID
+      control channel. Razer's updater flashes three images (dongle + headset +
+      headset-slave), embedded in the .NET updater's resources. This is the PID to
+      flash over. See docs/re/blackshark-v3-updater.md. The version OpenRazer reads
+      (EEPROM 0x0030, 2 bytes) may not be directly comparable to the updater's
+      3-part version — see the RE doc's version-scheme caveat.
+    firmware:
+      - version: "1.3.3"         # Headset/Dongle FW Version, from the v1.3.3_r1 updater resources
+        url: "https://dl.razerzone.com/drivers/RazerBlackSharkV3Pro/win/921B878986E2A50082D70957AA53BE59/RazerBlackSharkV3Pro_05760577_FirmwareUpdater_v1.3.3_r1.exe"
+        sha256: "998f5f91764dbafa212ff4cfc2a4aebf80cc179042cc22ce2e05fff47e9080d4"  # the .exe as Razer ships it
+        blobs:
+          # Only the shipped, hashable image. The dongle + headset-master images are
+          # generated from the .NET resources at runtime (ParseFWFile) and are not
+          # files in the SFX; phase 3 must extract + hash them before they can be
+          # flashed (constraint 3). See docs/re/blackshark-v3-updater.md.
+          - role: headset_slave
+            path: "FW/headsetslavefw.bin"
+            sha256: "80894e7f9ab4ba1b5dde5b888b4f1fcf1a303e48d18cd825e1a0cb0fc044017b"
 
   - name: "Razer BlackShark V3 Pro (Wireless)"
     usb_id: "1532:0577"
     driver: kraken
     trust: untested
     bootloader_usb_id: null
+    flash_usb_id: "1532:0576"    # flash over the USB-cable PID, not this one
     notes: >-
       Same headset as 1532:0576, enumerated on the 2.4 GHz wireless dongle.
       Recognised by `check` so the device is not reported as unknown when on

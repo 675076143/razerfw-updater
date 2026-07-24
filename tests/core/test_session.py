@@ -2,11 +2,18 @@ from pathlib import Path
 
 import pytest
 
+from razerfw.core import session as session_module
 from razerfw.core.device import DetectedDevice
 from razerfw.core.session import Status, run_check
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
-from razerfw.index.schema import Index
+from razerfw.index.schema import Index, IndexEntry, Trust
+
+DEVICE = DetectedDevice(0x1532, 0x0576, "Razer", Path("/dev/hidraw6"))
+ENTRY = IndexEntry(
+    name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+    bootloader_usb_id=None, notes="", firmware=(),
+)
 
 YAML_WITH_FIRMWARE = """
 schema_version: 1
@@ -185,6 +192,7 @@ def test_layered_reader_prefers_openrazer_over_hidraw(monkeypatch, tmp_path):
     NOT fall through to a direct hidraw read."""
     from razerfw.core import session
 
+    monkeypatch.setattr(session, "firmware_from_dbus", lambda dev: None)
     monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: Version.parse("3.01"))
 
     def hidraw_must_not_run(dev, ent):
@@ -198,6 +206,7 @@ def test_layered_reader_falls_back_to_hidraw_when_openrazer_silent(monkeypatch):
     """When OpenRazer can't help (returns None), fall through to the hidraw read."""
     from razerfw.core import session
 
+    monkeypatch.setattr(session, "firmware_from_dbus", lambda dev: None)
     monkeypatch.setattr(session, "firmware_from_sysfs", lambda dev: None)
     monkeypatch.setattr(session, "read_version_over_hidraw", lambda dev, ent: Version.parse("1.00"))
     assert session.read_version_layered(device(), object()) == Version.parse("1.00")
@@ -208,13 +217,9 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     -> parsed Version. Bypassed by every other test's injected reader, so pin it."""
     from razerfw.core.session import read_version_over_hidraw
     from razerfw.transport.base import FakeTransport
-    from razerfw.transport.report import RazerReport
 
-    response = RazerReport(
-        command_class=0x00, command_id=0x81, data_size=0x02,
-        arguments=bytes([2, 5]), status=0x02,
-    ).pack()
-    fake = FakeTransport(responses=[response])
+    response = bytes([0x04, 0x02, 0x05]) + bytes(34)  # Kraken input report: report_id, major=0x02, minor=0x05
+    fake = FakeTransport(input_reports=[response])
     # HidrawTransport(path) is used as a context manager in read_version_over_hidraw;
     # FakeTransport already supports the context-manager protocol.
     monkeypatch.setattr("razerfw.core.session.HidrawTransport", lambda path: fake)
@@ -222,4 +227,127 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     index = index_from(tmp_path, YAML_NO_FIRMWARE)  # its device is 1532:0576, driver kraken
     entry = index.devices[0]
     version = read_version_over_hidraw(device(0x0576), entry)
-    assert version == Version.parse("2.05")
+    assert version == Version.parse("2.5")
+
+
+def test_layered_reader_prefers_dbus(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: Version.parse("3.0"))
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: Version.parse("2.0"))
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("3.0")
+
+
+def test_layered_reader_falls_to_sysfs_when_dbus_absent(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: None)
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: Version.parse("2.0"))
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("2.0")
+
+
+def test_layered_reader_falls_to_direct_when_openrazer_absent(monkeypatch):
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda d: None)
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda d: None)
+    monkeypatch.setattr(session_module, "read_version_over_hidraw", lambda d, e: Version.parse("1.0"))
+    assert session_module.read_version_layered(DEVICE, ENTRY) == Version.parse("1.0")
+
+
+def test_run_extract_downloads_then_extracts(tmp_path):
+    from razerfw.core.session import run_extract
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"),
+        url="https://x.invalid/a.exe",
+        sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    calls = {}
+
+    def fake_download(url, sha, cache_dir):
+        calls["download"] = (url, sha)
+        return tmp_path / "a.exe"
+
+    def fake_extract(exe, dest, blobs):
+        calls["extract"] = (exe, [b.role for b in blobs])
+        return [(blobs[0], dest / "Resources/h.bin")]
+
+    result = run_extract(
+        release, cache_dir=tmp_path, download=fake_download, extract=fake_extract
+    )
+    assert calls["download"] == ("https://x.invalid/a.exe", "aa")
+    assert calls["extract"][1] == ["headset"]
+    assert result[0][0].role == "headset"
+
+
+def test_run_update_dry_run_stops_before_flash(tmp_path):
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    events = []
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=80, exercise_daemon=False,
+        download=lambda u, s, c: tmp_path / "a.exe",
+        extract=lambda e, d, b: [(b[0], d / "Resources/h.bin")],
+        stop=lambda: events.append("stop"), start=lambda: events.append("start"),
+    )
+    assert result.reached_flash_boundary is True
+    assert result.blocks == []
+    assert "stop" not in events  # exercise_daemon=False -> daemon untouched
+
+
+def test_run_update_blocks_stop_the_pipeline(tmp_path):
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0577", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    def exploding_download(*a):
+        raise AssertionError("must not download when a gate blocks")
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=10, exercise_daemon=False, download=exploding_download,
+        extract=lambda *a: [], stop=lambda: None, start=lambda: None,
+    )
+    assert result.reached_flash_boundary is False
+    assert any("battery" in b for b in result.blocks)
+
+
+def test_run_update_exercise_daemon_stops_then_restarts(tmp_path):
+    """With exercise_daemon=True the daemon is stopped then restarted, in order,
+    and the restart is in a finally so a failure can never leave it stopped."""
+    from razerfw.core.session import run_update
+    from razerfw.index.schema import Blob, FirmwareRelease
+
+    release = FirmwareRelease(
+        version=Version.parse("1.0.0"), url="https://x.invalid/a.exe", sha256="aa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+    )
+    entry = IndexEntry(
+        name="Razer", usb_id="1532:0576", driver="kraken", trust=Trust.UNTESTED,
+        bootloader_usb_id=None, notes="", firmware=(release,), flash_usb_id="1532:0576",
+    )
+    events = []
+    result = run_update(
+        DEVICE, entry, release, cache_dir=tmp_path, allow_untested=True,
+        battery_percent=80, exercise_daemon=True,
+        download=lambda u, s, c: tmp_path / "a.exe",
+        extract=lambda e, d, b: [(b[0], d / "Resources/h.bin")],
+        stop=lambda: events.append("stop"), start=lambda: events.append("start"),
+    )
+    assert result.reached_flash_boundary is True
+    assert events == ["stop", "start"]

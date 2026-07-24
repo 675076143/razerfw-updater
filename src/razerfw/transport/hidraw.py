@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import select
 from pathlib import Path
 
 from razerfw.transport.base import TransportError
@@ -62,6 +63,23 @@ class HidrawTransport:
         except OSError as exc:
             raise TransportError(f"GET_FEATURE failed on {self.path}: {exc.strerror}") from exc
         return bytes(buffer[1:])
+
+    def send_output_report(self, payload: bytes) -> None:
+        """Write an OUTPUT report. payload[0] is the report id (e.g. 0x04)."""
+        try:
+            os.write(self._fd, payload)
+        except OSError as exc:
+            raise TransportError(f"output write failed on {self.path}: {exc.strerror}") from exc
+
+    def read_input_report(self, max_size: int, timeout_s: float) -> bytes:
+        """Read one INPUT report, waiting up to timeout_s for it to arrive."""
+        ready, _, _ = select.select([self._fd], [], [], timeout_s)
+        if not ready:
+            raise TransportError(f"no input report from {self.path} within {timeout_s}s")
+        try:
+            return os.read(self._fd, max_size)
+        except OSError as exc:
+            raise TransportError(f"input read failed on {self.path}: {exc.strerror}") from exc
 
     def close(self) -> None:
         if getattr(self, "_fd", None) is not None:

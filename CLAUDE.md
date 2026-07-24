@@ -15,39 +15,49 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 
 ## Current state
 
-**Phase 1 complete.** `razerfw check` detects Razer devices, reads firmware
-versions over hidraw, compares against the bundled index, and flags devices
-stranded in bootloader mode. Read-only, no network I/O. 119 tests, all passing
-without hardware attached.
+**Phase 2 complete.** On top of phase 1's read-only `check`, phase 2 finished the
+read path, built the firmware-acquisition path, and scaffolded the write path —
+all without writing to hardware. Phase 1's six layers remain; **197 tests, all
+passing without hardware attached.**
 
-Implemented: `transport/` (report framing, hidraw ioctls, `FakeTransport`),
-`drivers/` (`RazerDriver` ABC, registry, `kraken.read_version()`), `index/`
-(schema+loader, resolver, shipped `devices.yaml`), `core/` (version, device,
-sysfs detect, session/`run_check`), `cli/` (`check`). Read-only probe at
-`tools/probe_transaction_id.py`.
+- **Read path** — three-source cascade in constraint-6 order **D-Bus → OpenRazer
+  sysfs → direct device read**. `read_version_layered` tries OpenRazer D-Bus
+  `getFirmware` (via `busctl --json=short`, no Python D-Bus dependency), then the
+  `firmware_version` sysfs node, then a direct hidraw read. `KrakenDriver` now
+  speaks the **real `razer_kraken_request_report` protocol** (37-byte output
+  report + 25 ms + input report), replacing the wrong standard-protocol read.
+- **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
+  `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
+  (7z / innoextract) and verifies each blob against the index. `razerfw extract`
+  ships as a real command.
+- **Write scaffolding** (no writes) — `core/preflight.py` gates (battery ≥ 50%,
+  trust, USB-cable via the new `flash_usb_id` index field); `openrazer/daemon.py`
+  (systemctl stop/start); `core/lock.py` (flock). `update`/`recover` exist as
+  **`--dry-run` only** and hard-stop before the flash; `KrakenDriver.flash()` et al.
+  stay `NotImplementedError` (a test pins it). Both known-issues resolved (#1
+  sha256-null; #2 → vendor-exact version display).
+- **Real index entry** — `1532:0576` carries firmware **v1.3.3** (url + verified
+  `.exe` sha256 + one hashed blob), from decompiling Razer's official updater. See
+  `docs/re/blackshark-v3-updater.md`.
 
-Not implemented: everything a later phase covers — `fetch/` (download+extract),
-and every `RazerDriver` method except `read_version()` (`enter_bootloader`,
-`flash`, `verify`, `reset` raise `NotImplementedError`; a test pins that).
+**Confirmed on real hardware 2026-07-24** (see `docs/hardware-notes.md`): `razerfw
+check` reads the BlackShark's firmware as `1.0` **unprivileged** via the sysfs
+source (the node is now group-readable) — no `sudo`. The D-Bus source returns
+`None` (the flapping wireless headset still doesn't register over D-Bus). The
+**direct Kraken read times out** — the bound, polling `razerkraken` kernel driver
+consumes the input report — so it stays the last-resort fallback and the cascade
+delivers via sysfs with no regression. Battery `charge_level` confirmed 0–255.
+`tools/probe_transaction_id.py` was retired (its standard-protocol premise is
+disproven by the real Kraken protocol).
 
-**Reads now cooperate with OpenRazer** (see constraint 6): `run_check`'s default
-reader is `read_version_layered` — OpenRazer sysfs first, direct hidraw fallback.
-Confirmed on real hardware 2026-07-24: `sudo razerfw check` read the BlackShark's
-firmware as `1.0` via `razerfw.openrazer.sysfs`.
+Not implemented (phase 3): `KrakenDriver.enter_bootloader/flash/verify/reset`; any
+real flash; the daemon-managed stop→flash→restart *with a write*; dynamic
+golden-trace capture + `ReplayTransport`; extracting the resource-embedded
+dongle/headset-master firmware images from the updater; a udev rule for the
+hidraw/sysfs read.
 
-**Known hardware facts** (see `docs/hardware-notes.md`): the standard-protocol
-transaction-ID probe returned `status 0x00` on every candidate — the Kraken/
-BlackShark family uses a non-standard report (`razer_kraken_request_report`), so
-`KrakenDriver` (standard protocol) cannot read it directly; OpenRazer does. The
-sysfs node is root-gated here, so the read needed `sudo`.
-
-Deferred, documented: the OpenRazer **D-Bus** source (`getFirmware`) — couldn't be
-built/validated because the daemon reports 0 devices (the wireless headset
-bind/unbind flaps and never registers); the **daemon stop/flash/restart**
-lifecycle (phase 2 writes); a **direct Kraken protocol** implementation; and a udev
-rule to drop the `sudo` requirement for the sysfs read.
-
-Next: phase 2 (`extract`, decompile the Windows updater, VM capture, golden traces).
+Next: **phase 3 (flashing)** — its plan is informed by
+`docs/re/blackshark-v3-updater.md`.
 
 Update this section when that stops being true.
 
@@ -115,10 +125,14 @@ per-instance confirmation.
 ## Environment notes
 
 - Present: `python3`, `cargo`/`rustc`, `7z`, `innoextract`, `tshark`, `qemu`,
-  `wine`, `fwupdmgr` (2.1.6).
-- Missing, needed later: `dotnet` (for `ilspycmd`), `dfu-util`.
-- The user is **not** in the `openrazer` group, so OpenRazer's sysfs attributes
-  (`0440 root:openrazer`) are unreadable without sudo. Don't build on them.
+  `wine`, `fwupdmgr` (2.1.6), and now `dotnet` (10) + `ilspycmd` (used for the
+  phase-2 updater decompile).
+- Missing, needed later: `dfu-util` (phase 3, only if a DFU path turns up).
+- OpenRazer's `firmware_version` sysfs node is now **readable unprivileged** on
+  this machine (`razerfw check` reads `1.0` without sudo) — the constraint-6
+  cascade uses it as its middle source. D-Bus is still preferred (needs no
+  elevation) but returns `None` here because the flapping wireless headset never
+  registers over D-Bus.
 - `fwupdmgr get-devices` reports zero Razer devices. Expected — that's the gap.
 
 ## Open questions
@@ -128,11 +142,20 @@ Keep this list current. Answering these changes the design.
 - **Does the Razer bootloader present a standard USB DFU interface** (class
   `0xFE`, subclass `0x01`) or a proprietary HID protocol? Answerable with
   `lsusb -v` against a device in bootloader mode. If DFU, the flashing layer
-  shrinks dramatically. **Highest-leverage unknown.**
+  shrinks dramatically. **Highest-leverage unknown.** (RE leans proprietary: the
+  BlackShark V3 Pro is an **Airoha** chipset and the flash protocol lives in
+  native Airoha DLLs — see `docs/re/blackshark-v3-updater.md` — but bootloader
+  mode hasn't been observed directly.)
 - What USB PID does the BlackShark V3 Pro present in bootloader mode?
   (`bootloader_usb_id` is `null` in the index.)
-- Are Razer's updaters for this device family managed .NET (decompilable) or
-  native (Ghidra)?
+- **Is OpenRazer's 2-byte EEPROM (`0x0030`) firmware read the same version the
+  updater compares against?** The device reads `1.0`; the updater targets `1.3.3`
+  (3-part). `check` reports outdated (the safe direction), but the schemes may not
+  be identical — resolvable by the phase-3 dynamic capture or a flash + re-read.
+  See the version-scheme caveat in the RE doc and `docs/known-issues.md`.
+
+**Answered:** Razer's updater for this family is **managed .NET** (decompiled with
+`ilspycmd`) orchestrating **native Airoha** flash libraries — see the RE doc.
 
 ## Conventions
 
