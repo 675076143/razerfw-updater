@@ -32,6 +32,16 @@ Probed with `tools/probe_transaction_id.py` on 2026-07-24.
 for this device (see below).
 **Firmware version read (direct hidraw):** not achievable with the standard
 protocol.
+**Firmware version read (OpenRazer sysfs):** **`v1.0`** — confirmed 2026-07-24 via
+`sudo cat .../firmware_version` and `sudo razerfw check`, which printed
+`1532:0577  1.0  -  no firmware known`. This is the first end-to-end read of the
+headset's firmware through the tool, via OpenRazer cooperation.
+
+Note: the sysfs node is `root:root` `0440` on this machine, so the read needed
+`sudo`. OpenRazer normally chowns its attributes to the `openrazer` group; that
+did not happen here (possibly the wireless bind/unbind flapping). A follow-up
+could ship a udev rule granting our group read on Razer `firmware_version`
+attributes so `check` needs no elevation.
 
 ### Why the standard-protocol probe failed
 

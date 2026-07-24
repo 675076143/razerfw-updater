@@ -3150,9 +3150,9 @@ git commit -m "docs: add README and mark phase 1 complete"
 
 ## Definition of done
 
-- [x] `.venv/bin/pytest` passes with no hardware attached — **124 passing**
-- [ ] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version — *pending the Task 12 hardware probe*
-- [ ] `docs/hardware-notes.md` records the confirmed transaction ID — *pending the Task 12 hardware probe*
+- [x] `.venv/bin/pytest` passes with no hardware attached — **133 passing**
+- [x] `razerfw check` prints a row for the BlackShark V3 Pro with a real firmware version — **confirmed 2026-07-24: `1532:0577  1.0  no firmware known`, read via OpenRazer cooperation** (the standard-protocol transaction-ID probe failed; the Kraken family uses a non-standard report — see hardware-notes)
+- [x] `docs/hardware-notes.md` records the outcome — the standard protocol doesn't apply to this family; firmware read via OpenRazer sysfs (`v1.0`) is recorded instead
 - [x] No firmware blobs, `.exe` files, or vendor binaries are tracked in git (`git ls-files | grep -Ei '\.(exe|bin|img)$'` returns nothing)
 - [x] No `RazerDriver` method other than `read_version()` has an implementation (all four flashing methods raise `NotImplementedError`, pinned by a test)
 
