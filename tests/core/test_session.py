@@ -1,0 +1,124 @@
+from pathlib import Path
+
+from razerfw.core.device import DetectedDevice
+from razerfw.core.session import Status, run_check
+from razerfw.core.version import Version
+from razerfw.drivers.base import DriverError
+from razerfw.index.schema import Index
+
+YAML_WITH_FIRMWARE = """
+schema_version: 1
+devices:
+  - name: "Razer Test Headset"
+    usb_id: "1532:0576"
+    driver: kraken
+    trust: untested
+    firmware:
+      - version: "1.04.00"
+        url: "https://example.invalid/a.exe"
+        sha256: "aa"
+        blobs: []
+"""
+
+YAML_NO_FIRMWARE = """
+schema_version: 1
+devices:
+  - name: "Razer Test Headset"
+    usb_id: "1532:0576"
+    driver: kraken
+    trust: untested
+    firmware: []
+"""
+
+
+def index_from(tmp_path, text):
+    path = tmp_path / "devices.yaml"
+    path.write_text(text)
+    return Index.load(path)
+
+
+def device(pid=0x0576):
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=pid, name="Razer Test Headset",
+        hidraw_path=Path("/dev/hidraw6"),
+    )
+
+
+def reader(version):
+    return lambda _device, _entry: version
+
+
+def failing_reader(_device, _entry):
+    raise DriverError("device did not respond")
+
+
+def test_reports_outdated(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.OUTDATED
+    assert results[0].latest == Version.parse("1.04.00")
+
+
+def test_reports_up_to_date(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.04.00")),
+    )
+    assert results[0].status is Status.UP_TO_DATE
+
+
+def test_newer_than_index_is_up_to_date(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("2.00.00")),
+    )
+    assert results[0].status is Status.UP_TO_DATE
+
+
+def test_no_index_entry(tmp_path):
+    results = run_check(
+        devices=[device(pid=0xFFFF)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.UNKNOWN_DEVICE
+
+
+def test_entry_without_firmware_reports_no_firmware_known(tmp_path):
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_NO_FIRMWARE),
+        read_version=reader(Version.parse("1.02.00")),
+    )
+    assert results[0].status is Status.NO_FIRMWARE_KNOWN
+
+
+def test_unreadable_version_is_unreadable_not_up_to_date(tmp_path):
+    """A device we cannot talk to must never be reported as current."""
+    results = run_check(
+        devices=[device()],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=failing_reader,
+    )
+    assert results[0].status is Status.UNREADABLE
+    assert results[0].current is None
+
+
+def test_one_failing_device_does_not_hide_others(tmp_path):
+    def flaky(dev, _entry):
+        if dev.product_id == 0x0576:
+            raise DriverError("nope")
+        return Version.parse("1.04.00")
+
+    results = run_check(
+        devices=[device(), device(pid=0x0001)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=flaky,
+    )
+    assert len(results) == 2
+    assert {r.status for r in results} == {Status.UNREADABLE, Status.UNKNOWN_DEVICE}

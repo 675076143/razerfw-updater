@@ -1,0 +1,90 @@
+"""Orchestrate the read-only check pipeline: detect -> resolve -> read version."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum
+
+from razerfw.core.device import DetectedDevice
+from razerfw.core.version import Version
+from razerfw.drivers.base import DriverError
+from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.index.resolver import resolve
+from razerfw.index.schema import Index, IndexEntry
+from razerfw.transport.base import TransportError
+from razerfw.transport.hidraw import HidrawTransport
+
+
+class Status(Enum):
+    UP_TO_DATE = "up-to-date"
+    OUTDATED = "outdated"
+    UNKNOWN_DEVICE = "unknown device"
+    NO_FIRMWARE_KNOWN = "no firmware known"
+    UNREADABLE = "unreadable"
+    IN_BOOTLOADER = "IN BOOTLOADER"
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    device: DetectedDevice
+    entry: IndexEntry | None
+    current: Version | None
+    latest: Version | None
+    status: Status
+    detail: str = ""
+
+
+VersionReader = Callable[[DetectedDevice, IndexEntry], Version]
+
+
+def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Version:
+    """Default reader: open the real device and ask its driver for the version."""
+    driver_class = driver_for(entry.driver)
+    with HidrawTransport(device.hidraw_path) as transport:
+        return driver_class(transport).read_version()
+
+
+def run_check(
+    devices: Sequence[DetectedDevice],
+    index: Index,
+    read_version: VersionReader = read_version_over_hidraw,
+) -> list[CheckResult]:
+    """Check every device, isolating per-device failures.
+
+    Every *expected* device-failure mode — a driver error, a transport/permission
+    error, or an unknown driver — becomes an UNREADABLE status row rather than
+    aborting the whole check, so one bad device can't hide the others. An
+    unexpected exception (a genuine bug) is deliberately NOT swallowed: it
+    propagates, and the CLI's top-level handler turns it into an error exit rather
+    than this function hiding it as "unreadable"."""
+    results = []
+    for device in devices:
+        entry = resolve(index, device)
+        if entry is None:
+            results.append(
+                CheckResult(device, None, None, None, Status.UNKNOWN_DEVICE)
+            )
+            continue
+
+        latest_release = entry.latest
+        latest = latest_release.version if latest_release else None
+
+        try:
+            current = read_version(device, entry)
+        except (DriverError, TransportError, UnknownDriverError) as exc:
+            results.append(
+                CheckResult(device, entry, None, latest, Status.UNREADABLE, str(exc))
+            )
+            continue
+
+        if latest is None:
+            status = Status.NO_FIRMWARE_KNOWN
+        elif current < latest:
+            status = Status.OUTDATED
+        else:
+            status = Status.UP_TO_DATE
+
+        results.append(CheckResult(device, entry, current, latest, status))
+
+    return results
