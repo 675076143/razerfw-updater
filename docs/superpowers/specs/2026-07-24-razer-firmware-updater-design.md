@@ -108,8 +108,22 @@ razerfw/
 ├── core/             orchestration
 │   ├── device.py       DetectedDevice model
 │   └── session.py      detect → resolve → fetch → flash pipeline
-└── cli/main.py       check / update / info / extract / recover
+└── cli/main.py       check / update / extract / recover
 ```
+
+### Commands
+
+| Command | Purpose | Touches device |
+|---|---|---|
+| `razerfw check` | List devices, current vs latest firmware | read-only |
+| `razerfw update <selector>` | Flash a device | **write** |
+| `razerfw extract <selector>` | Download + unpack firmware blob, no device I/O | no |
+| `razerfw recover <selector>` | Re-drive a flash on a bootloader-mode device | **write** |
+
+**Device selector.** Commands accept either a USB ID (`1532:0576`) or a hidraw
+path (`/dev/hidraw6`). If exactly one Razer device is present the selector may be
+omitted; if more than one is present it is required, and an ambiguous selector is
+an error rather than a guess.
 
 ### The driver interface
 
@@ -161,7 +175,7 @@ Status is one of: `up-to-date`, `outdated`, `unknown device`, `no index entry`,
 or `IN BOOTLOADER`. The last is surfaced prominently — a device stranded by a
 failed flash is when the tool is most needed.
 
-### `razerfw update <device>`
+### `razerfw update <selector>`
 
 ```
 check pipeline
@@ -219,13 +233,25 @@ separate and order-dependent.
 The index format is designed so it can later emit fwupd `.cab` files without
 restructuring.
 
+**Distribution.** `devices.yaml` ships inside the installed package. The tool
+does **not** fetch or self-update the index over the network — updating the index
+means updating `razerfw`. This keeps the trust boundary at package install time
+and means `check` performs no network I/O at all. A future `--index <path>`
+override supports local development.
+
+**Version comparison.** Razer version strings are dotted numeric
+(e.g. `1.02.00`). Comparison splits on `.` and compares component-wise as
+integers, with missing components treated as zero. Any version string that fails
+to parse is reported as `unknown` rather than guessed at — a comparison failure
+must never present itself as "up to date".
+
 ## Safety
 
 | Gate | Behavior |
 |---|---|
 | OpenRazer daemon running / driver bound | Hard block; instructs user to stop + unbind |
-| Wireless device not on USB cable | Hard block |
-| Battery < 50% (wireless) | Hard block |
+| Wireless device not on USB cable | Hard block (devices with a wireless link only) |
+| Battery < 50% | Hard block (only where the driver can read a battery level) |
 | `.exe` or blob checksum mismatch | Hard block — no override flag exists |
 | `trust: untested` | Requires explicit `--allow-untested` |
 | Concurrent razerfw process | Lockfile refusal |
@@ -298,10 +324,18 @@ protocol work. This keeps distro packaging and eventual fwupd upstreaming viable
 
 ## Phasing
 
-1. **transport + `check`** — read-only, zero risk, immediately useful
-2. **RE loop** — `extract`, decompile, VM capture, build golden traces
-3. **Flashing** — BlackShark V3 Pro as the first driver
-4. **Later** — GUI, fwupd `.cab` export / plugin
+1. **`check`** — `transport`, `index`, `core`, `drivers.read_version()`, and the
+   `check` command. Read-only, zero risk, immediately useful. Flashing methods on
+   `RazerDriver` exist but raise `NotImplementedError`.
+2. **RE loop** — `fetch` + the `extract` command, decompilation, VM capture,
+   golden traces. Still no writes to hardware.
+3. **Flashing** — `update` and `recover`, safety gates, BlackShark V3 Pro as the
+   first driver with a flash implementation.
+4. **Later** — GUI, fwupd `.cab` export / plugin.
+
+**Scope of the first implementation plan: phase 1 only.** Phases 2–4 each get
+their own plan, because phase 2's findings will change phase 3's design in ways
+that cannot be specified up front.
 
 ## References
 
