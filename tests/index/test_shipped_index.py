@@ -39,3 +39,21 @@ def test_no_device_claims_verified_without_firmware():
 def test_usb_ids_are_unique():
     ids = [d.usb_id for d in Index.load(shipped_path()).devices]
     assert len(ids) == len(set(ids))
+
+
+def test_blackshark_entries_flash_over_the_usb_pid():
+    """Both the USB (0576) and wireless (0577) entries must flash over 0576."""
+    by_id = {d.usb_id: d for d in Index.load(shipped_path()).devices}
+    assert by_id["1532:0576"].flash_usb_id == "1532:0576"
+    assert by_id["1532:0577"].flash_usb_id == "1532:0576"
+
+
+def test_blackshark_usb_entry_has_a_real_release():
+    """The 0576 entry carries the reverse-engineered v1.3.3 release with a
+    verified .exe checksum and at least one hashed blob (headset-slave image)."""
+    entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:0576")
+    assert entry.latest is not None
+    assert entry.latest.url.startswith("https://")
+    assert len(entry.latest.sha256) == 64
+    assert entry.latest.blobs
+    assert all(len(b.sha256) == 64 for b in entry.latest.blobs)
