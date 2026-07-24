@@ -12,6 +12,7 @@ from razerfw.drivers.base import DriverError
 from razerfw.drivers.registry import UnknownDriverError, driver_for
 from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
 from razerfw.index.schema import Index, IndexEntry
+from razerfw.openrazer.sysfs import firmware_from_sysfs
 from razerfw.transport.base import TransportError
 from razerfw.transport.hidraw import HidrawTransport
 
@@ -39,16 +40,40 @@ VersionReader = Callable[[DetectedDevice, IndexEntry], Version]
 
 
 def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Version:
-    """Default reader: open the real device and ask its driver for the version."""
+    """Read the version by talking to the device directly over hidraw.
+
+    Works only for device families whose firmware-read protocol the matching
+    driver implements. The Kraken/BlackShark family uses a non-standard report
+    that our KrakenDriver does not speak, so for those this fails and the layered
+    reader falls back to (or prefers) OpenRazer — see read_version_layered.
+    """
     driver_class = driver_for(entry.driver)
     with HidrawTransport(device.hidraw_path) as transport:
         return driver_class(transport).read_version()
 
 
+def read_version_layered(device: DetectedDevice, entry: IndexEntry) -> Version:
+    """Default reader: cooperate with OpenRazer first, then fall back to hidraw.
+
+    OpenRazer already implements per-family read protocols we otherwise couldn't
+    (the Kraken family in particular), and reading through it avoids fighting the
+    daemon's polling. We try its kernel `firmware_version` sysfs node first; if
+    that can't help (OpenRazer absent, node root-gated, or unparseable) we fall
+    back to a direct hidraw read for families whose protocol we do implement.
+
+    A future D-Bus source (`getFirmware`) slots in ahead of the sysfs one once it
+    can be validated on a machine whose OpenRazer daemon registers the device.
+    """
+    version = firmware_from_sysfs(device)
+    if version is not None:
+        return version
+    return read_version_over_hidraw(device, entry)
+
+
 def run_check(
     devices: Sequence[DetectedDevice],
     index: Index,
-    read_version: VersionReader = read_version_over_hidraw,
+    read_version: VersionReader = read_version_layered,
 ) -> list[CheckResult]:
     """Check every device, isolating per-device failures.
 
