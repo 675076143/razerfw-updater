@@ -15,8 +15,27 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 
 ## Current state
 
-The repository contains **documentation only**. No code has been written yet.
-Phase 1 (read-only `check`) is the active work.
+**Phase 1 complete.** `razerfw check` detects Razer devices, reads firmware
+versions over hidraw, compares against the bundled index, and flags devices
+stranded in bootloader mode. Read-only, no network I/O. 119 tests, all passing
+without hardware attached.
+
+Implemented: `transport/` (report framing, hidraw ioctls, `FakeTransport`),
+`drivers/` (`RazerDriver` ABC, registry, `kraken.read_version()`), `index/`
+(schema+loader, resolver, shipped `devices.yaml`), `core/` (version, device,
+sysfs detect, session/`run_check`), `cli/` (`check`). Read-only probe at
+`tools/probe_transaction_id.py`.
+
+Not implemented: everything a later phase covers — `fetch/` (download+extract),
+and every `RazerDriver` method except `read_version()` (`enter_bootloader`,
+`flash`, `verify`, `reset` raise `NotImplementedError`; a test pins that).
+
+**One open hardware item:** `KrakenDriver.transaction_id` is still the provisional
+`0x1F`. Task 12's probe against the real headset had not been run at hand-off (the
+node is root-only, needs sudo). Until it is, `razerfw check` may report the headset
+as `unreadable`. Confirm with the probe and record in `docs/hardware-notes.md`.
+
+Next: phase 2 (`extract`, decompile the Windows updater, VM capture, golden traces).
 
 Update this section when that stops being true.
 
