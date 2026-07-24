@@ -30,10 +30,22 @@ Not implemented: everything a later phase covers — `fetch/` (download+extract)
 and every `RazerDriver` method except `read_version()` (`enter_bootloader`,
 `flash`, `verify`, `reset` raise `NotImplementedError`; a test pins that).
 
-**One open hardware item:** `KrakenDriver.transaction_id` is still the provisional
-`0x1F`. Task 12's probe against the real headset had not been run at hand-off (the
-node is root-only, needs sudo). Until it is, `razerfw check` may report the headset
-as `unreadable`. Confirm with the probe and record in `docs/hardware-notes.md`.
+**Reads now cooperate with OpenRazer** (see constraint 6): `run_check`'s default
+reader is `read_version_layered` — OpenRazer sysfs first, direct hidraw fallback.
+Confirmed on real hardware 2026-07-24: `sudo razerfw check` read the BlackShark's
+firmware as `1.0` via `razerfw.openrazer.sysfs`.
+
+**Known hardware facts** (see `docs/hardware-notes.md`): the standard-protocol
+transaction-ID probe returned `status 0x00` on every candidate — the Kraken/
+BlackShark family uses a non-standard report (`razer_kraken_request_report`), so
+`KrakenDriver` (standard protocol) cannot read it directly; OpenRazer does. The
+sysfs node is root-gated here, so the read needed `sudo`.
+
+Deferred, documented: the OpenRazer **D-Bus** source (`getFirmware`) — couldn't be
+built/validated because the daemon reports 0 devices (the wireless headset
+bind/unbind flaps and never registers); the **daemon stop/flash/restart**
+lifecycle (phase 2 writes); a **direct Kraken protocol** implementation; and a udev
+rule to drop the `sudo` requirement for the sysfs read.
 
 Next: phase 2 (`extract`, decompile the Windows updater, VM capture, golden traces).
 
