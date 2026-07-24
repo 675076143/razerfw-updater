@@ -741,6 +741,43 @@ def test_require_str_rejects_non_mapping_directly(tmp_path):
 
     with pytest.raises(IndexError_, match="expected a mapping"):
         _require_str("not-a-dict", "role", tmp_path / "devices.yaml", "ctx")
+
+
+def test_rejects_empty_mapping_firmware(tmp_path):
+    """`or []` would coerce a wrong-type falsy value before the list check runs."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware: {}\n"
+    )
+    with pytest.raises(IndexError_, match="'firmware' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_empty_mapping_blobs(tmp_path):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs: {}\n'
+    )
+    with pytest.raises(IndexError_, match="'blobs' must be a list"):
+        Index.load(path)
+
+
+def test_rejects_non_scalar_field_value(tmp_path):
+    """A list where a string belongs must not silently stringify."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "aa"\n        blobs:\n'
+        '          - role: [a, b]\n            path: "x"\n            sha256: "bb"\n'
+    )
+    with pytest.raises(IndexError_, match="must be a scalar"):
+        Index.load(path)
 ```
 
 Every `match=` above names a distinctive fragment of the real message rather than a
@@ -808,7 +845,13 @@ def _require_str(raw: object, key: str, path: Path, context: str) -> str:
         )
     if key not in raw:
         raise IndexError_(f"{path}: {context}: missing required field {key!r}")
-    return str(raw[key])
+    value = raw[key]
+    if isinstance(value, (list, dict)):
+        raise IndexError_(
+            f"{path}: {context}: field {key!r} must be a scalar, "
+            f"got {type(value).__name__}"
+        )
+    return str(value)
 
 
 class Trust(Enum):
@@ -901,7 +944,9 @@ class Index:
                 f"{path}: {usb_id}: unknown trust {raw.get('trust')!r}, expected one of: {valid}"
             ) from exc
 
-        firmware_raw = raw.get("firmware") or []
+        firmware_raw = raw.get("firmware")
+        if firmware_raw is None:
+            firmware_raw = []
         if not isinstance(firmware_raw, list):
             raise IndexError_(
                 f"{path}: {usb_id}: 'firmware' must be a list, "
@@ -922,7 +967,9 @@ class Index:
                 )
             where = f"{usb_id} firmware {parsed}"
 
-            blobs_raw = entry.get("blobs") or []
+            blobs_raw = entry.get("blobs")
+            if blobs_raw is None:
+                blobs_raw = []
             if not isinstance(blobs_raw, list):
                 raise IndexError_(
                     f"{path}: {where}: 'blobs' must be a list, "
@@ -965,7 +1012,7 @@ class Index:
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `.venv/bin/pytest tests/index/test_schema.py -v`
-Expected: `16 passed`
+Expected: `19 passed`
 
 - [ ] **Step 5: Commit**
 
