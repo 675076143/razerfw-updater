@@ -1081,6 +1081,14 @@ live tshark call runs in Part 4 against the real capture (kept out of repo)."
 
 ---
 
+> **⚠ Update (2026-07-25): the VM approach in this Part does not work for this
+> device.** Neither VirtualBox nor qemu USB passthrough nor Wine could get Razer's
+> updater to detect/handshake the headset — the Airoha flash needs **bare-metal
+> Windows**. The capture will be done on real Windows with **USBPcap** and brought
+> back here for Part 4. Full finding + revised method:
+> `docs/re/blackshark-v3-usb-capture.md`. The steps below are retained for
+> reference but the qemu/VBox passthrough path is superseded.
+
 ## Part 3 — Dynamic USB capture  [Runbook]  ⚠ ONE-SHOT
 
 **Do not start until Parts 1–2 are committed and green.** This flashes the maintainer's daily-driver headset `1.0 → 1.3.3` via Razer's official updater; there is no downgrade and no second attempt. Every checkpoint below is verified *before* the flash. Host-side `usbmon` capture is chosen because it survives the mid-flash re-enumeration; passthrough only has to keep the flash alive.

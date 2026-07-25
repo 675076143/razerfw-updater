@@ -73,10 +73,14 @@ index completed with the three resource blobs, the blob-source schema + extract
 guard landed, and the golden-trace tooling (`transport/golden_trace.py` schema/
 scrubber/loader/firmware-free guard, `tools/scrub_capture.py`, and the
 `tests/fixtures/` guard) is built and end-to-end-verified on synthetic data.
-**Remaining (Parts 3–6, in-session hardware runbook):** the one-shot `1.0→1.3.3`
-usbmon capture (Windows VM + port passthrough), distilling it into the committed
-scrubbed fixture, Ghidra + `docs/re/blackshark-v3-flash-protocol.md`, and the
-close-out (bootloader PID, version scheme, this file). **Phase 3b** (the flasher:
+**Remaining (Parts 3–6):** the one-shot `1.0→1.3.3` capture is **blocked — it needs
+bare-metal Windows.** VirtualBox/qemu USB passthrough and Wine all failed to get
+Razer's Airoha updater to detect/handshake the device; the flash must run on real
+Windows, captured with **USBPcap**, then distilled here (Part 4). See
+`docs/re/blackshark-v3-usb-capture.md`. Also remaining: Ghidra +
+`docs/re/blackshark-v3-flash-protocol.md`, and the close-out (bootloader PIDs,
+version scheme, this file). Ghidra static RE can proceed without the capture but is
+most effective once the capture anchors it. **Phase 3b** (the flasher:
 enter_bootloader/flash/verify/reset, ReplayTransport byte-for-byte validation,
 safety/recovery wiring; and the real flash, not expected on this device) comes
 after, specced against the phase-3a golden trace + protocol doc.
