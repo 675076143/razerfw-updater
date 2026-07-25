@@ -90,3 +90,32 @@ def test_assert_firmware_free_rejects_many_small_inline_totalling_too_much():
     )
     with pytest.raises(AssertionError, match="total inline"):
         assert_firmware_free(trace)
+
+
+def test_assert_firmware_free_rejects_oversized_setup():
+    """setup is serialized into the fixture; payload must not hide there."""
+    big_setup = {"smuggled": "ff" * MAX_INLINE_BYTES}  # serializes well past the cap
+    trace = GoldenTrace(device="d", description="", transfers=(
+        Transfer(Direction.OUT, "control", big_setup, "", None),
+    ))
+    with pytest.raises(AssertionError, match="exceeds"):
+        assert_firmware_free(trace)
+
+
+def test_assert_firmware_free_rejects_transfer_with_neither_field():
+    """A transfer that lost its firmware_chunk placeholder must not pass silently."""
+    trace = GoldenTrace(device="d", description="", transfers=(
+        Transfer(Direction.OUT, "bulk", None, None, None),
+    ))
+    with pytest.raises(AssertionError, match="exactly one"):
+        assert_firmware_free(trace)
+
+
+def test_assert_firmware_free_allows_normal_control_setup():
+    """A realistic control SETUP (a few short fields) plus a tiny payload passes."""
+    trace = GoldenTrace(device="d", description="", transfers=(
+        Transfer(Direction.OUT, "control",
+                 {"bmRequestType": "0x21", "bRequest": "0x09", "wValue": "0x0300",
+                  "wIndex": "0x0005", "wLength": "0x0002"}, "0102", None),
+    ))
+    assert_firmware_free(trace)  # must not raise

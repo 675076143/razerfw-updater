@@ -124,17 +124,31 @@ def load_golden_trace(path: Path) -> GoldenTrace:
 
 
 def assert_firmware_free(trace: GoldenTrace) -> None:
-    """Raise AssertionError if any inline payload looks like leaked firmware."""
+    """Raise AssertionError if any inline payload looks like leaked firmware, or a
+    transfer is malformed. This is the last line of defense against committing
+    firmware (constraint 1), so it checks structure and setup size, not just data.
+    """
     total = 0
     for i, t in enumerate(trace.transfers):
-        if t.data_hex is None:
-            continue
-        nbytes = len(t.data_hex) // 2
-        assert nbytes <= MAX_INLINE_BYTES, (
-            f"transfer {i}: {nbytes} inline bytes exceeds {MAX_INLINE_BYTES}; "
+        # Every transfer carries exactly one of an inline payload or a firmware
+        # placeholder. Both-None means a corrupted/incomplete fixture (e.g. a
+        # stripped firmware_chunk) and must not pass silently.
+        assert (t.data_hex is None) != (t.firmware_chunk is None), (
+            f"transfer {i}: must have exactly one of data_hex / firmware_chunk"
+        )
+        # setup is structured control metadata (a few short fields). Bound its
+        # serialized size so payload can't be smuggled through it, and count it
+        # toward the inline budget alongside data_hex.
+        inline = 0
+        if t.setup is not None:
+            inline += len(json.dumps(t.setup, sort_keys=True))
+        if t.data_hex is not None:
+            inline += len(t.data_hex) // 2
+        assert inline <= MAX_INLINE_BYTES, (
+            f"transfer {i}: {inline} inline bytes exceeds {MAX_INLINE_BYTES}; "
             "firmware payload must be a firmware_chunk placeholder"
         )
-        total += nbytes
+        total += inline
     assert total <= MAX_TOTAL_INLINE_BYTES, (
         f"total inline payload {total} exceeds {MAX_TOTAL_INLINE_BYTES}; "
         "firmware may have leaked as many small inline transfers"
