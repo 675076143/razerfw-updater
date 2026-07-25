@@ -6,7 +6,7 @@ import pytest
 
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
 from razerfw.fetch.extract import extract_firmware, verify_blob
-from razerfw.index.schema import Blob
+from razerfw.index.schema import Blob, BlobSource
 
 BLOB_BYTES = b"headset firmware image"
 BLOB_DIGEST = hashlib.sha256(BLOB_BYTES).hexdigest()
@@ -48,6 +48,33 @@ def test_extract_uses_injected_runner_then_verifies(tmp_path):
     blob = Blob(role="headset", path="Resources/headset.bin", sha256=BLOB_DIGEST)
     result = extract_firmware(exe, dest, [blob], runner=fake_runner)
     assert result == [(blob, dest / "Resources/headset.bin")]
+
+
+def test_verify_blob_rejects_resource_sourced_blob(tmp_path):
+    """A resource-generated image has no SFX file; verifying it must raise a
+    controlled ExtractError (not a raw TypeError from dest_dir / None)."""
+    blob = Blob(
+        role="dongle", sha256="cc" * 32, source=BlobSource.RESOURCE,
+        size_key="DG FW Size", sector_key="DG FW Sector",
+    )
+    with pytest.raises(ExtractError, match="resource"):
+        verify_blob(tmp_path, blob)
+
+
+def test_extract_firmware_rejects_resource_blob(tmp_path):
+    """extract_firmware surfaces the same controlled error, not a TypeError."""
+    exe = tmp_path / "installer.exe"
+    exe.write_bytes(b"sfx")
+
+    def fake_runner(exe_path, dest_dir):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+    blob = Blob(
+        role="dongle", sha256="cc" * 32, source=BlobSource.RESOURCE,
+        size_key="DG FW Size", sector_key="DG FW Sector",
+    )
+    with pytest.raises(ExtractError):
+        extract_firmware(exe, tmp_path / "out", [blob], runner=fake_runner)
 
 
 @pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")

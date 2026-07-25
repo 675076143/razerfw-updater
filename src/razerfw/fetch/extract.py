@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
-from razerfw.index.schema import Blob
+from razerfw.index.schema import Blob, BlobSource
 
 #: A runner unpacks exe_path into dest_dir (or raises ExtractError).
 Runner = Callable[[Path, Path], None]
@@ -39,6 +39,11 @@ def _default_runner(exe_path: Path, dest_dir: Path) -> None:
 
 def verify_blob(dest_dir: Path, blob: Blob) -> Path:
     """Return the verified path of one blob, or raise on mismatch/absence."""
+    if blob.source is not BlobSource.SFX or blob.path is None:
+        raise ExtractError(
+            f"blob {blob.role!r} is {blob.source.value}-sourced and has no file in the "
+            "updater SFX; resource extraction is not implemented until phase 3b"
+        )
     path = dest_dir / blob.path
     if not path.is_file():
         raise ExtractError(f"blob {blob.role!r} not found at {blob.path!r} under {dest_dir}")

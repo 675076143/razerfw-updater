@@ -345,6 +345,17 @@ def test_resource_blob_missing_size_key_raises(tmp_path):
         )
 
 
+def test_resource_blob_missing_sector_key_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'sector_key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            source: resource\n'
+            '            size_key: "DGFWSIZE"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
 def test_unknown_blob_source_raises(tmp_path):
     with pytest.raises(IndexError_, match="unknown blob source 'nope'"):
         _index_with_blob(
