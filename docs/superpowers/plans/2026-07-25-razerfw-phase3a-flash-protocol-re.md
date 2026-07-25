@@ -427,6 +427,27 @@ branches blob parsing so phase-3a can index the dongle + headset-master
 images. SFX blobs keep requiring a path; default source stays sfx."
 ```
 
+### Task 1.3b: Harden the SFX extract path against resource blobs  [Code]  (added by review)
+
+Inserted after Task 1.3's code review: making `Blob.path` optional turned
+`fetch/extract.py`'s `verify_blob` (`dest_dir / blob.path`) into a latent
+`TypeError` the moment Task 1.4 lists `source: resource` blobs (which have
+`path is None`). razerfw can't extract resource blobs from the SFX until phase 3b,
+so the SFX path must reject them with a controlled `ExtractError`, not crash.
+
+**Files:** modify `src/razerfw/fetch/extract.py`; add tests to
+`tests/fetch/test_extract.py` (resource blob → `ExtractError` from both
+`verify_blob` and `extract_firmware`) and the symmetric missing-`sector_key`
+schema test to `tests/index/test_schema.py`.
+
+- [ ] Guard at the top of `verify_blob`: `if blob.source is not BlobSource.SFX or
+  blob.path is None: raise ExtractError(... "resource extraction is not implemented
+  until phase 3b")`. Import `BlobSource` in `extract.py`. No change to
+  `extract_firmware`'s loop or `core/session.py` — a per-blob controlled error is
+  the intended behavior (so `extract`/`update --dry-run` on a resource-only device
+  reports resource extraction as a phase-3b capability rather than silently
+  succeeding). TDD; full suite green; commit.
+
 ### Task 1.4: Complete the `1532:0576` index with the resource blobs  [Code]
 
 Uses the resource keys (Task 1.1) and hashes (Task 1.2, recorded in `docs/re/blackshark-v3-updater.md`). The test pins **structure** (deterministic); the yaml carries the RE-derived values.
