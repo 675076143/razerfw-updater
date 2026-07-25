@@ -37,8 +37,13 @@ passing without hardware attached.**
   stay `NotImplementedError` (a test pins it). Both known-issues resolved (#1
   sha256-null; #2 → vendor-exact version display).
 - **Real index entry** — `1532:0576` carries firmware **v1.3.3** (url + verified
-  `.exe` sha256 + one hashed blob), from decompiling Razer's official updater. See
-  `docs/re/blackshark-v3-updater.md`.
+  `.exe` sha256 + **all three flashed images**: dongle + headset-master +
+  headset-slave, indexed as `source: resource` blobs with oracle-verified sha256s),
+  from decompiling Razer's official updater. **Phase-3a correction:** the shipped
+  `FW/*.bin` files are **stale leftovers**, not the v1.3.3 payloads — the real
+  images are generated from `BSUpdater.resources` at runtime (`ParseFWFile`,
+  reproduced by `tools/extract-resources`), so the old single `80894e7f` slave blob
+  was wrong and is superseded. See `docs/re/blackshark-v3-updater.md`.
 
 **Confirmed on real hardware 2026-07-24** (see `docs/hardware-notes.md`): `razerfw
 check` reads the BlackShark's firmware as `1.0` **unprivileged** via the sysfs
@@ -51,20 +56,30 @@ delivers via sysfs with no regression. Battery `charge_level` confirmed 0–255.
 disproven by the real Kraken protocol).
 
 Not implemented (phase 3): `KrakenDriver.enter_bootloader/flash/verify/reset`; any
-real flash; the daemon-managed stop→flash→restart *with a write*; dynamic
-golden-trace capture + `ReplayTransport`; extracting the resource-embedded
-dongle/headset-master firmware images from the updater; a udev rule for the
-hidraw/sysfs read.
+real flash; the daemon-managed stop→flash→restart *with a write*; the dynamic
+golden-trace **capture** (tooling exists; the one-shot flash capture is Part 3) +
+`ReplayTransport` (3b); reproducing the resource extraction inside razerfw's Python
+`extract`/flash path (3b — the C# `tools/extract-resources` does it for indexing
+now); a udev rule for the hidraw/sysfs read.
 
 Next: **phase 3 (flashing)**, split into two cycles. **Phase 3a** (RE — capture
 the Airoha flash protocol + Ghidra, golden traces, index completion; razerfw
 writes nothing) is designed and approved:
 `docs/superpowers/specs/2026-07-25-razerfw-phase3a-flash-protocol-re-design.md`.
-Its implementation plan is not yet written — that is the active next step (a
-runbook + subagent code tasks). **Phase 3b** (the flasher: enter_bootloader/
-flash/verify/reset, ReplayTransport byte-for-byte validation, safety/recovery
-wiring; and the real flash, not expected on this device) comes after, specced
-against the phase-3a golden trace.
+Plan: `docs/superpowers/plans/2026-07-25-razerfw-phase3a-flash-protocol-re.md`.
+**Phase 3a in progress — offline work done (Parts 1–2):** `ParseFWFile` RE'd +
+resource images reproduced/hashed (`tools/extract-resources`), the `1532:0576`
+index completed with the three resource blobs, the blob-source schema + extract
+guard landed, and the golden-trace tooling (`transport/golden_trace.py` schema/
+scrubber/loader/firmware-free guard, `tools/scrub_capture.py`, and the
+`tests/fixtures/` guard) is built and end-to-end-verified on synthetic data.
+**Remaining (Parts 3–6, in-session hardware runbook):** the one-shot `1.0→1.3.3`
+usbmon capture (Windows VM + port passthrough), distilling it into the committed
+scrubbed fixture, Ghidra + `docs/re/blackshark-v3-flash-protocol.md`, and the
+close-out (bootloader PID, version scheme, this file). **Phase 3b** (the flasher:
+enter_bootloader/flash/verify/reset, ReplayTransport byte-for-byte validation,
+safety/recovery wiring; and the real flash, not expected on this device) comes
+after, specced against the phase-3a golden trace + protocol doc.
 
 Handy: the official updater is already cached at `~/.cache/razerfw/updater.exe`
 (sha256 `998f5f91…`), so phase-3a work can re-extract from there without a
