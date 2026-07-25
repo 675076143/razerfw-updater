@@ -56,8 +56,19 @@ golden-trace capture + `ReplayTransport`; extracting the resource-embedded
 dongle/headset-master firmware images from the updater; a udev rule for the
 hidraw/sysfs read.
 
-Next: **phase 3 (flashing)** — its plan is informed by
-`docs/re/blackshark-v3-updater.md`.
+Next: **phase 3 (flashing)**, split into two cycles. **Phase 3a** (RE — capture
+the Airoha flash protocol + Ghidra, golden traces, index completion; razerfw
+writes nothing) is designed and approved:
+`docs/superpowers/specs/2026-07-25-razerfw-phase3a-flash-protocol-re-design.md`.
+Its implementation plan is not yet written — that is the active next step (a
+runbook + subagent code tasks). **Phase 3b** (the flasher: enter_bootloader/
+flash/verify/reset, ReplayTransport byte-for-byte validation, safety/recovery
+wiring; and the real flash, not expected on this device) comes after, specced
+against the phase-3a golden trace.
+
+Handy: the official updater is already cached at `~/.cache/razerfw/updater.exe`
+(sha256 `998f5f91…`), so phase-3a work can re-extract from there without a
+33 MB re-download.
 
 Update this section when that stops being true.
 
