@@ -93,12 +93,87 @@ are the same field. Consequences:
   `get_dongle_target_version`, `get_haptic_target_version`,
   `get_basestation_target_version`, `GetMCUImageVersion` (native, reads a version
   from an MCU image), `OnCompareDeviceVersion`, `GetBootloaderVersion`.
-- **Blob hashes as shipped in the SFX** (for the one real file; the resource-
-  generated ones are not files until runtime):
+- **Blob hashes as shipped in the SFX** — ⚠ **these are STALE LEFTOVERS, not the
+  v1.3.3 payloads**; see "The shipped `FW/*.bin` files are STALE LEFTOVERS" below.
+  The real images are generated from resources at runtime; do **not** index these:
   - `FW/headsetslavefw.bin` → `80894e7f9ab4ba1b5dde5b888b4f1fcf1a303e48d18cd825e1a0cb0fc044017b`
-    (headset-slave image; ARM/encrypted payload).
+    (1,449,952 B; **stale** — the v1.3.3 slave is 1,260,208 B / `93760262…`).
   - `FW/hapticfw.bin` → `e957ea37ac8c012f6b336b2db7a7b276b59fb155d40af50f2635b805607ca463`
-    (raw ARM Cortex-M image; **not flashed for 576/577**).
+    (raw ARM Cortex-M image; **not flashed for 576/577**, and unbacked by resources
+    in this updater — also a leftover).
+
+## ParseFWFile — resource extraction algorithm (phase 3a)
+
+Decompiled from `RazerHeadsetFirmwareUpdater.exe` → `Razer_Common/UpdateInfo.cs`
+(`ilspycmd` 10.1.1). The resource keys passed to `ParseFWFile` are **string
+labels**, not identifiers, resolved against `BSUpdater.resources` (the standalone
+`.NET` `.resources` file next to the exe, `Common.resfile`).
+
+`ParseFWFile(fw_path, file_size_key, fw_sector_key)` assembles one image:
+
+```csharp
+long total = Convert.ToInt64(resourceSet.GetObject(file_size_key)); // e.g. "HS Slave FW Size"
+long written = 0; int i = 0;
+while (written < total) {
+    byte[] chunk = (byte[])resourceSet.GetObject(fw_sector_key + i++); // "HS Slave FW Sector0", "…Sector1", …
+    written += chunk.Length;
+    binaryWriter.Write(chunk);          // concatenated, whole array each time
+}
+```
+
+So each firmware image is the **concatenation of the `byte[]` resources keyed
+`"<sector label>" + N` for `N = 0, 1, 2, …`**, appended in order until the running
+byte total reaches the size declared by the size-label resource. The final chunk
+is written whole (no truncation to `total`), so the file length ≥ `total`.
+
+**The three images flashed for `0576/0577`** (selected in the `UpdateInfo`
+constructor; the `Contains("577")&&Contains("576")` branch adds the slave):
+
+| role | size label | sector label (prefix) | runtime output |
+|---|---|---|---|
+| `dongle` | `"DG FW Size"` | `"DG FW Sector"` | `FW/donglefw.bin` |
+| `headset_master` | `"HS FW Size"` | `"HS FW Sector"` | `FW/headsetfw.bin` |
+| `headset_slave` | `"HS Slave FW Size"` | `"HS Slave FW Sector"` | `FW/headsetslavefw.bin` |
+
+(The Kraken V4 Pro `568/567` path additionally uses `"Haptic FW …"` and
+`"Basestation MCU FW …"`; **not** used for our device.) The size/sector *labels*
+above are what the index records as `size_key`/`sector_key`; the `+ N` sector
+suffix is a reproduction detail (phase 3b).
+
+### ⚠ The shipped `FW/*.bin` files are STALE LEFTOVERS (corrected 2026-07-25)
+
+Phase 2 hashed the shipped `FW/headsetslavefw.bin` (`80894e7f…`, 1,449,952 B) and
+indexed it as *the* headset-slave image, assuming it matched the v1.3.3 resources.
+Reproducing `ParseFWFile` dynamically (`tools/extract-resources`) disproves that:
+
+- The three sector families are **internally perfect** — each is contiguous from
+  `0` and sums **byte-exact** to its declared size, with no sector past the size
+  boundary (the extraction's correctness oracle; all three pass).
+- The shipped `headsetslavefw.bin` is **1,449,952 B — matching no size resource**
+  (`HS Slave FW Size` = 1,260,208) — and its bytes differ from the reproduction
+  from byte 1. `ParseFWFile` writes whole chunks until it *reaches* the declared
+  size, so it can overshoot by at most one ~1 KB chunk — never by ~185 KB.
+- The shipped `hapticfw.bin` / `bsmcufw.bin` have **no backing sector resources at
+  all** in this file (the `Haptic FW Sector*` / `Basestation MCU FW Sector*`
+  families are empty) — they belong to the Kraken V4 `568/567` build.
+
+At flash time the `UpdateInfo` constructor calls `ParseFWFile` for all three
+images (`FileMode.Create`, overwriting) **before any flash**, so the leftovers are
+never flashed. **The resource-derived images below — not the shipped `.bin` files
+— are what v1.3.3 actually writes**, and are what the index records. (Part 3's
+usbmon capture is the final arbiter: the on-wire firmware bytes will hash to these.
+The old `80894e7f` was a stale-leftover hash and is superseded.)
+
+### Reproduced image hashes (phase 3a, size-consistency-oracle-verified)
+
+Reproduced by `tools/extract-resources` reading `BSUpdater.resources`; all three
+pass the size-consistency oracle:
+
+| role | runtime output | size (bytes) | sha256 |
+|---|---|---|---|
+| `headset_slave` | `headsetslavefw.bin` | 1,260,208 | `93760262c0f9703dd89e5b72d744213c63900f191c983da6407eb87ecedc29f0` |
+| `dongle` | `donglefw.bin` | 1,193,920 | `82774c32ebeea497c785f8193793484ab361ccd228d72b332f0687915ef051f6` |
+| `headset_master` | `headsetfw.bin` | 1,849,696 | `1d19230be121ce0d4c40a66e8f18b3e1fe239b908644ca47d708ce264d477b8b` |
 
 ## Open questions for phase 3
 

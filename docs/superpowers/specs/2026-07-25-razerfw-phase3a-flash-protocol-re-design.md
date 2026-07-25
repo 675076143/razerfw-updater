@@ -142,11 +142,16 @@ payloads from `BSUpdater.resources` and materialise the dongle + headset-master
 images (they are generated at runtime, not shipped as files). Hash them, and add
 them to the `1532:0576` index `blobs`.
 
-- **Validation hook:** the updater *also* generates `headsetslavefw.bin` this way,
-  and that file **is** shipped (sha256 `80894e7f…`). Our extraction of the
-  headset-slave image **must reproduce that exact hash** — a free correctness
-  check that our `ParseFWFile` reproduction is right before we trust the dongle/
-  headset-master hashes.
+- **Validation hook.** ⚠ **Corrected during implementation (2026-07-25):** the
+  original premise — that the shipped `FW/headsetslavefw.bin` (`80894e7f…`) matches
+  the resource-generated image and can serve as the oracle — is **false**. Dynamic
+  reproduction shows the shipped `FW/*.bin` files are **stale leftovers** (the
+  shipped slave is 1,449,952 B; the v1.3.3 resources encode a 1,260,208 B slave,
+  `93760262…`), never flashed because `ParseFWFile` regenerates them from resources
+  first. The oracle is therefore the **size-consistency invariant**: each sector
+  family is contiguous from `0`, sums byte-exact to its declared size, and is fully
+  consumed (all three pass). Part 3's on-wire capture is the ultimate confirmation.
+  See `docs/re/blackshark-v3-updater.md`.
 - **Schema wrinkle:** the current `Blob{role, path, sha256}` assumes a path *inside
   the extracted SFX*. Resource-generated images have no SFX path, so the plan adds
   a small blob **source** distinction (e.g. `source: sfx | resource`, resource
@@ -175,9 +180,10 @@ them to the `1532:0576` index `blobs`.
 CI-safe, zero hardware:
 - **Fixture well-formedness + firmware-free guard** — schema valid; no committed
   fixture holds real firmware payload.
-- **Resource extraction** — the headset-slave image extracted from resources hashes
-  to the known `80894e7f…` (validates the `ParseFWFile` reproduction); the index
-  still validates with the new dongle/headset-master blobs.
+- **Resource extraction** — the extraction is validated by the size-consistency
+  oracle (each sector family sums byte-exact to its declared size; see the
+  correction above — the shipped `80894e7f` is a stale leftover, superseded by the
+  resource-derived `93760262…`); the index validates with all three resource blobs.
 - **Index/schema** — the new blob-source representation round-trips and the shipped
   index loads.
 
