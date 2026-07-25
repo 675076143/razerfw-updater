@@ -1,7 +1,7 @@
 import pytest
 
 from razerfw.core.version import Version
-from razerfw.index.schema import Index, IndexError_, Trust
+from razerfw.index.schema import BlobSource, Index, IndexError_, Trust
 
 VALID = """
 schema_version: 1
@@ -280,3 +280,76 @@ def test_flash_usb_id_absent_is_none(tmp_path):
         "    driver: kraken\n    trust: untested\n    firmware: []\n"
     )
     assert Index.load(path).devices[0].flash_usb_id is None
+
+
+def _index_with_blob(tmp_path, blob_yaml: str):
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        "schema_version: 1\n"
+        "devices:\n"
+        '  - name: X\n    usb_id: "1532:0001"\n    driver: kraken\n'
+        "    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "' + "aa" * 32 + '"\n'
+        "        blobs:\n" + blob_yaml
+    )
+    return Index.load(path)
+
+
+def test_sfx_blob_defaults_source_and_requires_path(tmp_path):
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: headset_slave\n'
+        '            path: "FW/headsetslavefw.bin"\n'
+        '            sha256: "' + "bb" * 32 + '"\n',
+    )
+    blob = index.devices[0].firmware[0].blobs[0]
+    assert blob.source is BlobSource.SFX
+    assert blob.path == "FW/headsetslavefw.bin"
+    assert blob.size_key is None and blob.sector_key is None
+
+
+def test_sfx_blob_missing_path_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'path'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: headset_slave\n'
+            '            sha256: "' + "bb" * 32 + '"\n',
+        )
+
+
+def test_resource_blob_parses_with_keys_and_no_path(tmp_path):
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: dongle\n'
+        '            source: resource\n'
+        '            size_key: "DGFWSIZE"\n'
+        '            sector_key: "DGFWSECTOR"\n'
+        '            sha256: "' + "cc" * 32 + '"\n',
+    )
+    blob = index.devices[0].firmware[0].blobs[0]
+    assert blob.source is BlobSource.RESOURCE
+    assert blob.path is None
+    assert blob.size_key == "DGFWSIZE"
+    assert blob.sector_key == "DGFWSECTOR"
+
+
+def test_resource_blob_missing_size_key_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'size_key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            source: resource\n'
+            '            sector_key: "DGFWSECTOR"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_unknown_blob_source_raises(tmp_path):
+    with pytest.raises(IndexError_, match="unknown blob source 'nope'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            source: nope\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )

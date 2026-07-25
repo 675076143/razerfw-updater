@@ -87,11 +87,19 @@ class Trust(Enum):
     MAINTAINER_VERIFIED = "maintainer-verified"
 
 
+class BlobSource(Enum):
+    SFX = "sfx"           # a file inside the extracted updater SFX (has a path)
+    RESOURCE = "resource" # generated at runtime from the .NET updater resources
+
+
 @dataclass(frozen=True)
 class Blob:
     role: str
-    path: str
     sha256: str
+    source: BlobSource = BlobSource.SFX
+    path: str | None = None          # required when source is SFX
+    size_key: str | None = None      # required when source is RESOURCE
+    sector_key: str | None = None    # required when source is RESOURCE
 
 
 @dataclass(frozen=True)
@@ -224,8 +232,27 @@ class Index:
             raise IndexError_(
                 f"{path}: {where}: each blob must be a mapping, got {type(b).__name__}"
             )
+        raw_source = b.get("source", "sfx")
+        try:
+            source = BlobSource(raw_source)
+        except ValueError as exc:
+            valid = ", ".join(s.value for s in BlobSource)
+            raise IndexError_(
+                f"{path}: {where}: unknown blob source {raw_source!r}, expected one of: {valid}"
+            ) from exc
+        role = _require_str(b, "role", path, where)
+        sha256 = _require_str(b, "sha256", path, where)
+        if source is BlobSource.SFX:
+            return Blob(
+                role=role,
+                sha256=sha256,
+                source=source,
+                path=_require_str(b, "path", path, where),
+            )
         return Blob(
-            role=_require_str(b, "role", path, where),
-            path=_require_str(b, "path", path, where),
-            sha256=_require_str(b, "sha256", path, where),
+            role=role,
+            sha256=sha256,
+            source=source,
+            size_key=_require_str(b, "size_key", path, where),
+            sector_key=_require_str(b, "sector_key", path, where),
         )
