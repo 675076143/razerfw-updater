@@ -8,6 +8,7 @@ abstraction is wrong.
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 
@@ -24,8 +25,16 @@ class RazerDriver(ABC):
     #: determined empirically per device. See docs/hardware-notes.md.
     transaction_id: int = 0xFF
 
-    def __init__(self, transport: Transport, transaction_id: int | None = None) -> None:
+    def __init__(
+        self,
+        transport: Transport,
+        transaction_id: int | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.transport = transport
+        #: Injected so tests do not pay the real inter-report delay.
+        self._sleep = sleep
         if transaction_id is not None:
             self.transaction_id = transaction_id
 

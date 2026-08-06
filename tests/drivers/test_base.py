@@ -28,6 +28,21 @@ def test_driver_holds_its_transport():
     assert StubDriver(transport).transport is transport
 
 
+def test_instance_falls_back_to_the_class_transaction_id():
+    assert StubDriver(FakeTransport()).transaction_id == StubDriver.transaction_id
+
+
+def test_instance_transaction_id_overrides_the_class_default():
+    driver = StubDriver(FakeTransport(), 0x1F)
+    assert driver.transaction_id == 0x1F
+    assert StubDriver.transaction_id == 0xFF  # the class default is not mutated
+
+
+def test_transaction_id_zero_is_an_override_not_an_absent_value():
+    # 0x00 is falsy; the constructor must test against None, not truthiness
+    assert StubDriver(FakeTransport(), 0x00).transaction_id == 0x00
+
+
 @pytest.mark.parametrize("method,args", [
     ("enter_bootloader", ()),
     ("flash", (b"", lambda done, total: None)),

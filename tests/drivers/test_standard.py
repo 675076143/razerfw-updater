@@ -7,11 +7,11 @@ from razerfw.transport.base import FakeTransport
 from razerfw.transport.report import RazerReport
 
 
-def response(major, minor, *, status=0x02, command_class=0x00, command_id=0x81):
+def response(major, minor, *, status=0x02, command_class=0x00, command_id=0x81, data_size=0x02):
     return RazerReport(
         command_class=command_class,
         command_id=command_id,
-        data_size=0x02,
+        data_size=data_size,
         arguments=bytes([major, minor]),
         status=status,
         transaction_id=0x1F,
@@ -62,15 +62,28 @@ def test_rejects_a_response_that_does_not_echo_the_command():
         driver(transport).read_version()
 
 
+def test_rejects_an_ack_that_carries_no_version_payload():
+    # unpack() zero-pads arguments, so an empty ACK would otherwise read as "0.0"
+    transport = FakeTransport(responses=[response(0, 0, data_size=0x00)])
+    with pytest.raises(DriverError, match="need 2"):
+        driver(transport).read_version()
+
+
 def test_wraps_a_transport_failure_as_a_driver_error():
     transport = FakeTransport(responses=[])  # get_feature_report raises TransportError
     with pytest.raises(DriverError, match="no queued response"):
         driver(transport).read_version()
 
 
+def test_wraps_a_malformed_response_as_a_driver_error():
+    transport = FakeTransport(responses=[bytes(10)])
+    with pytest.raises(DriverError, match="exactly 90 bytes"):
+        driver(transport).read_version()
+
+
 def test_falls_back_to_the_class_transaction_id_when_none_given():
     transport = FakeTransport(responses=[response(1, 0)])
-    StandardDriver(transport, sleep=lambda _s: None).read_version()
+    StandardDriver(transport, sleep=lambda _seconds: None).read_version()
     assert RazerReport.unpack(transport.sent[0]).transaction_id == 0xFF
 
 
@@ -83,5 +96,5 @@ def test_falls_back_to_the_class_transaction_id_when_none_given():
 def test_flash_methods_are_not_implemented(method, args):
     # The safety pin: this cycle ships no code capable of writing to a device.
     transport = FakeTransport()
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="phase 3"):
         getattr(driver(transport), method)(*args)

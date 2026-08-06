@@ -8,13 +8,10 @@ docs/hardware-notes.md and transport/kraken_report.py.
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
-
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError, RazerDriver
 from razerfw.transport import kraken_report
-from razerfw.transport.base import Transport, TransportError
+from razerfw.transport.base import TransportError
 
 
 class KrakenDriver(RazerDriver):
@@ -24,15 +21,6 @@ class KrakenDriver(RazerDriver):
     _READ_TIMEOUT_S = 1.0
     #: Bytes to request from the input report (response struct is 37 bytes).
     _RESPONSE_SIZE = 37
-
-    def __init__(
-        self,
-        transport: Transport,
-        transaction_id: int | None = None,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        super().__init__(transport, transaction_id)
-        self._sleep = sleep
 
     def read_version(self) -> Version:
         try:

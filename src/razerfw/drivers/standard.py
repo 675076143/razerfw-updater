@@ -2,19 +2,20 @@
 
 Mice, keyboards, and most non-Kraken devices answer command_class 0x00 /
 command_id 0x81 with the running firmware version in the first two argument
-bytes. Families differ only in the transaction ID they expect (0x1f / 0x3f /
-0xff), which the index supplies per device -- so a new standard-protocol device
-is an index entry with no code change. See docs/hardware-notes.md.
+bytes. Families differ in two things: the transaction ID they expect (0x1f /
+0x3f / 0xff) and the delay they need between the two halves of the exchange.
+Only the transaction ID is index-driven today, so a new device on the same
+delay tier is an index entry with no code change, while one on another tier
+also needs `_DELAY_S` to become per-device. See OpenRazer's
+`driver/razermouse_driver.c` and
+`docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`.
 """
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
-
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError, RazerDriver
-from razerfw.transport.base import Transport, TransportError
+from razerfw.transport.base import TransportError
 from razerfw.transport.report import RazerReport
 
 _COMMAND_CLASS = 0x00
@@ -25,21 +26,21 @@ _STATUS_SUCCESSFUL = 0x02
 
 
 class StandardDriver(RazerDriver):
-    #: Wait between SET_FEATURE and GET_FEATURE. OpenRazer uses 600us for wired
-    #: devices but 31ms for the newer wireless receivers (this device among
-    #: them). We always use the longer wait: a one-shot CLI read has no latency
-    #: budget worth defending, and reading a slow receiver too early returns a
-    #: stale buffer that looks like a protocol error.
+    #: Wait between the SET_FEATURE and the GET_FEATURE. OpenRazer's
+    #: razermouse_driver.h defines four tiers, not two:
+    #:
+    #:     RAZER_MOUSE_WAIT_MIN_US                   600  wired / default
+    #:     RAZER_NEW_MOUSE_RECEIVER_WAIT_MIN_US    31000  our 1532:009c target
+    #:     RAZER_VIPER_MOUSE_RECEIVER_WAIT_MIN_US  59900  Viper Ultimate etc.
+    #:     RAZER_ATHERIS_RECEIVER_WAIT_MIN_US     400000  Atheris, Orochi V2
+    #:
+    #: 31 ms is the tier of the device this driver was written against -- the
+    #: DeathAdder V2 X HyperSpeed receiver, 1532:009c. It is emphatically not
+    #: an upper bound: the Viper tier needs ~2x it and Atheris ~13x. A slower
+    #: device on this delay fails safe rather than silently -- reading too
+    #: early returns a stale buffer, which the status/echo checks below reject
+    #: as a DriverError instead of reporting a wrong version.
     _DELAY_S = 0.031
-
-    def __init__(
-        self,
-        transport: Transport,
-        transaction_id: int | None = None,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        super().__init__(transport, transaction_id)
-        self._sleep = sleep
 
     def read_version(self) -> Version:
         request = RazerReport(
@@ -60,6 +61,12 @@ class StandardDriver(RazerDriver):
         except ValueError as exc:
             raise DriverError(str(exc)) from exc
 
+        # We deliberately do not verify the response checksum or
+        # remaining_packets. OpenRazer's razer_get_report() validates only
+        # command_class, command_id and status on the way back, and we have no
+        # hardware evidence that Razer devices populate the response CRC
+        # correctly -- a check we cannot validate risks rejecting good reads.
+        # Revisit if a device is ever seen returning a sane one.
         if response.status != _STATUS_SUCCESSFUL:
             raise DriverError(
                 f"device returned status {response.status:#04x}, "
@@ -70,9 +77,17 @@ class StandardDriver(RazerDriver):
                 "response does not echo the request command "
                 f"({response.command_class:#04x}/{response.command_id:#04x})"
             )
+        # unpack() zero-pads arguments to 80 bytes, so without this an ACK
+        # carrying no payload would read as firmware "0.0" -- a device error
+        # dressed up as a plausible version that `check` would call outdated.
+        if response.data_size < 2:
+            raise DriverError(f"response carried {response.data_size} argument bytes, need 2")
 
         major, minor = response.arguments[0], response.arguments[1]
         parsed = Version.parse(f"{major}.{minor}")
         if parsed is None:
+            # Unreachable: two ints always parse. Kept for symmetry with
+            # kraken.py and to keep parse()'s Version|None honest without a
+            # cast -- do not burn time trying to cover it.
             raise DriverError(f"could not parse version from bytes {major}, {minor}")
         return parsed
