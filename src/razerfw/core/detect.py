@@ -6,10 +6,11 @@ root:openrazer and unreadable by a normal user. See CLAUDE.md.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from razerfw.core.device import RAZER_VENDOR_ID, DetectedDevice
-from razerfw.transport.report_descriptor import is_control_descriptor
+from razerfw.transport.report_descriptor import declares_standard_control_report
 
 DEFAULT_SYSFS_ROOT = Path("/sys/class/hidraw")
 DEFAULT_DEV_ROOT = Path("/dev")
@@ -36,27 +37,44 @@ def _parse_hid_id(hid_id: str) -> tuple[int, int] | None:
 
 
 def _node_number(node: Path) -> tuple[int, str]:
-    """Sort key: hidraw9 before hidraw10, which plain string sorting reverses."""
+    """Sort key: hidraw9 before hidraw10, which plain string sorting reverses.
+
+    Names without a decimal suffix sort last. `isdecimal` rather than `isdigit`
+    because superscripts satisfy `isdigit` but raise in `int()`, and raising
+    inside a sort key would take down the whole scan.
+    """
     suffix = node.name.removeprefix("hidraw")
-    return (int(suffix), node.name) if suffix.isdigit() else (1 << 31, node.name)
+    return (int(suffix), node.name) if suffix.isdecimal() else (1 << 31, node.name)
 
 
 def _pick_control_node(
     candidates: list[tuple[Path, DetectedDevice]],
 ) -> DetectedDevice:
-    """Choose the interface that speaks Razer's control protocol.
+    """Choose the interface to talk to, preferring a verified control channel.
 
     A device can expose several hidraw nodes and only one accepts the 90-byte
-    control report. Fall back to the lowest-numbered node when no descriptor
-    matches, so a device we can at least see is never dropped entirely.
+    control report. A node whose own report descriptor declares that report is
+    returned with `control_verified=True`.
+
+    Otherwise fall back to the lowest-numbered node, returned with
+    `control_verified=False`. **That fallback node is a guess**: nothing has
+    confirmed it accepts the control report. It exists so `check` can still
+    report a device it cannot read -- as unreadable, rather than silently
+    absent, which is indistinguishable from unplugged. No write path may treat
+    an unverified node as a control interface.
+
+    The fallback is a permanent path, not an edge case: Kraken-family devices
+    (the BlackShark) speak a 37-byte output report and declare no 90-byte vendor
+    Feature item, so they never match and always arrive here.
+    `control_verified is False` on a BlackShark is expected, not a regression.
     """
     for node, device in candidates:
         try:
             descriptor = (node / "device" / "report_descriptor").read_bytes()
         except OSError:
             continue
-        if is_control_descriptor(descriptor):
-            return device
+        if declares_standard_control_report(descriptor):
+            return replace(device, control_verified=True)
     return candidates[0][1]
 
 
@@ -64,7 +82,12 @@ def detect_devices(
     sysfs_root: Path = DEFAULT_SYSFS_ROOT,
     dev_root: Path = DEFAULT_DEV_ROOT,
 ) -> list[DetectedDevice]:
-    """Return one DetectedDevice per distinct Razer USB ID, sorted by USB ID."""
+    """Return one DetectedDevice per distinct Razer USB ID, sorted by USB ID.
+
+    Each device's `hidraw_path` is the interface chosen by `_pick_control_node`,
+    which may be an unverified fallback -- check `control_verified` before
+    relying on it as a control channel.
+    """
     if not sysfs_root.is_dir():
         return []
 

@@ -14,6 +14,12 @@ class DetectedDevice:
     product_id: int
     name: str
     hidraw_path: Path
+    #: True only when `hidraw_path`'s own report descriptor declares the standard
+    #: 90-byte Razer control report. False means the node is a best-guess fallback
+    #: -- see `_pick_control_node` in core/detect.py. Recorded now so a future
+    #: write path can refuse to flash through an unverified interface; nothing
+    #: reads it yet.
+    control_verified: bool = False
 
     @property
     def usb_id(self) -> str:

@@ -1,4 +1,5 @@
 from razerfw.core.detect import detect_devices
+from tests.fixtures.hid_descriptors import DEATHADDER_CONTROL, DEATHADDER_NOT_CONTROL
 
 
 def make_node(root, node, hid_id, name):
@@ -81,8 +82,9 @@ def test_uevent_value_containing_equals_is_preserved(tmp_path):
     assert found[0].usb_id == "1532:0576"
 
 
-CONTROL_DESCRIPTOR = bytes.fromhex("0600ff0902150025017508955ab101")
-OTHER_DESCRIPTOR = bytes.fromhex("0600ff0902150026ff007508953fb102")
+#: Real descriptors from a DeathAdder V2 X HyperSpeed -- see tests/fixtures.
+CONTROL_DESCRIPTOR = DEATHADDER_CONTROL
+OTHER_DESCRIPTOR = DEATHADDER_NOT_CONTROL
 
 
 def _node(root, name, hid_id, descriptor=OTHER_DESCRIPTOR, hid_name="Razer Test"):
@@ -123,3 +125,73 @@ def test_tolerates_an_unreadable_report_descriptor(tmp_path):
 
     devices = detect_devices(root, tmp_path / "dev")
     assert devices[0].hidraw_path.name == "hidraw8"
+
+
+def test_falls_back_when_no_descriptor_is_readable_at_all(tmp_path):
+    """Every descriptor missing must still yield the device, not drop it."""
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    for name in ("hidraw10", "hidraw6"):
+        _node(root, name, "0003:00001532:0000009C")
+        (root / name / "device" / "report_descriptor").unlink()
+
+    devices = detect_devices(root, tmp_path / "dev")
+    assert len(devices) == 1
+    assert devices[0].hidraw_path.name == "hidraw6"
+    assert devices[0].control_verified is False
+
+
+def test_marks_a_descriptor_matched_node_as_control_verified(tmp_path):
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw6", "0003:00001532:0000009C", CONTROL_DESCRIPTOR)
+
+    assert detect_devices(root, tmp_path / "dev")[0].control_verified is True
+
+
+def test_leaves_a_guessed_fallback_node_unverified(tmp_path):
+    """A Kraken-family device matches no descriptor and always lands here."""
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw6", "0003:00001532:00000576", OTHER_DESCRIPTOR)
+
+    device = detect_devices(root, tmp_path / "dev")[0]
+    assert device.hidraw_path.name == "hidraw6"
+    assert device.control_verified is False
+
+
+def test_sorts_a_non_numeric_node_name_last(tmp_path):
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidrawX", "0003:00001532:0000009C")
+    _node(root, "hidraw6", "0003:00001532:0000009C")
+
+    assert detect_devices(root, tmp_path / "dev")[0].hidraw_path.name == "hidraw6"
+
+
+def test_tolerates_a_non_decimal_digit_in_a_node_name(tmp_path):
+    """A superscript two is a digit but not a decimal: "²".isdigit() is True
+    while int("²") raises, so isdigit() is the wrong test. A crash here would
+    take down the whole scan from inside sorted()."""
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw²", "0003:00001532:0000009C")
+    _node(root, "hidraw6", "0003:00001532:0000009C")
+
+    assert detect_devices(root, tmp_path / "dev")[0].hidraw_path.name == "hidraw6"
+
+
+def test_groups_and_picks_independently_for_two_usb_ids(tmp_path):
+    """Each USB ID gets its own candidate list and its own control-node pick."""
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw6", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+    _node(root, "hidraw9", "0003:00001532:0000009C", CONTROL_DESCRIPTOR)
+    _node(root, "hidraw10", "0003:00001532:00000576", OTHER_DESCRIPTOR)
+    _node(root, "hidraw11", "0003:00001532:00000576", OTHER_DESCRIPTOR)
+
+    devices = detect_devices(root, tmp_path / "dev")
+    assert [(d.usb_id, d.hidraw_path.name, d.control_verified) for d in devices] == [
+        ("1532:009c", "hidraw9", True),
+        ("1532:0576", "hidraw10", False),
+    ]
