@@ -25,8 +25,13 @@ class KrakenDriver(RazerDriver):
     #: Bytes to request from the input report (response struct is 37 bytes).
     _RESPONSE_SIZE = 37
 
-    def __init__(self, transport: Transport, sleep: Callable[[float], None] = time.sleep) -> None:
-        super().__init__(transport)
+    def __init__(
+        self,
+        transport: Transport,
+        transaction_id: int | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        super().__init__(transport, transaction_id)
         self._sleep = sleep
 
     def read_version(self) -> Version:

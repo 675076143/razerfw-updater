@@ -24,8 +24,10 @@ class RazerDriver(ABC):
     #: determined empirically per device. See docs/hardware-notes.md.
     transaction_id: int = 0xFF
 
-    def __init__(self, transport: Transport) -> None:
+    def __init__(self, transport: Transport, transaction_id: int | None = None) -> None:
         self.transport = transport
+        if transaction_id is not None:
+            self.transaction_id = transaction_id
 
     @abstractmethod
     def read_version(self) -> Version:
