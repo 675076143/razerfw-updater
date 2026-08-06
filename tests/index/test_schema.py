@@ -1,7 +1,14 @@
 import pytest
 
 from razerfw.core.version import Version
-from razerfw.index.schema import BlobEncoding, BlobSource, Index, IndexError_, Trust
+from razerfw.index.schema import (
+    BlobEncoding,
+    BlobSource,
+    BlobTransport,
+    Index,
+    IndexError_,
+    Trust,
+)
 
 VALID = """
 schema_version: 1
@@ -498,6 +505,68 @@ def test_unknown_blob_source_raises(tmp_path):
             tmp_path,
             '          - role: dongle\n'
             '            source: nope\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_blob_transport_defaults_to_usb(tmp_path):
+    """Blobs indexed before `transport` existed are all USB targets, so an
+    omitted field must keep meaning USB rather than becoming unknown."""
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: headset_slave\n'
+        '            path: "FW/headsetslavefw.bin"\n'
+        '            sha256: "' + "bb" * 32 + '"\n',
+    )
+    assert index.devices[0].firmware[0].blobs[0].transport is BlobTransport.USB
+
+
+def test_blob_transport_ble_parses(tmp_path):
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: mouse_app\n'
+        '            source: resource\n'
+        '            transport: ble\n'
+        '            encoding: raw\n'
+        '            key: "FWPKTData"\n'
+        '            sha256: "' + "cc" * 32 + '"\n',
+    )
+    assert index.devices[0].firmware[0].blobs[0].transport is BlobTransport.BLE
+
+
+def test_blob_transport_applies_to_sfx_blobs_too(tmp_path):
+    """The discriminator is orthogonal to BlobSource -- an SFX-sourced file can
+    just as easily be a BLE payload, so it must not be resource-only."""
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: mouse_app\n'
+        '            transport: ble\n'
+        '            path: "FW/mouse.bin"\n'
+        '            sha256: "' + "cc" * 32 + '"\n',
+    )
+    assert index.devices[0].firmware[0].blobs[0].transport is BlobTransport.BLE
+
+
+def test_unknown_blob_transport_raises(tmp_path):
+    """An unrecognised bus is rejected, never silently defaulted to usb -- that
+    default would authorise a USB write the author never asked for."""
+    with pytest.raises(IndexError_, match="unknown blob transport 'i2c'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            transport: i2c\n'
+            '            path: "FW/dongle.bin"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_unknown_blob_transport_message_lists_the_valid_values(tmp_path):
+    with pytest.raises(IndexError_, match="expected one of: usb, ble"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            transport: i2c\n'
+            '            path: "FW/dongle.bin"\n'
             '            sha256: "' + "cc" * 32 + '"\n',
         )
 

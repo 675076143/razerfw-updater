@@ -1,6 +1,13 @@
 import pytest
 
-from razerfw.transport.report import ARGUMENTS_SIZE, REPORT_SIZE, RazerReport, checksum
+from razerfw.transport.report import (
+    ARGUMENTS_SIZE,
+    REPORT_SIZE,
+    STATUS_MESSAGES,
+    RazerReport,
+    checksum,
+    describe_status,
+)
 
 
 def test_packed_report_is_90_bytes():
@@ -95,3 +102,23 @@ def test_unpack_preserves_every_field():
 def test_unpack_rejects_wrong_length():
     with pytest.raises(ValueError, match="90"):
         RazerReport.unpack(bytes(50))
+
+
+@pytest.mark.parametrize("status", sorted(STATUS_MESSAGES))
+def test_describe_status_explains_every_known_status(status):
+    """Every documented status byte gets its own text, and no two share one.
+
+    Only 0x00, 0x02 and 0x04 reach `describe_status` through a driver test, so
+    without this 0x01/0x03/0x05 could be silently dropped or duplicated and
+    nothing would fail.
+    """
+    message = describe_status(status)
+    assert message == STATUS_MESSAGES[status]
+    assert message != "unrecognised status"
+    assert sum(m == message for m in STATUS_MESSAGES.values()) == 1
+
+
+@pytest.mark.parametrize("status", [0x06, 0xFF, -1])
+def test_describe_status_falls_back_without_raising(status):
+    """It is called from an error path, so an unmapped byte must not raise."""
+    assert describe_status(status) == "unrecognised status"

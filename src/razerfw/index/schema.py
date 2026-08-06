@@ -155,6 +155,28 @@ class BlobSource(Enum):
     RESOURCE = "resource" # generated at runtime from the .NET updater resources
 
 
+class BlobTransport(Enum):
+    """Which bus an image is flashed over.
+
+    Independent of `BlobSource`/`BlobEncoding`, which describe where the bytes
+    come from; this says where they may go. A single updater `.exe` can carry
+    images for two different buses — Razer's DeathAdder V2 X updater flashes the
+    receiver over USB HID and the mouse over Bluetooth LE (Nordic Secure DFU),
+    and razerfw has no BLE transport at all.
+
+    Constraint 3 makes the index the write-authorization list, so this must be
+    machine-readable rather than a YAML comment: a flasher iterating
+    `release.blobs` would otherwise push a signed Nordic BLE application image
+    into the receiver's flash. Filter on this before writing anything.
+    """
+
+    #: USB HID — the only transport razerfw implements.
+    USB = "usb"
+    #: Bluetooth LE. Indexed for provenance (the image ships in the same `.exe`
+    #: and its sha256 is pinned), never writable by razerfw today.
+    BLE = "ble"
+
+
 class BlobEncoding(Enum):
     """How a RESOURCE-sourced image is laid out inside the .NET `.resources` file.
 
@@ -194,6 +216,10 @@ class Blob:
     role: str
     sha256: str
     source: BlobSource = BlobSource.SFX
+    #: Defaults to USB: every blob indexed before this field existed is a USB
+    #: target, so an omitted `transport` keeps its meaning. Never widen this
+    #: default -- a mis-defaulted BLE blob is a write to the wrong device.
+    transport: BlobTransport = BlobTransport.USB
     path: str | None = None            # required when source is SFX
     encoding: BlobEncoding | None = None  # required when source is RESOURCE
     size_key: str | None = None        # required when encoding is CONCAT_SECTORS
@@ -345,6 +371,15 @@ class Index:
             raise IndexError_(
                 f"{path}: {where}: unknown blob source {raw_source!r}, expected one of: {valid}"
             ) from exc
+        raw_transport = b.get("transport", "usb")
+        try:
+            transport = BlobTransport(raw_transport)
+        except ValueError as exc:
+            valid = ", ".join(t.value for t in BlobTransport)
+            raise IndexError_(
+                f"{path}: {where}: unknown blob transport {raw_transport!r}, "
+                f"expected one of: {valid}"
+            ) from exc
         role = _require_str(b, "role", path, where)
         sha256 = _require_str(b, "sha256", path, where)
         if source is BlobSource.SFX:
@@ -352,6 +387,7 @@ class Index:
                 role=role,
                 sha256=sha256,
                 source=source,
+                transport=transport,
                 path=_require_str(b, "path", path, where),
             )
         # Deliberately no default: an unstated encoding is an omission, not an
@@ -379,6 +415,7 @@ class Index:
             role=role,
             sha256=sha256,
             source=source,
+            transport=transport,
             encoding=encoding,
             **{field: _require_str(b, field, path, where) for field in required},
         )

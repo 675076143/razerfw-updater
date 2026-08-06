@@ -1,7 +1,7 @@
 from importlib.resources import files
 
 from razerfw.core.version import Version
-from razerfw.index.schema import BlobEncoding, BlobSource, Index, Trust
+from razerfw.index.schema import BlobEncoding, BlobSource, BlobTransport, Index, Trust
 
 
 def shipped_path():
@@ -98,6 +98,34 @@ def test_deathadder_release_indexes_all_three_updater_images():
     assert blobs["mouse_init"].key == "InitPKTData"
     assert blobs["mouse_app"].encoding is BlobEncoding.RAW
     assert blobs["mouse_app"].key == "FWPKTData"
+
+
+def test_deathadder_mouse_blobs_are_marked_ble_and_the_receiver_usb():
+    """The two mouse images go to the mouse over Nordic Secure DFU (BLE); only
+    the receiver is a USB-flashable target. This must be readable from the index
+    itself -- the YAML comment saying so is discarded at load, and constraint 3
+    makes the index the write-authorization list. A flasher that iterated
+    release.blobs unfiltered would push a signed BLE application image into the
+    receiver's flash."""
+    entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:009c")
+    blobs = {b.role: b for b in entry.latest.blobs}
+    assert blobs["mouse_init"].transport is BlobTransport.BLE
+    assert blobs["mouse_app"].transport is BlobTransport.BLE
+    assert blobs["receiver"].transport is BlobTransport.USB
+
+
+def test_every_other_shipped_blob_is_a_usb_target():
+    """Nothing outside the DeathAdder's two mouse images is BLE -- notably the
+    BlackShark's three, which are unedited and rely on the USB default."""
+    index = Index.load(shipped_path())
+    non_usb = {
+        (entry.usb_id, blob.role)
+        for entry in index.devices
+        for release in entry.firmware
+        for blob in release.blobs
+        if blob.transport is not BlobTransport.USB
+    }
+    assert non_usb == {("1532:009c", "mouse_init"), ("1532:009c", "mouse_app")}
 
 
 def test_deathadder_blob_hashes_are_pinned():

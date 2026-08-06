@@ -115,19 +115,27 @@ devices:
           # cannot write them. They are indexed because they ship inside this same
           # .exe, exactly as the BlackShark entry above indexes all three of its
           # images. Only `receiver` is a USB-flashable target here.
+          #
+          # `transport:` is the machine-readable form of that warning -- this
+          # comment is discarded at load, and constraint 3 makes the index the
+          # write-authorization list. Filter on blob.transport before writing;
+          # never iterate release.blobs and flash them all over USB.
           - role: receiver
             source: resource
+            transport: usb
             encoding: intel_hex_lines   # DockFWLine0..DockFWLine2957, one Intel-HEX line each
             line_key: "DockFWLine"
             count_key: "DockFWLineNum"  # 2958 -- a LINE count, not a byte size
             sha256: "48fec022f4efcc22235270dc295cc7c5757a57e701187dc1b0f5f908891c7447"
           - role: mouse_init
             source: resource
+            transport: ble              # Nordic Secure DFU over GATT -- NOT USB
             encoding: raw               # written verbatim to Madison_Mouse.dat
             key: "InitPKTData"
             sha256: "2aaa2fe6c8b0a948b78192ad320d9ef2d81a5fb52d8bad17b7140caacc062f7c"
           - role: mouse_app
             source: resource
+            transport: ble              # Nordic Secure DFU over GATT -- NOT USB
             encoding: raw               # written verbatim to Madison_Mouse.bin
             key: "FWPKTData"
             sha256: "d1e0274fdc0bb574f713d6f5d22622798dd0e51deee5521f904deb6c4a1798b3"
