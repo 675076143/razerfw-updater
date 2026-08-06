@@ -79,3 +79,47 @@ def test_uevent_value_containing_equals_is_preserved(tmp_path):
     found = detect_devices(sysfs_root=tmp_path, dev_root=tmp_path)
     assert len(found) == 1
     assert found[0].usb_id == "1532:0576"
+
+
+CONTROL_DESCRIPTOR = bytes.fromhex("0600ff0902150025017508955ab101")
+OTHER_DESCRIPTOR = bytes.fromhex("0600ff0902150026ff007508953fb102")
+
+
+def _node(root, name, hid_id, descriptor=OTHER_DESCRIPTOR, hid_name="Razer Test"):
+    device = root / name / "device"
+    device.mkdir(parents=True)
+    (device / "uevent").write_text(f"HID_ID={hid_id}\nHID_NAME={hid_name}\n")
+    (device / "report_descriptor").write_bytes(descriptor)
+
+
+def test_prefers_the_node_whose_descriptor_declares_the_control_report(tmp_path):
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw6", "0003:00001532:0000009C", CONTROL_DESCRIPTOR)
+    _node(root, "hidraw10", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+    _node(root, "hidraw11", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+
+    devices = detect_devices(root, tmp_path / "dev")
+    assert len(devices) == 1
+    assert devices[0].hidraw_path.name == "hidraw6"
+
+
+def test_falls_back_to_the_lowest_numbered_node_when_none_match(tmp_path):
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw10", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+    _node(root, "hidraw6", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+
+    devices = detect_devices(root, tmp_path / "dev")
+    assert devices[0].hidraw_path.name == "hidraw6"
+
+
+def test_tolerates_an_unreadable_report_descriptor(tmp_path):
+    root = tmp_path / "hidraw"
+    root.mkdir()
+    _node(root, "hidraw6", "0003:00001532:0000009C", OTHER_DESCRIPTOR)
+    (root / "hidraw6" / "device" / "report_descriptor").unlink()
+    _node(root, "hidraw8", "0003:00001532:0000009C", CONTROL_DESCRIPTOR)
+
+    devices = detect_devices(root, tmp_path / "dev")
+    assert devices[0].hidraw_path.name == "hidraw8"

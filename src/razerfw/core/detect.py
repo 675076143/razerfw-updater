@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from razerfw.core.device import RAZER_VENDOR_ID, DetectedDevice
+from razerfw.transport.report_descriptor import is_control_descriptor
 
 DEFAULT_SYSFS_ROOT = Path("/sys/class/hidraw")
 DEFAULT_DEV_ROOT = Path("/dev")
@@ -34,6 +35,31 @@ def _parse_hid_id(hid_id: str) -> tuple[int, int] | None:
         return None
 
 
+def _node_number(node: Path) -> tuple[int, str]:
+    """Sort key: hidraw9 before hidraw10, which plain string sorting reverses."""
+    suffix = node.name.removeprefix("hidraw")
+    return (int(suffix), node.name) if suffix.isdigit() else (1 << 31, node.name)
+
+
+def _pick_control_node(
+    candidates: list[tuple[Path, DetectedDevice]],
+) -> DetectedDevice:
+    """Choose the interface that speaks Razer's control protocol.
+
+    A device can expose several hidraw nodes and only one accepts the 90-byte
+    control report. Fall back to the lowest-numbered node when no descriptor
+    matches, so a device we can at least see is never dropped entirely.
+    """
+    for node, device in candidates:
+        try:
+            descriptor = (node / "device" / "report_descriptor").read_bytes()
+        except OSError:
+            continue
+        if is_control_descriptor(descriptor):
+            return device
+    return candidates[0][1]
+
+
 def detect_devices(
     sysfs_root: Path = DEFAULT_SYSFS_ROOT,
     dev_root: Path = DEFAULT_DEV_ROOT,
@@ -42,8 +68,8 @@ def detect_devices(
     if not sysfs_root.is_dir():
         return []
 
-    seen: dict[str, DetectedDevice] = {}
-    for node in sorted(sysfs_root.glob("hidraw*")):
+    candidates: dict[str, list[tuple[Path, DetectedDevice]]] = {}
+    for node in sorted(sysfs_root.glob("hidraw*"), key=_node_number):
         uevent = node / "device" / "uevent"
         try:
             fields = _parse_uevent(uevent.read_text())
@@ -63,6 +89,6 @@ def detect_devices(
             name=fields.get("HID_NAME", "Unknown Razer device"),
             hidraw_path=dev_root / node.name,
         )
-        seen.setdefault(device.usb_id, device)
+        candidates.setdefault(device.usb_id, []).append((node, device))
 
-    return [seen[key] for key in sorted(seen)]
+    return [_pick_control_node(candidates[key]) for key in sorted(candidates)]
