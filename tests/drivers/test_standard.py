@@ -51,9 +51,42 @@ def test_waits_between_send_and_read():
 
 
 def test_rejects_an_unsuccessful_status():
+    # status 0x00: the device echoed back an unprocessed buffer -- it never
+    # understood the request at all (how the BlackShark's different protocol
+    # was found; see docs/hardware-notes.md).
     transport = FakeTransport(responses=[response(1, 0, status=0x00)])
-    with pytest.raises(DriverError, match="status 0x00"):
+    with pytest.raises(DriverError, match="status 0x00") as excinfo:
         driver(transport).read_version()
+    assert "understand" in str(excinfo.value)
+
+
+def test_explains_a_timeout_status_as_the_paired_device_not_responding():
+    # Observed on a real DeathAdder V2 X HyperSpeed receiver (1532:009c):
+    # RAZER_CMD_TIMEOUT means the receiver answered fine but its own request
+    # to the paired wireless mouse timed out -- the mouse is asleep/off/out
+    # of range, not a protocol bug.
+    transport = FakeTransport(responses=[response(1, 0, status=0x04)])
+    with pytest.raises(DriverError, match="status 0x04") as excinfo:
+        driver(transport).read_version()
+    message = str(excinfo.value)
+    assert "0x04" in message
+    assert "power" in message.lower() or "range" in message.lower()
+
+
+def test_explains_a_busy_status():
+    transport = FakeTransport(responses=[response(1, 0, status=0x01)])
+    with pytest.raises(DriverError, match="status 0x01") as excinfo:
+        driver(transport).read_version()
+    assert "busy" in str(excinfo.value).lower()
+
+
+def test_explains_an_unknown_status_without_raising_keyerror():
+    transport = FakeTransport(responses=[response(1, 0, status=0x7F)])
+    with pytest.raises(DriverError, match="status 0x7f") as excinfo:
+        driver(transport).read_version()
+    # No decoded explanation exists, but the hex value must still be present
+    # and the message must not blow up with a KeyError.
+    assert "0x7f" in str(excinfo.value)
 
 
 def test_rejects_a_response_that_does_not_echo_the_command():

@@ -26,6 +26,29 @@ _STRUCT = struct.Struct(">BBHBBBB80sBB")
 # Checksum covers these byte indices, inclusive of start, exclusive of stop.
 _CHECKSUM_START, _CHECKSUM_STOP = 2, 88
 
+# Status byte (report[0]) values, from OpenRazer's `driver/razercommon.h`
+# (`RAZER_CMD_*`, verified against openrazer-driver 3.12.2). The explanations
+# are ours -- OpenRazer's own driver only branches on RAZER_CMD_SUCCESSFUL and
+# does not surface human text for the rest. 0x04 in particular was observed
+# on a real Razer DeathAdder V2 X HyperSpeed receiver (1532:009c): the
+# receiver answered fine, but its own request to the paired wireless mouse
+# timed out. See docs/hardware-notes.md for the 0x00 case (a device that
+# doesn't speak this report format at all, e.g. the BlackShark's Kraken
+# protocol).
+STATUS_MESSAGES = {
+    0x00: "device echoed back an unprocessed buffer -- it does not understand this report format",
+    0x01: "device is still busy with a previous command",
+    0x02: "success",
+    0x03: "device reported failure processing the command",
+    0x04: "the paired/wireless device did not respond -- check it is powered on and in range",
+    0x05: "device does not support this command",
+}
+
+
+def describe_status(status: int) -> str:
+    """Human explanation for a status byte, for error messages. Never raises."""
+    return STATUS_MESSAGES.get(status, "unrecognised status")
+
 
 def checksum(raw: bytes) -> int:
     """XOR of report bytes 2..87. Matches OpenRazer's razer_calculate_crc()."""

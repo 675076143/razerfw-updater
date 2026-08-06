@@ -16,7 +16,7 @@ from __future__ import annotations
 from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError, RazerDriver
 from razerfw.transport.base import TransportError
-from razerfw.transport.report import RazerReport
+from razerfw.transport.report import RazerReport, describe_status
 
 _COMMAND_CLASS = 0x00
 _COMMAND_ID = 0x81
@@ -69,7 +69,8 @@ class StandardDriver(RazerDriver):
         # Revisit if a device is ever seen returning a sane one.
         if response.status != _STATUS_SUCCESSFUL:
             raise DriverError(
-                f"device returned status {response.status:#04x}, "
+                f"device returned status {response.status:#04x} "
+                f"({describe_status(response.status)}), "
                 f"expected {_STATUS_SUCCESSFUL:#04x}"
             )
         if (response.command_class, response.command_id) != (_COMMAND_CLASS, _COMMAND_ID):
