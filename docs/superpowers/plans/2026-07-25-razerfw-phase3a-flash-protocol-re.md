@@ -1,5 +1,30 @@
 # razerfw Phase 3a — Flash-Protocol RE, Golden Traces, Index Completion — Implementation Plan
 
+> **Status note (2026-08-06): Part 3 — the dynamic USB capture — is superseded.
+> DO NOT EXECUTE THIS PLAN AS WRITTEN.**
+> Part 3 is **blocked permanently**, not deferred: it requires bare-metal Windows,
+> and no Windows machine is available (`docs/re/blackshark-v3-usb-capture.md`).
+> Everything downstream of it — the golden-trace *fixture*, `ReplayTransport`
+> byte-for-byte validation, and the version-scheme confirmation — has no oracle
+> and does not exist.
+>
+> **The hardware-flash instructions below must not be followed.** Safety note 2,
+> the goal statement, and Parts 3–4 direct you to run Razer's official updater in
+> a Windows VM to take the headset `1.0 → 1.3.3`. That is now both impossible (no
+> Windows machine; VM passthrough and Wine both failed) and forbidden by
+> **CLAUDE.md constraint 7** — no bootloader-entry, erase, write, or reset command
+> to any device until a reviewed flasher exists, because there is no recovery
+> path for a device stranded in bootloader mode.
+>
+> Parts 1–2 landed and stand: the `1532:0576` index completion and the
+> golden-trace **tooling** (which remains valid, unused, and ready if a capture
+> ever becomes possible).
+>
+> The replacement is
+> `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
+> (phase 3a′), which pivots to a second device and **static-only** RE. Read that
+> spec before acting on anything below.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **This plan mixes two task kinds — read "How this plan is organised" before starting.**
 
 **Goal:** Reverse-engineer the BlackShark V3 Pro on-wire flash protocol (dynamic USB capture + Ghidra), commit firmware-scrubbed golden-trace fixtures, and complete the `1532:0576` device index by extracting + hashing the resource-embedded firmware images — **razerfw writes nothing to hardware this cycle**; the only hardware write is Razer's own official updater doing the `1.0 → 1.3.3` update.

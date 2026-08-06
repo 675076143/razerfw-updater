@@ -150,7 +150,13 @@ def test_marks_a_descriptor_matched_node_as_control_verified(tmp_path):
 
 
 def test_leaves_a_guessed_fallback_node_unverified(tmp_path):
-    """A Kraken-family device matches no descriptor and always lands here."""
+    """A device whose only node declares no control report falls back unverified.
+
+    Exercises the fallback path with a real non-control DeathAdder descriptor.
+    It does *not* exercise the claim that Kraken devices always land here --
+    no BlackShark report descriptor has ever been read, so none exists to test
+    against; only the PID here is a BlackShark's.
+    """
     root = tmp_path / "hidraw"
     root.mkdir()
     _node(root, "hidraw6", "0003:00001532:00000576", OTHER_DESCRIPTOR)

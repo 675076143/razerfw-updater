@@ -64,9 +64,16 @@ def _pick_control_node(
     an unverified node as a control interface.
 
     The fallback is a permanent path, not an edge case: Kraken-family devices
-    (the BlackShark) speak a 37-byte output report and declare no 90-byte vendor
-    Feature item, so they never match and always arrive here.
-    `control_verified is False` on a BlackShark is expected, not a regression.
+    (the BlackShark) speak a 37-byte output report and are expected to declare
+    no 90-byte vendor Feature item, so they should never match and should always
+    arrive here. `control_verified is False` on a BlackShark is expected, not a
+    regression.
+
+    That last claim is *reasoned from the protocol, not observed* -- no
+    BlackShark report descriptor has been read. If one does declare a qualifying
+    Feature item, this returns `control_verified=True` for an interface that
+    cannot answer a firmware query, which is the inverse of what the flag
+    promises. Check it before any write path relies on the flag.
     """
     for node, device in candidates:
         try:

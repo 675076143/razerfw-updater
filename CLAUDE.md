@@ -16,7 +16,7 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-razerfw still writes nothing to hardware.** **290 tests, all passing with no
+razerfw still writes nothing to hardware.** **306 tests, all passing with no
 device attached.**
 
 - **Read path** — three-source cascade in constraint-6 order **D-Bus → OpenRazer
@@ -25,14 +25,19 @@ device attached.**
   `razer_kraken_request_report` protocol (37-byte output report + 25 ms + input
   report); `StandardDriver` speaks Razer's standard 90-byte report with the
   transaction id supplied by the **index**, not code — so the next
-  standard-protocol device is an index entry with zero code changes.
+  standard-protocol device is an index entry with zero code changes *provided it
+  is on the same 31 ms inter-report delay tier*. OpenRazer defines four (600 µs /
+  31 ms / 59.9 ms Viper / 400 ms Atheris) and only 31 ms is implemented; another
+  tier also needs `_DELAY_S` to become per-device.
 - **Detection** — `detect_devices` identifies the control interface from each
   hidraw node's **HID report descriptor** (a 90-byte vendor Feature item). The
   old lexicographic pick chose `hidraw10` on the five-interface mouse, an
   interface that cannot answer a firmware query. `DetectedDevice.control_verified`
-  is `False` when it fell back to a guess. **Kraken-family devices can never
-  match** (37-byte output report, no such Feature item) and always take the
-  fallback. **No write path may treat a fallback node as a control interface.**
+  is `False` when it fell back to a guess. Kraken-family devices are expected to
+  never match (37-byte output report, no such Feature item) and always take the
+  fallback — *reasoned from the protocol; not observed, the headset's descriptors
+  have not been checked*. **No write path may treat a fallback node as a control
+  interface.**
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
@@ -47,7 +52,11 @@ device attached.**
   oracle-verified image blobs. Neither updater ships usable `.bin` files: the
   images are generated at runtime from a `.resources` file, so a resource-sourced
   blob carries a **`BlobEncoding`** (`concat_sectors` / `intel_hex_lines` / `raw`)
-  saying how it is assembled. The BlackShark's shipped `FW/*.bin` are **stale
+  saying how it is assembled, and a **`BlobTransport`** (`usb`, default / `ble`)
+  saying which bus it may be written over — the mouse's two images are `ble`
+  (Nordic Secure DFU) and razerfw must never push them over USB, so **filter
+  `release.blobs` on `transport` before any write**. The BlackShark's shipped
+  `FW/*.bin` are **stale
   leftovers** — do not mistake them for the payload. `transaction_id` is index
   data and must be a **quoted, `0x`-prefixed** hex byte, so YAML cannot make `80`
   and `"80"` mean different bytes.
@@ -124,7 +133,11 @@ without the maintainer explicitly saying so in the conversation.
    there is no Windows machine here.** A device stranded in bootloader mode stays
    stranded — permanently, not until the next release. That is why this is
    absolute rather than a matter of care.
-   The margin is thinner than it looks. Bootloader entry on the mouse is
+   The margin is thinner than it looks, and it is thinnest on the **receiver**
+   (`1532:009c`) — not the safe one. Everything below (the `0x00`/`0x04` command,
+   the `device_mode` sysfs node, bootloader PID `1532:110E`) is the receiver's;
+   the *mouse's* own bootloader is a BLE peripheral razerfw has no path to at all.
+   Bootloader entry on the receiver is
    `command_class 0x00 / command_id 0x04` — **byte-for-byte OpenRazer's
    `set_device_mode`**. The updater passes mode `0x01`; OpenRazer clamps its mode
    argument to `0x00`/`0x03`. **Two** bytes separate the safe call from the

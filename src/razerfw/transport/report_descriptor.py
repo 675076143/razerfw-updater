@@ -10,9 +10,12 @@ Feature item of exactly REPORT_SIZE bytes on a vendor-defined usage page.
 This answers one narrow question -- *does this interface declare the standard
 90-byte Razer control report* -- not the broader "is this the control
 interface". A False is therefore not necessarily a fault: the Kraken family
-(BlackShark) speaks a 37-byte output report and declares no 90-byte vendor
-Feature item at all, so every Kraken interface answers False and is expected
-to. See `_pick_control_node` in core/detect.py for what that means downstream.
+(BlackShark) speaks a 37-byte output report and is expected to declare no
+90-byte vendor Feature item at all, so every Kraken interface should answer
+False. That is *reasoned from the protocol, not observed* -- no BlackShark
+report descriptor has been read, so a True from one would not be a bug here but
+would invalidate the assumption downstream. See `_pick_control_node` in
+core/detect.py for what that means.
 
 Parses only what the decision needs (usage page, report size, report count,
 Feature main items, and the Push/Pop global stack) and ignores everything

@@ -43,6 +43,10 @@ did not happen here (possibly the wireless bind/unbind flapping). A follow-up
 could ship a udev rule granting our group read on Razer `firmware_version`
 attributes so `check` needs no elevation.
 
+> **Superseded — see "Phase 2 findings (2026-07-24) → Read path" below.** The
+> node became group-readable on this machine; `razerfw check` reads `1.0`
+> unprivileged and needs no `sudo`.
+
 ### Why the standard-protocol probe failed
 
 Consistent `status 0x00` across every transaction ID (with a *valid checksum* —
@@ -66,6 +70,15 @@ Consequences:
   reads firmware via **OpenRazer cooperation** (D-Bus `getFirmware`, or the
   `firmware_version` sysfs node the `razerkraken` kernel driver populates). See
   CLAUDE.md constraint 6.
+
+> **Both consequences are superseded (phase 2) — see
+> `src/razerfw/drivers/kraken.py`.** `KrakenDriver` implements the real
+> `razer_kraken_request_report` protocol described above, so it is no longer a
+> misnamed standard-protocol reader (that role is now `drivers/standard.py`), and
+> the direct read is no longer deferred. The *diagnosis* above — why the standard
+> protocol returns `status 0x00` here — is still current. What the direct read
+> hits on this machine instead is driver contention; see "Phase 2 findings →
+> Direct Kraken read" below.
 
 ### OpenRazer state on the test machine (2026-07-24)
 
@@ -130,7 +143,7 @@ USB port, so the dongle is what enumerates.
 
 | Property | Value |
 |---|---|
-| USB ID | `1532:009c` (receiver). Razer's updater also names `009D` — unknown to OpenRazer, presumed the mouse's Bluetooth-mode PID |
+| USB ID | `1532:009c` (receiver). Razer's updater also names `009D`, which is **not a USB PID at all**: it is the *mouse's* BLE PnP product id, paired with vendor `068E`, not Razer's `1532`. It never appears on USB and must not be indexed as a USB ID — see `docs/re/deathadder-v2-x-updater.md` |
 | HID interfaces | five; control channel is `0003:1532:009C.000F` → `/dev/hidraw6` |
 | Control-node identification | its report descriptor declares a 90-byte vendor Feature item; the other four declare 63-byte or generic-desktop reports |
 | Access | `/dev/hidraw6` opens **read-write unprivileged** via a uaccess ACL — no sudo, no udev rule needed on this machine |
