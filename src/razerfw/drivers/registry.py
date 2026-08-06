@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from razerfw.drivers.base import RazerDriver
 from razerfw.drivers.kraken import KrakenDriver
+from razerfw.drivers.standard import StandardDriver
 
 
 class UnknownDriverError(Exception):
@@ -12,6 +13,7 @@ class UnknownDriverError(Exception):
 
 _DRIVERS: dict[str, type[RazerDriver]] = {
     "kraken": KrakenDriver,
+    "standard": StandardDriver,
 }
 
 

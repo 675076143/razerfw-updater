@@ -3,8 +3,9 @@ import pytest
 from importlib.resources import files
 
 from razerfw.drivers.kraken import KrakenDriver
-from razerfw.drivers.registry import UnknownDriverError, driver_for
-from razerfw.index.schema import Index
+from razerfw.drivers.registry import _DRIVERS, UnknownDriverError, driver_for
+from razerfw.drivers.standard import StandardDriver
+from razerfw.index.schema import _TRANSACTION_ID_REQUIRED, Index
 
 
 def test_resolves_kraken_by_name():
@@ -19,6 +20,16 @@ def test_unknown_driver_name_raises():
 def test_error_lists_available_drivers():
     with pytest.raises(UnknownDriverError, match="available drivers"):
         driver_for("nosuchdriver")
+
+
+def test_standard_driver_is_registered():
+    assert driver_for("standard") is StandardDriver
+
+
+def test_drivers_requiring_a_transaction_id_are_all_registered():
+    """The index names required-transaction-id drivers by string because it
+    cannot import drivers/ (layering). This catches a rename drifting apart."""
+    assert _TRANSACTION_ID_REQUIRED <= set(_DRIVERS)
 
 
 def test_every_shipped_driver_name_resolves():

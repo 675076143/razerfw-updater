@@ -48,14 +48,16 @@ VersionReader = Callable[[DetectedDevice, IndexEntry], Version]
 def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Version:
     """Read the version by talking to the device directly over hidraw.
 
-    Works only for device families whose firmware-read protocol the matching
-    driver implements. The Kraken/BlackShark family uses a non-standard report
-    that our KrakenDriver does not speak, so for those this fails and the layered
-    reader falls back to (or prefers) OpenRazer — see read_version_layered.
+    Uses whichever driver the index names, configured with the entry's
+    transaction ID, so it works for any family whose read protocol that driver
+    implements. On the BlackShark it still fails — not for want of a protocol
+    (KrakenDriver speaks the real one) but because the bound kernel driver
+    consumes the response input report (see docs/known-issues.md), which is why
+    the layered reader prefers OpenRazer — see read_version_layered.
     """
     driver_class = driver_for(entry.driver)
     with HidrawTransport(device.hidraw_path) as transport:
-        return driver_class(transport).read_version()
+        return driver_class(transport, transaction_id=entry.transaction_id).read_version()
 
 
 def read_version_layered(device: DetectedDevice, entry: IndexEntry) -> Version:
