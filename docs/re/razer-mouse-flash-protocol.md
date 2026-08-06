@@ -35,8 +35,9 @@ before implementing anything from this document.
 | Exports | 34, all `__cdecl` |
 
 **Not packed, not obfuscated** (confirmed): section entropies are 6.25 (`.text`)
-and 5.35 (`.rdata`), the import table is a plain unencrypted 15-DLL list, and the
-code disassembles linearly with normal MSVC prologues and `/GS` stack cookies.
+and 5.35 (`.rdata`), the import table is a plain unencrypted **20**-DLL list with
+**no delay-imports**, and the code disassembles linearly with normal MSVC
+prologues and `/GS` stack cookies.
 
 **The 6.6 MB is almost entirely statically-linked MFC** (confirmed). All 34
 exports live in a single ~13 KB span, RVA `0x0000ac00`–`0x0000de30`. Everything
@@ -65,7 +66,7 @@ call site exactly:
 
 | Export | HID | WinUSB |
 |---|---|---|
-| `GetFWVersion`, `EnterDeviceMode`, `DFUErase`, `DFUProgram`, `DFUVerify`, `DFUExit`, `BackToDefult`, `SendCmd` | ✅ (via the shared transact helper) | — |
+| `GetFWVersion`, `EnterDeviceMode`, `DFUErase`, `DFUProgram`, `DFUVerify`, `DFUExit`, `BackToDefult`, `SendCmd`, `SetActiveProfile`, `GetEditionID` | ✅ (via the shared transact helper — all ten call sites) | — |
 | `SetFeatureRpt`, `GetFeatureRpt`, `GetPS4FWVerion`, `EnterPS4Bootloader`, `DevExist` | ✅ | — |
 | `ControlIn`, `ControlOut` | — | ✅ `WinUsb_ControlTransfer` |
 | `OutData`, `ReadData`, `CheckPipeID` | — | ✅ pipes |
@@ -105,12 +106,16 @@ this product never calls it.
 |---|---|---|
 | Application (`1532:009C`) | **USB HID**, 91-byte feature reports, `HidD_SetFeature` / `HidD_GetFeature` | confirmed |
 | Bootloader (`1532:110E`, `blver 2`) | **USB HID**, identical 91-byte feature reports | confirmed *in the code*; the device has never been observed in bootloader mode |
-| — | **Not USB DFU class** (`0xFE`/`0x01`). No DFU descriptor parsing, no `DFU_DNLOAD`, no standard DFU state machine anywhere in the binary. The `DFU*` export names are Razer's, not the USB-IF's. | confirmed |
+| — | **Razer's updater implements no USB-DFU-class path.** No DFU descriptor parsing, no `DFU_DNLOAD`, no standard DFU state machine anywhere in the binary; the `DFU*` export names are Razer's, not the USB-IF's. | confirmed |
+| — | **The bootloader therefore does not present a standard DFU interface** (`0xFE`/`0x01`) — or if it does, nothing uses it. | **inferred**: an argument from absence in *host* code. On the `blver 2` path the DLL never enumerates the bootloader's descriptors at all, so it cannot witness what interfaces the device exposes. Errs safe. |
 
-This answers the master spec's highest-leverage open question **for this device
-family**: the bootloader is proprietary HID, not standard DFU. A Linux flasher
-would need nothing but `hidraw` — no libusb, no kernel driver detach beyond
-whatever OpenRazer holds.
+This largely answers the master spec's highest-leverage open question **for this
+device family**: whatever else the bootloader may expose, **the channel Razer
+actually flashes over is proprietary HID**, so a Linux flasher would need nothing
+but `hidraw` — no libusb, no kernel driver detach beyond whatever OpenRazer holds.
+The stronger claim "the bootloader has no DFU interface" is an inference from
+absence, not an observation (see the verdict table); it does not change the
+implementation route, only what may additionally be true.
 
 ## The report frame
 
@@ -121,10 +126,10 @@ zero, and hands it to a shared transact helper at `0x1000ad30`.
 off   field                    notes
   0   HID report ID            always 0x00 in every observed call
   1   status
-  2   transaction_id           always 0x00 — never written by any export
+  2   transaction_id           always 0x00 (only ever written with 0x00, at 0x1000b283)
   3   remaining_packets  (hi)  SendCmd calls this "pktmsb"
   4   remaining_packets  (lo)  SendCmd calls this "pktlsb"
-  5   protocol_type            always 0x00 — never written
+  5   protocol_type            always 0x00 — never written by any export
   6   data_size
   7   command_class
   8   command_id
@@ -247,12 +252,20 @@ All **confirmed**:
   `DFUErase`, but the device evidently accepts it. **Reproduce the literal `8`;
   do not compute it.** Whether the device ignores `data_size` for class `0x10`,
   or whether `8` carries some other meaning here, is **unknown**.
-- ⚠ **`DFUVerify`'s read-back length comes from the device**, not the request.
-  The DLL `memcpy`s `arguments[0]` bytes — up to 255 — into a caller buffer it
-  only zeroed 5 bytes of. A hostile or glitching device overflows it. A port
-  should clamp to the requested length.
-- ⚠ **`transaction_id` is `0x00` on every command**, including the DFU ones. It
-  is never written, only `memset`. This differs from OpenRazer (below).
+- ⚠ **`DFUVerify`'s read-back length comes from the device**, not the request, and
+  it overruns **both** buffers. The DLL `memcpy`s `arguments[0]` bytes — a
+  device-supplied byte, so up to 255 — **from** frame offset 14 (`args + 5`),
+  which is only 77 bytes from the end of its own 91-byte stack frame, so a
+  maximal length reads ~178 bytes past it; and **into** a caller buffer it zeroed
+  only 5 bytes of. The managed caller allocates
+  `new byte[(byte)array7.Length]` — **64 bytes** (`BLECustomerFWU`, line 7284) —
+  so any echoed length above 64 is a concrete heap overflow in Razer's own tool,
+  not a hypothetical one. A port must clamp to the requested length on both
+  sides.
+- ⚠ **`transaction_id` is `0x00` on every command**, including the DFU ones —
+  left at its `memset` value everywhere except `GetFWVersion`'s `devtype != 4`
+  branch, which redundantly writes `0x00` over it. This differs from OpenRazer
+  (below).
 - ⚠ **`DFUExit` polls only once** (`getrepretry = 1`) because the device reboots
   and will not answer. Treat a timeout there as expected, not as failure.
 - ⚠ **Addresses are big-endian** in the report, while the managed layer holds
@@ -303,10 +316,12 @@ giving the observed `1.0`.
 demonstrably the same field, and the sibling document's hope that Ghidra would
 "answer it cheaply" resolves the opposite way from the convenient outcome:
 
-- **Confirmed:** the updater does **not** use command `0x81`. The premise in the
-  managed RE doc — that `featurelen: 91` implied "the updater and razerfw talk to
-  this same device over the same channel" — is half right. Same *channel* (91-byte
-  Razer feature reports); **different command**.
+- **Confirmed:** the updater does **not** use command `0x81`. The managed RE doc
+  read `featurelen: 91` as *"consistent with the updater and razerfw using the
+  same channel, not proof of it — the DLL is opaque here"*, and labelled it
+  inferred. That caution was well placed and the reading was right as far as it
+  went: the *channel* is the same (91-byte Razer feature reports). What the DLL
+  now adds is that the **command differs**, which is the part no one could see.
 - **Unknown:** whether `0x93`'s `args[0..2]` and `0x81`'s `args[0..1]` are views
   of the same stored version. A device on `1.02.00` would plausibly answer `0x81`
   with `01 02`, which OpenRazer would render `v1.2` — and we observe `v1.0`. So
@@ -383,9 +398,22 @@ HID query, `class 0x10 / id 0x80 / data_size 9`, whose reply supplies the value 
 other branch. Anyone porting the bootloader-identification step must send a HID
 report, not read a device descriptor.
 
+⚠ That branch also **stores the transact return code at `[ebp-0x90]` and never
+reads it** (confirmed). So a failed transaction is indistinguishable from a
+successful one, and the function returns `0x0000` — read out of the response
+buffer that `memset` zeroed. Against the `bcdpid` check in step 6 that happens to
+**fail safe** (`0x0000 != 0x009C`, so the device is rejected), but by accident
+rather than design. A port should check the status explicitly instead of relying
+on the zeroed buffer.
+
 (`GetBLFWVERInBootloader` is the mirror image: for `blver` 1/1.1/3 it reads a USB
-**string** descriptor over WinUSB; for `blver 2` it does **nothing at all** —
-neither branch matches, and the caller's buffer is left untouched. **confirmed.**)
+**string** descriptor over WinUSB. For `blver 2` it returns no version — but it
+does **not** leave the caller's buffer untouched: it **zeroes 5 bytes** of it and
+returns `0`. The `blver == 2` test is easy to miss because it is done in
+**double** precision — `cvtss2sd` then `ucomisd` against a QWORD `2.0` at
+`0x105ab520` — so it is invisible to a scan for 4-byte float constants, whose low
+dword reads as `0.0`. **confirmed**; this corrects an earlier reading in this
+document's own drafting.)
 
 ### `GetBootloaderHandle`
 
@@ -443,9 +471,12 @@ helper.
 9. **Verify**, per 64-byte chunk:
    `REPORT(0x10, 0x83, 5, args[0]=len, args[1..4]=addr BE32)`; the reply carries
    the read-back at `args[5..]` with length echoed in `args[0]`.
-   **⚠ The DLL discards `DFUVerify`'s return code** — the only real check is the
-   managed byte-by-byte comparison against the image. Do both: check the status
-   *and* compare the bytes.
+   **⚠ `DFUVerify`'s return code is discarded — by the *managed caller*, not the
+   DLL.** The DLL returns it normally (`mov eax,[ebp-0x64]; ret`); the C# call
+   sites are bare statements (`BLECustomerFWU`, lines 7287 and 7291), so in
+   Razer's tool the only real check is the managed byte-by-byte comparison
+   against the image. A port should do **both**: check the status *and* compare
+   the bytes.
 10. **Exit.** Re-open the bootloader handle, then `REPORT(0x10, 0x05, 0)`, retry
     **1**, delay 2 ms. Expect no reply; the device reboots into the application.
 
@@ -461,8 +492,7 @@ partial or failed program leaves the device recoverable by re-entering step 7
 
 `EnterDeviceMode` is `command_class 0x00 / command_id 0x04 / data_size 2` — which
 is **exactly** OpenRazer's `razer_chroma_standard_set_device_mode(mode, param)`
-(`razerchromacommon.c:25`). The only difference is the argument. OpenRazer clamps
-it:
+(`razerchromacommon.c:25`). OpenRazer clamps the argument:
 
 ```c
 if(mode != 0x00 && mode != 0x03) { // Explicitly blocking the 0x02 mode
@@ -473,11 +503,36 @@ param = 0x00;
 
 The updater sends **`mode = 0x01`**.
 
-So the difference between "set the mouse to driver mode" and "reboot the mouse
-into a bootloader from which there is no Linux recovery path" is one byte in an
-argument OpenRazer deliberately refuses to pass through. Any razerfw code that
-sends class `0x00` / id `0x04` must treat the mode byte as a live weapon, and
-must never derive it from configuration, an index field, or user input.
+**There are two differences, not one** (confirmed). Besides the argument, the
+`transaction_id` differs: OpenRazer's `device_mode` write for this PID goes out
+with `transaction_id = 0x1f` (`razermouse_driver.c:3768`), while the updater
+sends `0x00`. **Whether the device requires a particular transaction id to honour
+`mode = 0x01` is unknown** — it may be a second accidental barrier, or it may be
+irrelevant. Do not assume either (Gap 12).
+
+So the distance between "set the mouse to driver mode" and "reboot the mouse into
+a bootloader from which there is no Linux recovery path" is one argument byte —
+plus possibly one transaction-id byte — in a command OpenRazer deliberately
+refuses to pass through unclamped.
+
+**This is not theoretical.** On any machine running OpenRazer, the clamp is the
+only thing standing between an ordinary sysfs write and bootloader entry
+(all confirmed, `razermouse_driver.c`):
+
+- `dev_attr_device_mode` is created **unconditionally** for every mouse-protocol
+  interface (line 6088) — before, and independent of, the per-PID switch.
+- It is declared **`0660`** (line 5533), so any user in the device's group may
+  write it.
+- `razer_attr_write_device_mode` passes **two raw userspace bytes** straight into
+  `razer_chroma_standard_set_device_mode(buf[0], buf[1])` (line 3707), with only
+  a `count != 2` length check in front of it.
+- `0x009C` is in that function's supported list (line 3730), so the write reaches
+  the device rather than being rejected.
+
+That is, `printf '\x01\x00' > device_mode` is a four-line clamp away from
+bootloader entry, today, on hardware nobody can rescue. Any razerfw code that
+sends class `0x00` / id `0x04` must treat the mode byte as a live weapon, and must
+never derive it from configuration, an index field, or user input.
 
 `BackToDefult` (`0x00`/`0x0B`, `args[0]=0x01`, delay 200 ms) is **not** a
 bootloader escape — it is unrelated to the DFU path and its semantics are
@@ -533,18 +588,42 @@ What could not be determined, and what would settle each.
 | 9 | **`1532:110E` unverified on hardware.** Vendor-declared only; the device has never been seen in bootloader mode. Inherited from the managed RE, unchanged. | Entering the bootloader. |
 | 10 | **`devtype` semantics beyond 4 and 7.** Whether some value reads the *mouse's* version through the receiver. `GetFWVersion` only branches two ways, so any other `devtype` sends `0x87` — what that returns is unknown. | Read-only probe with `id 0x87`. |
 | 11 | **Whether the BlackShark's x86-64 build implements the same DFU bytes.** Argued as likely from the export superset; not verified. | A second Ghidra pass on the 38 KB DLL — cheap, since it is 170× smaller. |
+| 12 | **Whether `EnterDeviceMode` requires `transaction_id 0x00` to honour `mode = 0x01`.** The updater sends `0x00`; OpenRazer sends `0x1f` for this PID. If the device only accepts the bootloader mode on a specific transaction id, that is a second accidental safety barrier — and knowing which way it goes changes how alarming OpenRazer's `0660` `device_mode` node is. **Not resolvable safely:** the only direct test is sending `mode = 0x01`, which is the irreversible operation itself. Indirect evidence could come from whether `mode = 0x00`/`0x03` are honoured at `transaction_id 0x00` (harmless to try), which would show the device is not transaction-id-strict on this command. | See left — partial, indirect, and the only safe angle. |
 
 ### Tooling caveat
 
-**Ghidra's decompiler silently dropped code on this binary.** In
-`GetDevPIDInBootloader` it omitted the entire response-parsing tail of the
-`blver 2` branch, and in the caps matcher (`0x1000af40`) it omitted every
-comparison, reducing the function to a no-op. Both were recovered from raw
-`objdump` disassembly.
+**Ghidra's decompiler silently dropped code on this binary — pervasively, and in
+exactly the places that matter.** Five confirmed failures, the first two found
+during this work and the rest by an independent audit that reproduced them:
+
+1. **`GetDevPIDInBootloader`** — the entire response-parsing tail of the
+   `blver 2` branch is omitted.
+2. **The caps matcher (`0x1000af40`)** — every comparison is omitted, reducing
+   the function to a no-op and erasing the `reporttype` bitmask entirely.
+3. **The transact helper's return codes are completely erased.** `FUN_1000ad30`
+   decompiles as `void`, collapsing all four exits (`0`, `2`, `4`, `6`) into
+   nothing. **A reader using only the decompiler would never learn that `2` means
+   success** — the single most load-bearing fact in this protocol. Every export
+   is typed `void` for the same reason.
+4. **`DFUVerify`'s memory-safety trap is actively concealed.** Ghidra renders the
+   `memcpy` length as the caller's *requested* size, because it does not model
+   the transact helper overwriting the frame through `param_2`. That is the exact
+   opposite of the truth, and it is precisely the overflow described in the
+   command reference.
+5. **`GetFWVersion`** — store reordering makes its two `devtype` branches look
+   less symmetric than they are.
+
+**Root cause:** Ghidra typed these `__cdecl` functions as returning `void`, so
+every computation feeding `eax` became dead code and was eliminated. **A reader
+redoing this work should force the function signatures before trusting anything
+the decompiler prints.**
 
 **Every byte-level claim in this document was read from the raw disassembly**, with
 Ghidra used only for corroboration and for the field names in `SendCmd`. A reader
-re-doing this work should not trust the decompiled C alone.
+re-doing this work should not trust the decompiled C alone. The one place this
+document itself slipped was in the opposite direction — reading a QWORD `2.0`
+constant as a 4-byte float — which is why the `blver 2` branch of
+`GetBLFWVERInBootloader` was initially described as absent.
 
 ## Not validated against a capture — read this before implementing
 
