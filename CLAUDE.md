@@ -15,79 +15,72 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 
 ## Current state
 
-**Phase 2 complete.** On top of phase 1's read-only `check`, phase 2 finished the
-read path, built the firmware-acquisition path, and scaffolded the write path —
-all without writing to hardware. Phase 1's six layers remain; **197 tests, all
-passing without hardware attached.**
+**Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
+razerfw still writes nothing to hardware.** **290 tests, all passing with no
+device attached.**
 
 - **Read path** — three-source cascade in constraint-6 order **D-Bus → OpenRazer
-  sysfs → direct device read**. `read_version_layered` tries OpenRazer D-Bus
-  `getFirmware` (via `busctl --json=short`, no Python D-Bus dependency), then the
-  `firmware_version` sysfs node, then a direct hidraw read. `KrakenDriver` now
-  speaks the **real `razer_kraken_request_report` protocol** (37-byte output
-  report + 25 ms + input report), replacing the wrong standard-protocol read.
+  sysfs → direct hidraw** (`read_version_layered`; D-Bus via `busctl --json=short`,
+  no Python D-Bus dependency). Two drivers: `KrakenDriver` speaks the real
+  `razer_kraken_request_report` protocol (37-byte output report + 25 ms + input
+  report); `StandardDriver` speaks Razer's standard 90-byte report with the
+  transaction id supplied by the **index**, not code — so the next
+  standard-protocol device is an index entry with zero code changes.
+- **Detection** — `detect_devices` identifies the control interface from each
+  hidraw node's **HID report descriptor** (a 90-byte vendor Feature item). The
+  old lexicographic pick chose `hidraw10` on the five-interface mouse, an
+  interface that cannot answer a firmware query. `DetectedDevice.control_verified`
+  is `False` when it fell back to a guess. **Kraken-family devices can never
+  match** (37-byte output report, no such Feature item) and always take the
+  fallback. **No write path may treat a fallback node as a control interface.**
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
-  (7z / innoextract) and verifies each blob against the index. `razerfw extract`
-  ships as a real command.
+  and verifies each blob against the index. `razerfw extract` is a real command.
 - **Write scaffolding** (no writes) — `core/preflight.py` gates (battery ≥ 50%,
-  trust, USB-cable via the new `flash_usb_id` index field); `openrazer/daemon.py`
-  (systemctl stop/start); `core/lock.py` (flock). `update`/`recover` exist as
-  **`--dry-run` only** and hard-stop before the flash; `KrakenDriver.flash()` et al.
-  stay `NotImplementedError` (a test pins it). Both known-issues resolved (#1
-  sha256-null; #2 → vendor-exact version display).
-- **Real index entry** — `1532:0576` carries firmware **v1.3.3** (url + verified
-  `.exe` sha256 + **all three flashed images**: dongle + headset-master +
-  headset-slave, indexed as `source: resource` blobs with oracle-verified sha256s),
-  from decompiling Razer's official updater. **Phase-3a correction:** the shipped
-  `FW/*.bin` files are **stale leftovers**, not the v1.3.3 payloads — the real
-  images are generated from `BSUpdater.resources` at runtime (`ParseFWFile`,
-  reproduced by `tools/extract-resources`), so the old single `80894e7f` slave blob
-  was wrong and is superseded. See `docs/re/blackshark-v3-updater.md`.
+  trust, USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl
+  stop/start); `core/lock.py` (flock). `update`/`recover` are **`--dry-run` only**
+  and hard-stop before the flash; every driver's
+  `enter_bootloader/flash/verify/reset` raises `NotImplementedError`, pinned by
+  tests.
+- **Index** — `1532:0576` (BlackShark, v1.3.3) and `1532:009c` (DeathAdder
+  receiver, v1.02.00), each with the vendor `.exe` sha256 and three
+  oracle-verified image blobs. Neither updater ships usable `.bin` files: the
+  images are generated at runtime from a `.resources` file, so a resource-sourced
+  blob carries a **`BlobEncoding`** (`concat_sectors` / `intel_hex_lines` / `raw`)
+  saying how it is assembled. The BlackShark's shipped `FW/*.bin` are **stale
+  leftovers** — do not mistake them for the payload. `transaction_id` is index
+  data and must be a **quoted, `0x`-prefixed** hex byte, so YAML cannot make `80`
+  and `"80"` mean different bytes.
+- **RE, all static** — `docs/re/blackshark-v3-updater.md` (Airoha headset,
+  managed layer), `docs/re/deathadder-v2-x-updater.md` (mouse updater: managed
+  layer, both images, the Bluetooth stage) and
+  `docs/re/razer-mouse-flash-protocol.md` (the on-wire bytes, from
+  `FWUpdaterDLL.dll`). The two mouse docs were independently audited. **No byte in
+  them has been observed on a wire** — read their confidence labels before
+  implementing anything.
 
-**Confirmed on real hardware 2026-07-24** (see `docs/hardware-notes.md`): `razerfw
-check` reads the BlackShark's firmware as `1.0` **unprivileged** via the sysfs
-source (the node is now group-readable) — no `sudo`. The D-Bus source returns
-`None` (the flapping wireless headset still doesn't register over D-Bus). The
-**direct Kraken read times out** — the bound, polling `razerkraken` kernel driver
-consumes the input report — so it stays the last-resort fallback and the cascade
-delivers via sysfs with no regression. Battery `charge_level` confirmed 0–255.
-`tools/probe_transaction_id.py` was retired (its standard-protocol premise is
-disproven by the real Kraken protocol).
+**The dynamic USB capture is blocked permanently, not deferred.** It requires
+bare-metal Windows (VM passthrough and Wine both failed); the maintainer has none
+and none is coming. So phase 3a's golden trace does not exist and `ReplayTransport`
+has no oracle — the golden-trace tooling is built, unused, and costs nothing to
+keep. See `docs/re/blackshark-v3-usb-capture.md` and the phase-3a′ spec,
+`docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`.
 
-Not implemented (phase 3): `KrakenDriver.enter_bootloader/flash/verify/reset`; any
-real flash; the daemon-managed stop→flash→restart *with a write*; the dynamic
-golden-trace **capture** (tooling exists; the one-shot flash capture is Part 3) +
-`ReplayTransport` (3b); reproducing the resource extraction inside razerfw's Python
-`extract`/flash path (3b — the C# `tools/extract-resources` does it for indexing
-now); a udev rule for the hidraw/sysfs read.
+Not implemented: any flash or bootloader entry; the daemon-managed
+stop→flash→restart *with a write*; `ReplayTransport`; reproducing the resource
+extraction inside razerfw's Python path (the C# `tools/extract-resources` does it
+for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read. The
+**BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
+it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **phase 3 (flashing)**, split into two cycles. **Phase 3a** (RE — capture
-the Airoha flash protocol + Ghidra, golden traces, index completion; razerfw
-writes nothing) is designed and approved:
-`docs/superpowers/specs/2026-07-25-razerfw-phase3a-flash-protocol-re-design.md`.
-Plan: `docs/superpowers/plans/2026-07-25-razerfw-phase3a-flash-protocol-re.md`.
-**Phase 3a in progress — offline work done (Parts 1–2):** `ParseFWFile` RE'd +
-resource images reproduced/hashed (`tools/extract-resources`), the `1532:0576`
-index completed with the three resource blobs, the blob-source schema + extract
-guard landed, and the golden-trace tooling (`transport/golden_trace.py` schema/
-scrubber/loader/firmware-free guard, `tools/scrub_capture.py`, and the
-`tests/fixtures/` guard) is built and end-to-end-verified on synthetic data.
-**Remaining (Parts 3–6):** the one-shot `1.0→1.3.3` capture is **blocked — it needs
-bare-metal Windows.** VirtualBox/qemu USB passthrough and Wine all failed to get
-Razer's Airoha updater to detect/handshake the device; the flash must run on real
-Windows, captured with **USBPcap**, then distilled here (Part 4). See
-`docs/re/blackshark-v3-usb-capture.md`. Also remaining: Ghidra +
-`docs/re/blackshark-v3-flash-protocol.md`, and the close-out (bootloader PIDs,
-version scheme, this file). Ghidra static RE can proceed without the capture but is
-most effective once the capture anchors it. **Phase 3b** (the flasher:
-enter_bootloader/flash/verify/reset, ReplayTransport byte-for-byte validation,
-safety/recovery wiring; and the real flash, not expected on this device) comes
-after, specced against the phase-3a golden trace + protocol doc.
+Next: **phase 3b** (the flasher) would be specced against **RE-only** ground
+truth — no golden trace, on devices with no recovery path. Whether it proceeds
+under that reduced confidence is a decision for its own spec; see "Known
+limitation" in the phase-3a′ spec.
 
-Handy: the official updater is already cached at `~/.cache/razerfw/updater.exe`
-(sha256 `998f5f91…`), so phase-3a work can re-extract from there without a
-33 MB re-download.
+Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
+`updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
+RE work needs no re-download.
 
 Update this section when that stops being true.
 
@@ -124,12 +117,53 @@ without the maintainer explicitly saying so in the conversation.
    - Still true: we must degrade gracefully when OpenRazer is absent (direct
      hidraw fallback for families whose protocol we've implemented), and never
      require it merely to read a device we can talk to directly.
+7. **Never send a bootloader-entry, erase, write, or reset command to any device
+   until a reviewed flasher exists** (added 2026-08-06). Not as a probe, not
+   "just to see what it answers". The reason is recovery: **Razer's Windows
+   updater is the only known tool that can drive a device in bootloader mode, and
+   there is no Windows machine here.** A device stranded in bootloader mode stays
+   stranded — permanently, not until the next release. That is why this is
+   absolute rather than a matter of care.
+   The margin is thinner than it looks. Bootloader entry on the mouse is
+   `command_class 0x00 / command_id 0x04` — **byte-for-byte OpenRazer's
+   `set_device_mode`**. The updater passes mode `0x01`; OpenRazer clamps its mode
+   argument to `0x00`/`0x03`. **Two** bytes separate the safe call from the
+   irreversible one: the mode byte, and the transaction id (`0x00` vs OpenRazer's
+   `0x1f`, whose significance is unknown). And on any machine running OpenRazer,
+   `dev_attr_device_mode` is created unconditionally for mouse-protocol
+   interfaces, is mode `0660`, and passes two raw userspace bytes straight through
+   with this PID supported — so `printf '\x01\x00' > device_mode` is that
+   four-line clamp away from bootloader entry, with no second check anywhere.
+   Any razerfw code that sends class `0x00`/id `0x04` must treat the mode byte as
+   a live weapon and must never derive it from an index field, config, or user
+   input. Detail: `docs/re/razer-mouse-flash-protocol.md`.
 
 ## Hardware context
 
-The only Razer device available for development is a **Razer BlackShark V3 Pro**,
-a wireless headset. It presents **two different USB product IDs depending on
-connection mode**, and switches between them live as the cable is plugged/unplugged:
+Two Razer devices are available. Empirical detail for both is in
+`docs/hardware-notes.md`; this is the orientation.
+
+### Razer DeathAdder V2 X HyperSpeed — the **dedicated test unit** (since 2026-08-06)
+
+The project's first non-daily-driver Razer hardware, and a second device family
+(standard-protocol mouse, not Airoha headset).
+
+- `1532:009c` is the **2.4 GHz HyperSpeed receiver** — the mouse is AA-powered and
+  has no USB port, so the dongle is what enumerates. Five HID interfaces; the
+  control one is found by report descriptor, typically `/dev/hidraw6`, and opens
+  **read-write unprivileged** via a uaccess ACL.
+- OpenRazer binds `razermouse`. It is the **only device on which all three
+  cascade sources work and agree** (`1.0`), including the direct hidraw read with
+  the driver bound and the daemon running.
+- `009D` is **not** a USB PID — it is the mouse's Bluetooth PnP PID. razerfw has
+  no read path to the mouse's own firmware, only the receiver's.
+- Dedicated does **not** mean expendable: constraint 7 applies here too, because
+  there is no recovery path for either device.
+
+### Razer BlackShark V3 Pro — the maintainer's **daily-driver** headset
+
+It presents **two different USB product IDs depending on connection mode**, and
+switches between them live as the cable is plugged/unplugged:
 
 - `1532:0576` — "BlackShark V3 Pro USB", **USB-cable mode**. This is the PID to
   flash over; the spec's "flash over USB only" refers to this one.
@@ -144,48 +178,76 @@ currently connected — do not hardcode `0576`; read the live PID (e.g. `lsusb -
   and is the control channel (typically `/dev/hidraw6`, but the number moves on
   re-enumeration).
 - The OpenRazer daemon polls it. A poll landing mid-flash could corrupt the write.
-- Wireless headsets typically carry **two** firmware images (headset + dongle).
-- **It is the maintainer's daily-driver audio device. There is no sacrificial
-  test unit.** Assume any write to it is high-stakes.
+- It carries **three** firmware images (dongle + headset-master + headset-slave).
+- **It is the maintainer's daily-driver audio device.** Assume any write to it is
+  high-stakes.
 
 Corollary: prefer designs that are developable and testable *without* writing to
-hardware. Never run a command that writes to the device without explicit
-per-instance confirmation.
+hardware. Never run a command that writes to a device without explicit
+per-instance confirmation (and see constraint 7).
 
 ## Environment notes
 
 - Present: `python3`, `cargo`/`rustc`, `7z`, `innoextract`, `tshark`, `qemu`,
-  `wine`, `fwupdmgr` (2.1.6), and now `dotnet` (10) + `ilspycmd` (used for the
-  phase-2 updater decompile).
-- Missing, needed later: `dfu-util` (phase 3, only if a DFU path turns up).
-- OpenRazer's `firmware_version` sysfs node is now **readable unprivileged** on
-  this machine (`razerfw check` reads `1.0` without sudo) — the constraint-6
-  cascade uses it as its middle source. D-Bus is still preferred (needs no
-  elevation) but returns `None` here because the flapping wireless headset never
-  registers over D-Bus.
+  `wine`, `fwupdmgr` (2.1.6), `dotnet` (10) + `ilspycmd` (the updater decompiles),
+  and **Ghidra 12.1.2 at `~/.cache/razerfw/tools/`** (user-local, no sudo; JDK 21
+  was already present).
+- ⚠ **Ghidra's decompiler silently dropped code** on `FWUpdaterDLL.dll` — it typed
+  the `__cdecl` exports `void`, so every computation feeding `eax` became dead and
+  was eliminated, including the return codes that carry the protocol's only
+  success signal. Raw `objdump` was authoritative throughout. **Force function
+  signatures before trusting a decompilation of a vendor DLL**, and cross-check
+  anything load-bearing against the disassembly.
+- **`~/.cache/razerfw/win10.qcow2` is a 23 GB leftover** from the abandoned VM
+  capture attempt and can be deleted.
+- OpenRazer's `firmware_version` sysfs node is **readable unprivileged** here, and
+  the mouse also registers over D-Bus; the headset does not (it bind/unbind-flaps
+  and `getFirmware` returns `None`).
 - `fwupdmgr get-devices` reports zero Razer devices. Expected — that's the gap.
 
 ## Open questions
 
 Keep this list current. Answering these changes the design.
 
-- **Does the Razer bootloader present a standard USB DFU interface** (class
-  `0xFE`, subclass `0x01`) or a proprietary HID protocol? Answerable with
-  `lsusb -v` against a device in bootloader mode. If DFU, the flashing layer
-  shrinks dramatically. **Highest-leverage unknown.** (RE leans proprietary: the
-  BlackShark V3 Pro is an **Airoha** chipset and the flash protocol lives in
-  native Airoha DLLs — see `docs/re/blackshark-v3-updater.md` — but bootloader
-  mode hasn't been observed directly.)
-- What USB PID does the BlackShark V3 Pro present in bootloader mode?
-  (`bootloader_usb_id` is `null` in the index.)
-- **Is OpenRazer's 2-byte EEPROM (`0x0030`) firmware read the same version the
-  updater compares against?** The device reads `1.0`; the updater targets `1.3.3`
-  (3-part). `check` reports outdated (the safe direction), but the schemes may not
-  be identical — resolvable by the phase-3 dynamic capture or a flash + re-read.
-  See the version-scheme caveat in the RE doc and `docs/known-issues.md`.
+- What USB PID does the **BlackShark V3 Pro** present in bootloader mode?
+  (`bootloader_usb_id` is `null` in the index. The master spec guessed `1532:110D`;
+  still unverified.)
+- **Is OpenRazer's 2-byte EEPROM (`0x0030`) read the same version the BlackShark
+  updater compares against?** The headset reads `1.0`; the updater targets `1.3.3`
+  (3-part). `check` reports outdated — the safe direction — but the schemes may
+  not be identical, and the capture that would have settled it is gone.
+- **Do the mouse updater and OpenRazer read the same version field?** They send
+  **different commands**: the updater's `GetFWVersion` is `command_class 0x00 /
+  command_id 0x93`, `data_size 0x08`, `transaction_id 0x00`, returning *two*
+  3-byte triples; OpenRazer sends `0x81`, `data_size 0x02`, `transaction_id 0x1f`.
+  So "probably the same field" is now unproven rather than merely uninspected.
+  Settleable by a **read-only** probe — send `0x93` from Linux and compare — with
+  no write and no bootloader entry. See `docs/known-issues.md`.
+- **Can the DeathAdder *mouse* (not the receiver) be flashed from Linux over
+  BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
+  protocol with existing Linux tooling — so this is plausible, but it is a
+  completely different transport from the hidraw path razerfw has today.
 
-**Answered:** Razer's updater for this family is **managed .NET** (decompiled with
-`ilspycmd`) orchestrating **native Airoha** flash libraries — see the RE doc.
+**Answered:**
+
+- **DFU vs proprietary HID** — the former "highest-leverage unknown". It is
+  **proprietary HID**, in both application and bootloader mode: a `blver` float
+  selects the transport inside `FWUpdaterDLL.dll`, and this product is `2.0` → the
+  HID branch, so a Linux flasher needs only `hidraw`. *Confirmed:* Razer's updater
+  implements no DFU path at all. *Inferred, not observed:* that the device exposes
+  no DFU interface — that is an argument from absence in **host** code.
+  (`docs/re/razer-mouse-flash-protocol.md`.)
+- **DeathAdder receiver bootloader PID: `1532:110E`** — vendor-declared in the
+  updater's resources, **never observed on a bus**, so `bootloader_usb_id` stays
+  `null` in the index until it is. It is one *above* the `1532:110D` the master
+  spec guessed.
+- **What `009D` is** — the mouse's **Bluetooth** PnP PID (paired with vendor
+  `068E`, not Razer's `1532`). It never appears on USB and must not be indexed as
+  a USB ID. The mouse is flashed over stock Nordic Secure DFU via GATT, not any
+  Razer protocol, so razerfw has **no read path to the mouse's own firmware** —
+  only the receiver's.
+- Razer's BlackShark updater is **managed .NET** orchestrating **native Airoha**
+  flash libraries — see `docs/re/blackshark-v3-updater.md`.
 
 ## Conventions
 
@@ -194,8 +256,9 @@ Keep this list current. Answering these changes the design.
 - One module per device family under `drivers/`, implementing the `RazerDriver`
   ABC. Adding hardware support should mean one new module plus one index entry
   and no other changes. If it doesn't, the abstraction is wrong.
-- Tests do not require hardware. Recorded usbmon captures are committed as
-  fixtures and replayed through a mock transport.
+- Tests do not require hardware. The golden-trace tooling exists to commit
+  scrubbed captures as fixtures and replay them, but **no capture exists** (see
+  Current state), so today every test runs against mocks.
 - Commit messages: imperative subject, body explaining *why*.
 
 ## Maintaining this file

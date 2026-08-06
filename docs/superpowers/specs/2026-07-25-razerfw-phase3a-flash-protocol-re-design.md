@@ -5,6 +5,22 @@
 **Parent spec:** `2026-07-24-razer-firmware-updater-design.md` (§Phasing, §Reverse-engineering method, §Testing, §Safety)
 **Builds on:** `docs/re/blackshark-v3-updater.md` (phase-2 static RE)
 
+> **Status note (2026-08-06): Part 3 — the dynamic USB capture — is superseded.**
+> It is **blocked permanently**, not deferred: it requires bare-metal Windows, and
+> no Windows machine is available (`docs/re/blackshark-v3-usb-capture.md`).
+> Everything downstream of it — the golden-trace *fixture*, `ReplayTransport`
+> byte-for-byte validation, and the version-scheme confirmation — has no oracle
+> and does not exist.
+>
+> Parts 1–2 landed and stand: the `1532:0576` index completion and the
+> golden-trace **tooling** (which remains valid, unused, and ready if a capture
+> ever becomes possible).
+>
+> The replacement is
+> `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
+> (phase 3a′), which pivots to a second device and **static-only** RE. Read that
+> spec before acting on anything below.
+
 ## Relationship to the master phasing
 
 Master **phase 3 (flashing)** splits into two cycles, because the flasher cannot

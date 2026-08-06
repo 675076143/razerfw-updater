@@ -1,5 +1,22 @@
 # BlackShark V3 Pro — USB flash capture notes (Part 3)
 
+> ## Status: **BLOCKED INDEFINITELY — no Windows machine available** (2026-08-06)
+>
+> This capture is **not pending; it is abandoned.** Everything below establishes
+> that it can only be done on **bare-metal Windows**, and the maintainer has no
+> Windows machine and none is coming. There is therefore **no golden trace**, and
+> `ReplayTransport` has no oracle to validate against.
+>
+> Phase 3a's Part 3 was **superseded** by
+> `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`,
+> which pivots to **static-only RE** on a second device. The outcome of that pivot
+> is `docs/re/razer-mouse-flash-protocol.md` — a byte-level protocol read out of
+> `FWUpdaterDLL.dll`, with **no capture behind any of it**.
+>
+> The runbook below is kept **verbatim and still valid**: if a Windows machine
+> ever appears, it is the method to follow, and the golden-trace tooling
+> (`transport/golden_trace.py`, `tools/scrub_capture.py`) is built and waiting.
+
 Provenance and method for the phase-3a dynamic capture of Razer's official updater
 flashing the headset `1.0 → 1.3.3`. No firmware bytes here; the raw capture stays
 outside the repo.
