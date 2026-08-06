@@ -389,14 +389,21 @@ def test_transaction_id_parses_a_quoted_hex_string(tmp_path):
     assert index.devices[0].transaction_id == 0x1F
 
 
-def test_transaction_id_parses_an_unquoted_yaml_hex_int(tmp_path):
-    index = Index.load(_write(tmp_path, _MINIMAL.format(tid="0x1f")))
-    assert index.devices[0].transaction_id == 0x1F
+def test_rejects_an_unquoted_yaml_integer(tmp_path):
+    """PyYAML resolves `0x1f` to int 31, discarding the base. Accepting ints
+    would mean guessing which base the contributor meant."""
+    with pytest.raises(IndexError_, match=r"must be a quoted hex byte"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid="0x1f")))
 
 
-def test_transaction_id_parses_a_bare_hex_string(tmp_path):
-    index = Index.load(_write(tmp_path, _MINIMAL.format(tid='"1f"')))
-    assert index.devices[0].transaction_id == 0x1F
+def test_unquoted_integer_error_shows_both_readings(tmp_path):
+    with pytest.raises(IndexError_, match=r"YAML integer 31 \(= 0x1f\)"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid="0x1f")))
+
+
+def test_rejects_a_hex_byte_without_the_0x_prefix(tmp_path):
+    with pytest.raises(IndexError_, match="malformed transaction_id"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid='"1f"')))
 
 
 def test_standard_driver_requires_a_transaction_id(tmp_path):
@@ -422,7 +429,30 @@ def test_rejects_a_malformed_transaction_id(tmp_path):
 
 
 def test_rejects_a_boolean_transaction_id(tmp_path):
-    """bool is a subclass of int, so `true` would otherwise pass the int branch
-    and silently become transaction ID 0x01."""
+    """bool is a subclass of int, so `true` must be caught before the int branch
+    or it is reported as an integer rather than as a wrong-typed field."""
     with pytest.raises(IndexError_, match="must be a hex byte, got bool"):
         Index.load(_write(tmp_path, _MINIMAL.format(tid="true")))
+
+
+@pytest.mark.parametrize("tid", ["80", '"80"'])
+def test_rejects_the_forms_where_hex_and_decimal_disagree(tmp_path, tid):
+    """The regression this schema exists to prevent: unquoted `80` is decimal 80
+    (0x50) to YAML, while `"80"` read as hex is 0x80. Neither may parse, because
+    a contributor cannot tell from the file which one they got."""
+    with pytest.raises(IndexError_):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid=tid)))
+
+
+def test_out_of_range_message_shows_both_representations(tmp_path):
+    """Someone who typed 0x1ff should not be lectured about 511."""
+    with pytest.raises(IndexError_, match=r"'0x1ff' \(= 511\) out of range"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid='"0x1ff"')))
+
+
+def test_validates_transaction_id_even_when_the_driver_does_not_require_it(tmp_path):
+    """Optional does not mean unchecked: a present-but-garbage value must raise
+    rather than being skipped for drivers outside _TRANSACTION_ID_REQUIRED."""
+    body = _MINIMAL.format(tid='"zz"').replace("driver: standard", "driver: kraken")
+    with pytest.raises(IndexError_, match="malformed transaction_id"):
+        Index.load(_write(tmp_path, body))

@@ -81,6 +81,69 @@ def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
     return value
 
 
+#: Drivers that cannot talk to a device without knowing its transaction ID.
+#: Deliberately a name string, not an import from drivers/ — the index must stay
+#: loadable without importing the driver layer.
+_TRANSACTION_ID_REQUIRED = frozenset({"standard"})
+
+
+def _transaction_id(raw: dict, path: Path, usb_id: str, driver: str) -> int | None:
+    """Parse the per-device Razer transaction ID.
+
+    Requires a *quoted, 0x-prefixed* hex byte, e.g. `transaction_id: "0x1f"`.
+    Both halves of that are load-bearing, and neither is pedantry:
+
+    - PyYAML resolves an unquoted `0x1f` to the int 31, discarding the fact that
+      it was ever written in hex. No later rule can tell `0x1f` from `31`, so
+      accepting ints means guessing a base — and guessing wrong is silent.
+    - A bare `"80"` is ambiguous the same way: read as hex it is 0x80, read as
+      the decimal it looks like it is 0x50. Requiring the prefix puts the base
+      in the text, where it survives the YAML parse.
+
+    Hence also no _optional_str: it would stringify int 31 to "31" and re-parse
+    it as hex 0x31 — a wrong byte, on the wire, with no error.
+    """
+    value = raw.get("transaction_id")
+    if value is None:
+        if driver in _TRANSACTION_ID_REQUIRED:
+            raise IndexError_(
+                f"{path}: {usb_id}: driver {driver!r} requires a transaction_id"
+            )
+        return None
+    # bool first: it is a subclass of int, so `true` would otherwise fall through
+    # to the int branch and be reported as an integer rather than a type error.
+    if isinstance(value, (bool, list, dict)):
+        raise IndexError_(
+            f"{path}: {usb_id}: transaction_id must be a hex byte, "
+            f"got {type(value).__name__}"
+        )
+    if isinstance(value, int):
+        raise IndexError_(
+            f"{path}: {usb_id}: transaction_id must be a quoted hex byte like "
+            f'"0x1f"; got the YAML integer {value} (= 0x{value:02x}). '
+            "Quote it so the base is unambiguous."
+        )
+    text = str(value)
+    malformed = (
+        f"{path}: {usb_id}: malformed transaction_id {value!r}, "
+        "expected a quoted, 0x-prefixed hex byte like '0x1f'"
+    )
+    if not text.lower().startswith("0x"):
+        raise IndexError_(malformed)
+    try:
+        parsed = int(text, 16)
+    except ValueError as exc:
+        raise IndexError_(malformed) from exc
+    # Kept separate from the parse so an in-band-but-too-big value like "0x1ff"
+    # gets told it is out of range rather than lumped in with garbage.
+    if not 0x00 <= parsed <= 0xFF:
+        raise IndexError_(
+            f"{path}: {usb_id}: transaction_id {value!r} (= {parsed}) "
+            "out of range 0x00-0xff"
+        )
+    return parsed
+
+
 class Trust(Enum):
     UNTESTED = "untested"
     COMMUNITY_TESTED = "community-tested"
@@ -197,7 +260,7 @@ class Index:
             notes=_optional_str(raw, "notes", path, usb_id, default=""),
             firmware=releases,
             flash_usb_id=_optional_str(raw, "flash_usb_id", path, usb_id, default=None),
-            transaction_id=Index._transaction_id(raw, path, usb_id, driver),
+            transaction_id=_transaction_id(raw, path, usb_id, driver),
         )
 
     @staticmethod
@@ -260,45 +323,3 @@ class Index:
             size_key=_require_str(b, "size_key", path, where),
             sector_key=_require_str(b, "sector_key", path, where),
         )
-
-    #: Drivers that cannot talk to a device without knowing its transaction ID.
-    #: Deliberately a name string, not an import from drivers/ — the index must
-    #: stay loadable without importing the driver layer.
-    _TRANSACTION_ID_REQUIRED = frozenset({"standard"})
-
-    @staticmethod
-    def _transaction_id(raw: dict, path: Path, usb_id: str, driver: str) -> int | None:
-        """Parse the per-device Razer transaction ID.
-
-        Accepts both YAML forms: an unquoted `0x1f` (PyYAML gives int 31) and a
-        quoted `"0x1f"` / `"1f"`. Deliberately does not go through
-        _optional_str, which would stringify int 31 to "31" and then re-parse it
-        as hex 0x31 -- a silently wrong byte.
-        """
-        value = raw.get("transaction_id")
-        if value is None:
-            if driver in Index._TRANSACTION_ID_REQUIRED:
-                raise IndexError_(
-                    f"{path}: {usb_id}: driver {driver!r} requires a transaction_id"
-                )
-            return None
-        if isinstance(value, bool) or isinstance(value, (list, dict)):
-            raise IndexError_(
-                f"{path}: {usb_id}: transaction_id must be a hex byte, "
-                f"got {type(value).__name__}"
-            )
-        if isinstance(value, int):
-            parsed = value
-        else:
-            try:
-                parsed = int(str(value), 16)
-            except ValueError as exc:
-                raise IndexError_(
-                    f"{path}: {usb_id}: malformed transaction_id {value!r}, "
-                    "expected a hex byte like '0x1f'"
-                ) from exc
-        if not 0x00 <= parsed <= 0xFF:
-            raise IndexError_(
-                f"{path}: {usb_id}: transaction_id {value!r} out of range 0x00-0xff"
-            )
-        return parsed
