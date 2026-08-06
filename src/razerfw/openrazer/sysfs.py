@@ -10,8 +10,11 @@ is deliberately best-effort: any failure (node absent, unreadable, contents we
 can't parse) returns ``None`` so the caller falls through to the next source.
 
 The node is `0440 root:openrazer` — readable with `openrazer` group membership.
-OpenRazer formats the value as ``"v%x.%x"`` (a leading ``v``); a component with a
-value >= 0x0A prints as a hex letter and will not parse (see docs/known-issues).
+The value carries a leading ``v``, but the number format is **driver-dependent**:
+``razerkraken_driver.c`` uses ``"v%x.%x"`` while ``razermouse_driver.c`` uses
+``"v%d.%d"``. See ``openrazer.version`` for why parsing decimal is correct for
+both; under the kraken's hex path a component >= 0x0A prints as a hex letter and
+will not parse (see docs/known-issues).
 """
 
 from __future__ import annotations

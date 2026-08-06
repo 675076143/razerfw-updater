@@ -46,8 +46,17 @@ from `DeviceUpdater.resources`, so the BlackShark's "stale leftover `.bin`" trap
 ### ⚠ This is a *different* `FWUpdaterDLL.dll` from the BlackShark's
 
 Same filename, unrelated build: the BlackShark's is 38,912 B **PE32+ x86-64**
-(`f344bcfa…`); this one is 6,647,296 B **PE32 i386** (`5389180c…`), built
-2022-03-11. One Ghidra pass will not cover both families. (Read directly.)
+(`f344bcfa…`); this one is 6,647,296 B **PE32 i386** (`5389180c…`). One Ghidra
+pass will not cover both families. (Read directly.)
+
+It is also the **older** artifact by a wide margin. Its archive timestamp inside
+the SFX is 2022-03-11, but its PE COFF `TimeDateStamp` is `0x5E159A18` =
+**2020-01-08** (the export directory agrees at `0x5E159A17`) — so the archive
+mtime is not a build date. For contrast, `BLECustomerFWU.exe`'s COFF stamp is
+**2024-02-01**, which *does* match its archive date, and the BlackShark's
+`FWUpdaterDLL.dll` stamps at **2023-07-20**. The native flash library shipped
+with this mouse is roughly three and a half years older than the app that drives
+it, and older still than the headset's.
 
 ## Firmware version (the key finding)
 
@@ -60,7 +69,7 @@ versions**, both currently `1.02.00`:
 | `ProductName` | `DeathAdder V2 X HyperSpeed` | |
 | `DockVID` / `DockPID` | `1532` / `009C` | The 2.4 GHz HyperSpeed **receiver**, over USB HID |
 | `DockBLVID` / `DockBLPID` | `1532` / `110E` | The receiver's **bootloader-mode USB ID** |
-| `DockBCDPID_BL` | `009C` | `bcdDevice` used to disambiguate products sharing the bootloader PID |
+| `DockBCDPID_BL` | `009C` | Disambiguates products that share the bootloader PID — **inferred** to be the USB `bcdDevice` field, from the parameter name `bcdpid` and the resource key's `_BL` suffix. What is read directly: it is passed to `OpenDevice`/`GetBootloaderHandle`, and the value is read *back* from the device (`GetDevPIDInBootloader`) and compared — `GetBCDPID(h, blver) == GetDockBLBCDDevPID()` gates `blconnect` |
 | `DockBLVer` | `2` | Bootloader protocol generation (selects the `DFUErase`/`DFUProgram`/`DFUVerify`/`DFUExit` path) |
 | `DockDevType` | `4` | Passed as the `devtype` byte to `GetFWVersion` |
 | `DockReportType` | `4` | Report type for the app-mode HID handle (bootloader uses `12`) |
@@ -76,8 +85,10 @@ versions**, both currently `1.02.00`:
 
 So **the latest firmware for both halves of the DeathAdder V2 X HyperSpeed is
 `1.02.00`**. The receiver on this machine reads **`1.0`** via OpenRazer (all three
-razerfw read sources agree — see `docs/hardware-notes.md`), i.e. it is
-**outdated**.
+razerfw read sources agree — see `docs/hardware-notes.md`), i.e. it reports
+**lower than the updater's target**, and `check` calls it outdated. Read the
+version-scheme caveat below before treating that as settled: the comparison is
+across two renderings of a field only one of which we can see the code for.
 
 ### What is PID `009D`? — **answered: it is the mouse itself, over Bluetooth LE**
 
@@ -97,8 +108,20 @@ what the mouse reports in its BLE PnP ID characteristic; the USB side of the
 product is `1532` throughout. Why `068E` is unexplained — **not investigated**;
 it does not matter for razerfw, which has no BLE path.
 
-Consequence for razerfw: **`009D` will never appear on a USB bus**, so it must not
-be indexed as a USB ID. OpenRazer not knowing it is correct, not a gap.
+**No USB code path in the updater ever touches `009D`.** Read directly:
+
+- `GetMousePID()` / `GetMouseVID()` are **never numerically converted** — zero
+  occurrences of `Convert.To*(…GetMouse…)`. They are only ever used as substrings
+  of a WinRT GATT device-ID match.
+- `OpenDev` is called from four sites, all with `GetDockVID`/`GetDockPID` or
+  `GetDockBLVID`/`GetDockBLPID`. Never with the mouse pair.
+- The USB device-change watcher registers **exactly two** pairs
+  (`DeviceListener.AddDevice`, called twice): `1532:009C` and `1532:110E`.
+
+So `009D` **must not be indexed as a USB ID** — it is a BLE identifier that
+happens to share the vendor's PID namespace. OpenRazer not knowing it is correct,
+not a gap. (This is evidence about what *this updater* does; it is not a proof
+about the silicon, but it is what the indexing decision rests on.)
 
 ### ⚠ Version-scheme caveat (the open question, narrowed but not closed)
 
@@ -114,20 +137,34 @@ if (2 == GetFWVersion(handle, array, devtype))          // devtype = DockDevType
 and compared with a plain `string.Compare(current, "1.02.00") < 0`.
 
 - The handle is opened with `OpenDevice(0x1532, 0x009C, 0, 0, reporttype: 4,
-  featurelen: 91, 0, 0)` — **91 = Razer's standard 90-byte control report plus a
-  report-ID byte**, the same channel OpenRazer and razerfw's `StandardDriver` use.
-  So the updater and razerfw are almost certainly reading **the same device over
-  the same transport**. (Inferred — the actual HID transaction happens inside
-  `FWUpdaterDLL.dll`; the managed layer never builds a report.)
+  featurelen: 91, 0, 0)`. The literal `91` is read directly; **that 91 = 90 + 1,
+  i.e. Razer's standard control report plus a report-ID byte, is inferred** from
+  the arithmetic and from the fact that razerfw's `StandardDriver` talks to this
+  same device with a 90-byte report. It is *consistent with* the updater and
+  razerfw using the same channel, not proof of it — the DLL is opaque here, and
+  the managed layer never builds a report.
 - **Three bytes vs two.** The updater renders `array[0..2]` as `M.NN.PP`;
-  OpenRazer renders two bytes as `v%d.%d`. A device at `1.02.00` would read `1.2`
-  under OpenRazer, not `1.0` — so the observed `1.0` is consistent with the
-  receiver genuinely being on `1.00.xx`, and `check` reporting outdated is
-  **probably correct on the merits**, not merely correct in the safe direction.
-  This is stronger than the BlackShark's situation, where the two versions came
-  from unrelated protocols. **But it is still inferred**: that OpenRazer's two
-  bytes are `array[0]`/`array[1]` of the same field is not proven, and the meaning
-  of the third byte is unknown.
+  OpenRazer's `razermouse` renders two bytes as `v%d.%d`. A device at `1.02.00`
+  would read `1.2` under OpenRazer, not `1.0` — so the observed `1.0` is
+  consistent with the receiver genuinely being on `1.00.xx`. **Still inferred**:
+  that OpenRazer's two bytes are `array[0]`/`array[1]` of the same field is not
+  proven, and the meaning of the third byte is unknown.
+- **The `1.0` is a real device read, not a driver constant** (read directly from
+  `/usr/src/openrazer-driver-3.12.2/driver/razermouse_driver.c`). That file's
+  `razer_attr_read_firmware_version` *does* have a hardcoded branch —
+  `DEATHADDER_3_5G` / `..._BLACK` `return sprintf(buf, "v%d.%d\n", 0x01, 0x00);`,
+  which would fabricate exactly the value we observe. **`0x009C` is not in that
+  branch.** `USB_DEVICE_ID_RAZER_DEATHADDER_V2_X_HYPERSPEED` (defined `0x009C`)
+  sits in the large `transaction_id.id = 0x1f` group, which falls through to a
+  real `razer_send_payload` and then
+  `sprintf(buf, "v%d.%d\n", response.arguments[0], response.arguments[1])`. So the
+  device is genuinely answering `arguments[0] = 1, arguments[1] = 0`.
+
+Taken together: the `1.0` is measured, it is rendered in decimal, and `1.02.00`
+would not render as `1.0`. That makes "the receiver is genuinely on `1.00.xx`"
+the strongly favoured reading — materially better evidence than the BlackShark
+had, where the two versions came from unrelated protocols. The residual doubt is
+narrow and named: the byte offsets inside `GetFWVersion`, and the third byte.
 - **`devtype` is a selector.** `GetFWVersion` takes a device-type byte
   (`4` here, `7` routes to an entirely different PS4 path). It is **unknown**
   whether other `devtype` values would return the *mouse's* version through the
@@ -142,10 +179,33 @@ and compared with a plain `string.Compare(current, "1.02.00") < 0`.
 Two devices, two transports, **sequentially, receiver first**. Read directly from
 the `PageIndex` enum and `appContextDevice`'s form list:
 
+The full `PageIndex` enum, in declaration order, is
+
 ```
-FormWelcome → FormFWUStep1 (receiver, USB HID) → ConectAtherisMS / AddDfuMS
-            → MouseUpdate (mouse, BLE Nordic DFU) → FormSummary
+WelcomePage, DongleUpdate, RemoveDevice, ConectAtherisMS, AddDfuMS,
+MouseUpdate, FormSummary, ConectDFUMS, RemoveDFUMS, NodeviceDetect, Close
 ```
+
+— `appContextDevice` instantiates one form per entry and navigates by setting
+`Common.NextPage`, so the order above is *not* the traversal order. The path this
+product actually takes:
+
+```
+FormWelcome
+  → FormFWUStep1      (receiver: read version, HID flash)
+  → ConectAtherisMS   (if the mouse is not yet reachable over BLE: pair it)
+    / AddDfuMS        (if it is: send ENTER_BL, then pair "DfuDAV2X")
+  → MouseUpdate       (mouse: Nordic Secure DFU over GATT)
+  → RemoveDfuMS       (unpair the DFU device; watches for FE59 to disappear)
+  → FormSummary       (or ConectDFUMS, on a retry)
+  → Close
+```
+
+with `NoDeviceDetect` as the dead-end when nothing is plugged in and
+`RemoveDevice` used only by other products in this shared shell (`MousePID ==
+"0F2D"`), not by ours. **`RemoveDfuMS` is the stage that owns the FE59-removal
+gate** described under "The user is in the loop" below — a reader reconstructing
+the sequence needs it.
 
 `Common.DonglePass` / `Common.MousePass` are the two independent success flags.
 If the receiver is already current the button becomes "Next" and the run proceeds
@@ -172,6 +232,20 @@ branch that applies to this product:
 7. **Verify** — `DFUVerify(handle, len, StartAddr + offset, 2, readback)` per
    64-byte chunk, compared in managed code against the file.
 8. **Exit** — re-open the bootloader handle and call `DFUExit(handle)`.
+
+⚠ **Three things a port would plausibly get wrong**, all read directly:
+
+- **`DFUVerify`'s return code is discarded.** The call site is a bare
+  `device.VerifyFW(zero, (byte)len, StartAddr + offset, 2, readback);` with no
+  assignment; the *only* verification is the managed byte-by-byte loop over
+  `readback` vs the file. A port must not treat the status as meaningful, and
+  must not skip the comparison on the strength of a "success" return.
+- **`delaytime` is PID-conditional.** It is `2` for this product but `10` for
+  `DockPID` `007E` / `0C04`, in both `DFUProgram` and `DFUVerify`. Do not carry
+  the `2` to the next device without re-deriving it.
+- **The bootloader handle is opened with a different `reporttype`** (`12`) than
+  the app-mode handle (`4`), while `featurelen` stays `91`. Reusing the app-mode
+  parameters against the bootloader PID is a silent mismatch.
 
 **The on-wire HID bytes are not visible from the managed layer** — `DFUErase` /
 `DFUProgram` / `DFUVerify` / `DFUExit` are native. Recovering the actual report
@@ -204,9 +278,11 @@ occurs: `StartAddr = 0x00010000`, `EndAddr = 0x0001B8B0`, image = **47,280 bytes
 
 ### Stage 2 — mouse (`009D`), Bluetooth LE / Nordic Secure DFU
 
-The mouse has **no USB port** (AA-powered) and is flashed over BLE from Windows'
-own Bluetooth stack, not through the 2.4 GHz receiver. Read directly from
-`Common` and `MouseUpdate`.
+The mouse is flashed over BLE from Windows' own Bluetooth stack, not through the
+2.4 GHz receiver. Everything below is read directly from `Common` and
+`MouseUpdate` — **except** the fact that the mouse is AA-powered and has no USB
+port, which is product knowledge recorded in `docs/hardware-notes.md`, not
+something the decompile shows.
 
 **Two GATT services are involved:**
 
@@ -219,16 +295,20 @@ own Bluetooth stack, not through the 2.4 GHz receiver. Read directly from
 | `8EC90001-F315-4F60-9FB8-838830DAEA50` | DFU **control point** |
 | `8EC90002-F315-4F60-9FB8-838830DAEA50` | DFU **packet** |
 
-The Nordic UUIDs identify the mouse as an **nRF5x running Nordic Secure DFU**
-(nRF5 SDK 12+). The updater's field is named `dfumadisonserviceguid` — **"Madison"**
-is the project codename, and the runtime files are `Madison_Mouse.dat` /
-`Madison_Mouse.bin`.
+These are the stock **Nordic Secure DFU** UUIDs (nRF5 SDK 12+). Strictly they show
+only that the *host side* speaks Nordic Secure DFU; they do not by themselves
+prove what silicon is on the other end. The stronger evidence for Nordic silicon
+is the **signed init packet's `sd_req` field — a SoftDevice FWID** (below), which
+only a Nordic SoftDevice consumes. Which Nordic part it is remains open (see Open
+questions). The updater's field is named `dfumadisonserviceguid` and the runtime
+files are `Madison_Mouse.dat` / `Madison_Mouse.bin`, so **"Madison" is presumed to
+be Razer's project codename** for the device.
 
 **Razer control commands are 8-byte GATT writes.** Read directly:
 
 | Purpose | Bytes written to `…1524` | Response on `…1525` |
 |---|---|---|
-| `GET_FWVER` | `00 00 00 00 00 81 00 00` | `[0..2]` = version → `$"{a[0]:D}.{a[1]:D2}.{a[2]:D2}"`, `[7] == 2` = success |
+| `GET_FWVER` | `00 00 00 00 00 81 00 00` | `[0..2]` = version → `$"{a[0]:D}.{a[1]:D2}.{a[2]:D2}"` |
 | `GET_MIDCODE` | `00 00 00 00 01 8D 00 00` | `[0..5]` = the mouse's **BD_ADDR** |
 | `ENTER_BL` | `00 02 00 00 01 02 00 00`, then a second write of `01 00` | — (device reboots into DFU) |
 
@@ -236,6 +316,12 @@ Byte `[5]` looks like a command id and `[4]` like a command class — `0x00`/`0x
 matching Razer's standard "get firmware version" — and `[1]` like a parameter
 length. **That mapping is inferred**; only the literal byte arrays and the
 response offsets are read directly.
+
+⚠ **The success guard is two-part**, and a port that checks only the status byte
+will accept garbage. Both handlers gate on `array[0] >= 1 && array[7] == 2`
+(written as `if (array[0] < 1 || array[7] != 2) return;` in the `GET_FWVER` path):
+`[7] == 2` is `CMD_SUCCESS` from the `FWCMDStatus` enum, **and** `[0] >= 1` — the
+major-version / first BD_ADDR byte — must be non-zero.
 
 **Finding the bootloader:** the Nordic bootloader advertises at **BD_ADDR + 1**.
 The updater computes it two ways — from `GET_MIDCODE`'s response, and by slicing
@@ -277,11 +363,25 @@ before letting the user continue.
 | `FWPKTData` (+ `FWPKTDataLen`) | `Madison_Mouse.bin` | The **application image** |
 
 Decoding the 143-byte init packet by hand gives (read directly from the protobuf
-bytes): `type = APPLICATION`, `sd_size = 0`, `bl_size = 0`,
-**`app_size = 95380`**, `hw_version = 52`, `sd_req = [202]`, `fw_version = 65535`,
-`hash_type = 3` (SHA-256), signature type ECDSA-P256, 64-byte signature.
-`sd_req = 202` is a **SoftDevice FWID**, consistent with an nRF52 SoftDevice —
-which SoftDevice/silicon exactly is **not determined** here.
+bytes, `dfu-cc` field numbering):
+
+| field | # | value |
+|---|---|---|
+| `fw_version` | 1 | 65535 (`0xFFFF`) |
+| `hw_version` | 2 | 52 |
+| `sd_req` | 3 | `[202]` |
+| `type` | 4 | 0 = `APPLICATION` |
+| `sd_size` | 5 | 0 |
+| `bl_size` | 6 | 0 |
+| `app_size` | 7 | **95380** |
+| `hash` | 8 | `hash_type = 3` (SHA-256) + 32 bytes |
+| `is_debug` | 9 | false |
+| `boot_validation` | 10 | one entry, `{ type = 1, bytes = <empty> }` |
+
+wrapped in a `SignedCommand` with `signature_type = ECDSA_P256_SHA256` and a
+64-byte signature. `sd_req = 202` is a **SoftDevice FWID** — the field only a
+Nordic SoftDevice consumes, and the load-bearing evidence that this is Nordic
+silicon. Which SoftDevice/part exactly is **not determined** here.
 
 ## Extracted image hashes (oracle-verified)
 
@@ -379,9 +479,11 @@ Read directly from the resources:
 
 - **Receiver bootloader USB ID: `1532:110E`**, with `bcdDevice = 0x009C` used to
   tell products apart when several share the bootloader PID (the `isGenericDongle`
-  path substitutes `0x00FD`). This is one below the `1532:110D` the master spec
-  guessed for the BlackShark — consistent with Razer allocating a small block of
-  shared bootloader PIDs, though `110D` remains **unverified** for the headset.
+  path substitutes `0x00FD`; see the inference note in the resource table). This
+  is **one above** the `1532:110D` the master spec guessed for the BlackShark
+  (`0x110E = 0x110D + 1`) — consistent with Razer allocating a small contiguous
+  block of shared bootloader PIDs, though `110D` remains **unverified** for the
+  headset.
 - **The mouse has no bootloader USB PID.** Its bootloader is a BLE peripheral
   advertising as **`DfuDAV2X`** at **BD_ADDR + 1**.
 - **Not observed directly.** Nobody has put this device into bootloader mode; the
@@ -390,12 +492,14 @@ Read directly from the resources:
 
 ## What this means for razerfw
 
-- **`check`:** `1532:009c` is the receiver and reads its own firmware over the
-  standard 90-byte report. The **mouse's firmware is not observable** without a
-  BLE GATT path — an entirely new transport razerfw does not have. Any future
-  "is my mouse up to date" answer for `009D` needs BlueZ, not hidraw.
+- **`check`:** `1532:009c` is the receiver, and razerfw reads its firmware over
+  the standard 90-byte report. **This updater never reads the mouse's own
+  firmware over USB** — only over BLE GATT, a transport razerfw does not have.
+  Any future "is my mouse up to date" answer for `009D` needs BlueZ, not hidraw.
 - **Indexing:** three blobs are hashable and reproducible today (table above).
-  `009D` must **not** be indexed as a USB ID.
+  `009D` must **not** be indexed as a USB ID. **`bootloader_usb_id` stays `null`**
+  — `1532:110E` is vendor-declared and unobserved, and should gate any future
+  flash rather than be trusted into one.
 - **Flashing (a later cycle):** the receiver is a plausible target — proprietary
   Razer HID DFU, prior art in `ViperV2ProFWU`, erase/program/verify/exit with a
   read-back verify step. The mouse is a **different project entirely**: Nordic
@@ -415,7 +519,8 @@ Read directly from the resources:
 - **`devtype` semantics** — `4` here, `7` = PS4. Could another value read the
   mouse's version through the receiver? Unknown.
 - **Why `MouseVID` is `068E`** — not investigated; harmless for razerfw.
-- **Which nRF52 / SoftDevice** the mouse runs (`sd_req = 202`, `hw_version = 52`).
-  Not needed unless a BLE flash path is ever attempted.
+- **Which Nordic part / SoftDevice** the mouse runs (`sd_req = 202`,
+  `hw_version = 52`). The SoftDevice FWID says "Nordic"; it does not say which
+  silicon. Not needed unless a BLE flash path is ever attempted.
 - **`1532:110E` unverified on hardware** — the receiver has never been observed in
   bootloader mode.
