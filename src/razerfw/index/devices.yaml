@@ -38,18 +38,24 @@ devices:
           # Hashes reproduced + size-consistency-oracle-verified via
           # tools/extract-resources; see docs/re/blackshark-v3-updater.md. Phase 3b
           # flashes these; Part 3's on-wire capture is the final confirmation.
+          # encoding: concat_sectors -- ParseFWFile concatenates the byte[]
+          # resources <sector_key>0, <sector_key>1, ... until the running byte
+          # total reaches <size_key>.
           - role: headset_slave
             source: resource
+            encoding: concat_sectors
             size_key: "HS Slave FW Size"
             sector_key: "HS Slave FW Sector"
             sha256: "93760262c0f9703dd89e5b72d744213c63900f191c983da6407eb87ecedc29f0"
           - role: dongle
             source: resource
+            encoding: concat_sectors
             size_key: "DG FW Size"
             sector_key: "DG FW Sector"
             sha256: "82774c32ebeea497c785f8193793484ab361ccd228d72b332f0687915ef051f6"
           - role: headset_master
             source: resource
+            encoding: concat_sectors
             size_key: "HS FW Size"
             sector_key: "HS FW Sector"
             sha256: "1d19230be121ce0d4c40a66e8f18b3e1fe239b908644ca47d708ce264d477b8b"
@@ -82,4 +88,46 @@ devices:
       stages -- the dongle over USB, then the mouse over Bluetooth -- so no single
       flash PID can be claimed. The version this reads (v1.0) may not be
       comparable to the updater's 3-part version; see docs/known-issues.md.
-    firmware: []               # populated once the updater is acquired and hashed
+    firmware:
+      - version: "1.02.00"     # DockNXPFWVer / MouseFWVer, from the v1.02.00_r2 updater resources
+        url: "https://dl.razerzone.com/drivers/DeathAdderV2XHyperSpeed/win/D56D9059862EEB8B933A9483B9E21E76/DeathAdderV2XHyperSpeed_009C009D_FirmwareUpdater_v1.02.00_r2.exe"
+        sha256: "bc58639e38149002d0dd456f925701fa0b4935c4750cc436a5e81b35fa8a06f2"  # the .exe as Razer ships it
+        blobs:
+          # No .bin files ship in this updater at all: all three images are
+          # generated at runtime from DeviceUpdater.resources. Reproduce the
+          # hashes below with tools/extract-resources:
+          #
+          #   dotnet run --project tools/extract-resources -c Release -- \
+          #       deathadder ~/.cache/razerfw/deathadder-extracted/DeviceUpdater.resources \
+          #                  ~/.cache/razerfw/deathadder-fw
+          #
+          # Correctness oracles (see docs/re/deathadder-v2-x-updater.md):
+          #   receiver   -- every Intel-HEX record's own checksum byte validates,
+          #                 and the data records are contiguous 0x00010000..0x0001B8AF
+          #                 with no gaps, so len(FW.bin) == EndAddr - StartAddr (47,280).
+          #   mouse pair -- CRYPTOGRAPHIC: the signed Nordic init packet's SHA-256
+          #                 field, un-reversed, is byte-for-byte the SHA-256 of the
+          #                 app image. Razer's own ECDSA-P256 signature covers that
+          #                 hash, so the extraction is provably the image Razer signed.
+          #
+          # mouse_init/mouse_app are flashed to the MOUSE over Bluetooth LE
+          # (Nordic Secure DFU), NOT over USB -- razerfw has no BLE transport and
+          # cannot write them. They are indexed because they ship inside this same
+          # .exe, exactly as the BlackShark entry above indexes all three of its
+          # images. Only `receiver` is a USB-flashable target here.
+          - role: receiver
+            source: resource
+            encoding: intel_hex_lines   # DockFWLine0..DockFWLine2957, one Intel-HEX line each
+            line_key: "DockFWLine"
+            count_key: "DockFWLineNum"  # 2958 -- a LINE count, not a byte size
+            sha256: "48fec022f4efcc22235270dc295cc7c5757a57e701187dc1b0f5f908891c7447"
+          - role: mouse_init
+            source: resource
+            encoding: raw               # written verbatim to Madison_Mouse.dat
+            key: "InitPKTData"
+            sha256: "2aaa2fe6c8b0a948b78192ad320d9ef2d81a5fb52d8bad17b7140caacc062f7c"
+          - role: mouse_app
+            source: resource
+            encoding: raw               # written verbatim to Madison_Mouse.bin
+            key: "FWPKTData"
+            sha256: "d1e0274fdc0bb574f713d6f5d22622798dd0e51deee5521f904deb6c4a1798b3"

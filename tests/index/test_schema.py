@@ -1,7 +1,7 @@
 import pytest
 
 from razerfw.core.version import Version
-from razerfw.index.schema import BlobSource, Index, IndexError_, Trust
+from razerfw.index.schema import BlobEncoding, BlobSource, Index, IndexError_, Trust
 
 VALID = """
 schema_version: 1
@@ -318,40 +318,176 @@ def test_sfx_blob_missing_path_raises(tmp_path):
         )
 
 
-def test_resource_blob_parses_with_keys_and_no_path(tmp_path):
+def test_concat_sectors_blob_parses_with_keys_and_no_path(tmp_path):
     index = _index_with_blob(
         tmp_path,
         '          - role: dongle\n'
         '            source: resource\n'
+        '            encoding: concat_sectors\n'
         '            size_key: "DGFWSIZE"\n'
         '            sector_key: "DGFWSECTOR"\n'
         '            sha256: "' + "cc" * 32 + '"\n',
     )
     blob = index.devices[0].firmware[0].blobs[0]
     assert blob.source is BlobSource.RESOURCE
+    assert blob.encoding is BlobEncoding.CONCAT_SECTORS
     assert blob.path is None
     assert blob.size_key == "DGFWSIZE"
     assert blob.sector_key == "DGFWSECTOR"
+    assert blob.line_key is None and blob.count_key is None and blob.key is None
 
 
-def test_resource_blob_missing_size_key_raises(tmp_path):
+def test_concat_sectors_blob_missing_size_key_raises(tmp_path):
     with pytest.raises(IndexError_, match="missing required field 'size_key'"):
         _index_with_blob(
             tmp_path,
             '          - role: dongle\n'
             '            source: resource\n'
+            '            encoding: concat_sectors\n'
             '            sector_key: "DGFWSECTOR"\n'
             '            sha256: "' + "cc" * 32 + '"\n',
         )
 
 
-def test_resource_blob_missing_sector_key_raises(tmp_path):
+def test_concat_sectors_blob_missing_sector_key_raises(tmp_path):
     with pytest.raises(IndexError_, match="missing required field 'sector_key'"):
         _index_with_blob(
             tmp_path,
             '          - role: dongle\n'
             '            source: resource\n'
+            '            encoding: concat_sectors\n'
             '            size_key: "DGFWSIZE"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_intel_hex_lines_blob_parses(tmp_path):
+    """The DeathAdder receiver image: N text resources, each one Intel-HEX line."""
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: receiver\n'
+        '            source: resource\n'
+        '            encoding: intel_hex_lines\n'
+        '            line_key: "DockFWLine"\n'
+        '            count_key: "DockFWLineNum"\n'
+        '            sha256: "' + "cc" * 32 + '"\n',
+    )
+    blob = index.devices[0].firmware[0].blobs[0]
+    assert blob.source is BlobSource.RESOURCE
+    assert blob.encoding is BlobEncoding.INTEL_HEX_LINES
+    assert blob.line_key == "DockFWLine"
+    assert blob.count_key == "DockFWLineNum"
+    assert blob.path is None
+    assert blob.size_key is None and blob.sector_key is None and blob.key is None
+
+
+def test_intel_hex_lines_blob_missing_line_key_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'line_key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: receiver\n'
+            '            source: resource\n'
+            '            encoding: intel_hex_lines\n'
+            '            count_key: "DockFWLineNum"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_intel_hex_lines_blob_missing_count_key_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'count_key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: receiver\n'
+            '            source: resource\n'
+            '            encoding: intel_hex_lines\n'
+            '            line_key: "DockFWLine"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_raw_blob_parses(tmp_path):
+    """The DeathAdder mouse images: one resource holding the image verbatim."""
+    index = _index_with_blob(
+        tmp_path,
+        '          - role: mouse_app\n'
+        '            source: resource\n'
+        '            encoding: raw\n'
+        '            key: "FWPKTData"\n'
+        '            sha256: "' + "cc" * 32 + '"\n',
+    )
+    blob = index.devices[0].firmware[0].blobs[0]
+    assert blob.encoding is BlobEncoding.RAW
+    assert blob.key == "FWPKTData"
+    assert blob.path is None
+    assert blob.size_key is None and blob.sector_key is None
+    assert blob.line_key is None and blob.count_key is None
+
+
+def test_raw_blob_missing_key_raises(tmp_path):
+    with pytest.raises(IndexError_, match="missing required field 'key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: mouse_app\n'
+            '            source: resource\n'
+            '            encoding: raw\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_resource_blob_without_encoding_raises(tmp_path):
+    """encoding is never defaulted: a resource blob that does not say how its
+    image is laid out is an author omission, not an implied concat_sectors."""
+    with pytest.raises(IndexError_, match="missing required field 'encoding'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            source: resource\n'
+            '            size_key: "DGFWSIZE"\n'
+            '            sector_key: "DGFWSECTOR"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_unknown_blob_encoding_raises(tmp_path):
+    with pytest.raises(IndexError_, match="unknown blob encoding 'zip'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: dongle\n'
+            '            source: resource\n'
+            '            encoding: zip\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_keys_from_another_encoding_are_rejected_not_ignored(tmp_path):
+    """A raw blob carrying size_key means the author misread the format. Silently
+    ignoring it would leave a plausible-looking but wrong index entry."""
+    with pytest.raises(IndexError_, match="encoding 'raw' does not take field 'size_key'"):
+        _index_with_blob(
+            tmp_path,
+            '          - role: mouse_app\n'
+            '            source: resource\n'
+            '            encoding: raw\n'
+            '            key: "FWPKTData"\n'
+            '            size_key: "DGFWSIZE"\n'
+            '            sha256: "' + "cc" * 32 + '"\n',
+        )
+
+
+def test_intel_hex_blob_carrying_sector_key_is_rejected(tmp_path):
+    """The mismatch that motivated the discriminator: DockFWLineNum is a LINE
+    count, not a byte size, so concat_sectors keys must not co-exist with it."""
+    with pytest.raises(
+        IndexError_, match="encoding 'intel_hex_lines' does not take field 'sector_key'"
+    ):
+        _index_with_blob(
+            tmp_path,
+            '          - role: receiver\n'
+            '            source: resource\n'
+            '            encoding: intel_hex_lines\n'
+            '            line_key: "DockFWLine"\n'
+            '            count_key: "DockFWLineNum"\n'
+            '            sector_key: "DockFWSector"\n'
             '            sha256: "' + "cc" * 32 + '"\n',
         )
 

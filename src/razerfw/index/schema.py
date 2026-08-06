@@ -155,14 +155,52 @@ class BlobSource(Enum):
     RESOURCE = "resource" # generated at runtime from the .NET updater resources
 
 
+class BlobEncoding(Enum):
+    """How a RESOURCE-sourced image is laid out inside the .NET `.resources` file.
+
+    The source is the same in every case — a managed resource table — but vendors
+    embed the image in unrelated ways, and the assembly code differs completely
+    per layout. Recording the layout is what lets a later flasher rebuild the
+    exact bytes the sha256 pins.
+    """
+
+    #: `byte[]` chunks named `<sector_key>N`, concatenated in order until the byte
+    #: total reaches `<size_key>`. (Razer's BlackShark V3 Pro updater.)
+    CONCAT_SECTORS = "concat_sectors"
+    #: Intel-HEX *text* lines named `<line_key>N` for N in 0..`<count_key>`-1,
+    #: parsed and assembled (0xFF-padding any address gap). Note `<count_key>`
+    #: counts LINES, not bytes. (Razer's DeathAdder V2 X HyperSpeed updater.)
+    INTEL_HEX_LINES = "intel_hex_lines"
+    #: One resource named `<key>` holding the finished image verbatim.
+    RAW = "raw"
+
+
+#: The fields each encoding requires — and, by exclusion, the fields it forbids.
+#: Supplying another encoding's key is rejected rather than ignored: it means the
+#: author misread the embedding, and a wrong index entry is worse than none.
+_ENCODING_FIELDS: dict[BlobEncoding, tuple[str, ...]] = {
+    BlobEncoding.CONCAT_SECTORS: ("size_key", "sector_key"),
+    BlobEncoding.INTEL_HEX_LINES: ("line_key", "count_key"),
+    BlobEncoding.RAW: ("key",),
+}
+
+_ALL_ENCODING_FIELDS = frozenset(
+    field for fields in _ENCODING_FIELDS.values() for field in fields
+)
+
+
 @dataclass(frozen=True)
 class Blob:
     role: str
     sha256: str
     source: BlobSource = BlobSource.SFX
-    path: str | None = None          # required when source is SFX
-    size_key: str | None = None      # required when source is RESOURCE
-    sector_key: str | None = None    # required when source is RESOURCE
+    path: str | None = None            # required when source is SFX
+    encoding: BlobEncoding | None = None  # required when source is RESOURCE
+    size_key: str | None = None        # required when encoding is CONCAT_SECTORS
+    sector_key: str | None = None      # required when encoding is CONCAT_SECTORS
+    line_key: str | None = None        # required when encoding is INTEL_HEX_LINES
+    count_key: str | None = None       # required when encoding is INTEL_HEX_LINES
+    key: str | None = None             # required when encoding is RAW
 
 
 @dataclass(frozen=True)
@@ -316,10 +354,31 @@ class Index:
                 source=source,
                 path=_require_str(b, "path", path, where),
             )
+        # Deliberately no default: an unstated encoding is an omission, not an
+        # implied concat_sectors. _require_str gives the "missing required field"
+        # message before the enum ever sees a None.
+        raw_encoding = _require_str(b, "encoding", path, where)
+        try:
+            encoding = BlobEncoding(raw_encoding)
+        except ValueError as exc:
+            valid = ", ".join(e.value for e in BlobEncoding)
+            raise IndexError_(
+                f"{path}: {where}: unknown blob encoding {raw_encoding!r}, "
+                f"expected one of: {valid}"
+            ) from exc
+
+        required = _ENCODING_FIELDS[encoding]
+        for field in sorted(_ALL_ENCODING_FIELDS - set(required)):
+            if b.get(field) is not None:
+                raise IndexError_(
+                    f"{path}: {where}: encoding {encoding.value!r} does not take "
+                    f"field {field!r} (it takes: {', '.join(required)})"
+                )
+
         return Blob(
             role=role,
             sha256=sha256,
             source=source,
-            size_key=_require_str(b, "size_key", path, where),
-            sector_key=_require_str(b, "sector_key", path, where),
+            encoding=encoding,
+            **{field: _require_str(b, field, path, where) for field in required},
         )
