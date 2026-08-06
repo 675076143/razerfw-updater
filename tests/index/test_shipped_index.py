@@ -59,6 +59,14 @@ def test_blackshark_usb_entry_has_a_real_release():
     assert all(len(b.sha256) == 64 for b in entry.latest.blobs)
 
 
+def test_deathadder_v2_x_hyperspeed_is_indexed():
+    entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:009c")
+    assert entry.driver == "standard"
+    assert entry.transaction_id == 0x1F
+    assert entry.trust is Trust.UNTESTED
+    assert entry.bootloader_usb_id is None
+
+
 def test_blackshark_usb_release_has_all_three_resource_images():
     """The 0576 v1.3.3 release must index all three flashed images -- dongle,
     headset-master, headset-slave -- ALL resource-generated (the shipped FW/*.bin

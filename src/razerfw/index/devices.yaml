@@ -65,3 +65,21 @@ devices:
       Recognised by `check` so the device is not reported as unknown when on
       the dongle, but firmware must be flashed in USB-cable mode (1532:0576).
     firmware: []              # flash over the USB PID, not this one
+
+  - name: "Razer DeathAdder V2 X HyperSpeed"
+    usb_id: "1532:009c"
+    driver: standard
+    transaction_id: "0x1f"     # from OpenRazer's razermouse_driver.c
+    trust: untested
+    bootloader_usb_id: null    # unknown until observed in bootloader mode
+    flash_usb_id: null         # no proven flash path; see notes
+    notes: >-
+      The 2.4 GHz HyperSpeed receiver. The mouse itself is AA-powered and has no
+      USB port, so this PID is the dongle. Speaks Razer's standard 90-byte report
+      at transaction id 0x1f; the control channel is the HID interface whose
+      report descriptor declares a 90-byte vendor feature report (typically
+      /dev/hidraw6). Razer's updater covers PIDs 009C and 009D and flashes in two
+      stages -- the dongle over USB, then the mouse over Bluetooth -- so no single
+      flash PID can be claimed. The version this reads (v1.0) may not be
+      comparable to the updater's 3-part version; see docs/known-issues.md.
+    firmware: []               # populated once the updater is acquired and hashed
