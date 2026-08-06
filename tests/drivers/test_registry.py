@@ -28,7 +28,10 @@ def test_standard_driver_is_registered():
 
 def test_drivers_requiring_a_transaction_id_are_all_registered():
     """The index names required-transaction-id drivers by string because it
-    cannot import drivers/ (layering). This catches a rename drifting apart."""
+    cannot import drivers/ (layering). This catches a rename drifting apart.
+
+    Do not "fix" the duplication by importing drivers/ into index/ — the index
+    must stay loadable without the driver layer. This test is the seam."""
     assert _TRANSACTION_ID_REQUIRED <= set(_DRIVERS)
 
 

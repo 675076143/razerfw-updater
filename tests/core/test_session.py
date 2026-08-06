@@ -256,9 +256,9 @@ def test_hidraw_read_passes_the_entrys_transaction_id_to_the_driver(monkeypatch)
         firmware=(),
         transaction_id=0x1F,
     )
-    device = DetectedDevice(0x1532, 0x009C, "Test Mouse", Path("/dev/hidraw6"))
-
-    assert session_module.read_version_over_hidraw(device, entry) == Version.parse("1.0")
+    assert session_module.read_version_over_hidraw(
+        device(0x009C), entry
+    ) == Version.parse("1.0")
     assert seen["transaction_id"] == 0x1F
 
 

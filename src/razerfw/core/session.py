@@ -52,8 +52,9 @@ def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Versi
     transaction ID, so it works for any family whose read protocol that driver
     implements. On the BlackShark it still fails — not for want of a protocol
     (KrakenDriver speaks the real one) but because the bound kernel driver
-    consumes the response input report (see docs/known-issues.md), which is why
-    the layered reader prefers OpenRazer — see read_version_layered.
+    consumes the response input report (see docs/known-issues.md). The layered
+    reader's OpenRazer-first order is fixed independently by CLAUDE.md
+    constraint 6, and happens to sidestep that — see read_version_layered.
     """
     driver_class = driver_for(entry.driver)
     with HidrawTransport(device.hidraw_path) as transport:
