@@ -120,6 +120,7 @@ class IndexEntry:
     notes: str
     firmware: tuple[FirmwareRelease, ...]
     flash_usb_id: str | None = None
+    transaction_id: int | None = None   # required when driver == "standard"
 
     @property
     def latest(self) -> FirmwareRelease | None:
@@ -185,15 +186,18 @@ class Index:
 
         bootloader = _optional_str(raw, "bootloader_usb_id", path, usb_id, default=None)
 
+        driver = _require_str(raw, "driver", path, usb_id)
+
         return IndexEntry(
             name=_require_str(raw, "name", path, usb_id),
             usb_id=usb_id.lower(),
-            driver=_require_str(raw, "driver", path, usb_id),
+            driver=driver,
             trust=trust,
             bootloader_usb_id=bootloader.lower() if bootloader else None,
             notes=_optional_str(raw, "notes", path, usb_id, default=""),
             firmware=releases,
             flash_usb_id=_optional_str(raw, "flash_usb_id", path, usb_id, default=None),
+            transaction_id=Index._transaction_id(raw, path, usb_id, driver),
         )
 
     @staticmethod
@@ -256,3 +260,45 @@ class Index:
             size_key=_require_str(b, "size_key", path, where),
             sector_key=_require_str(b, "sector_key", path, where),
         )
+
+    #: Drivers that cannot talk to a device without knowing its transaction ID.
+    #: Deliberately a name string, not an import from drivers/ — the index must
+    #: stay loadable without importing the driver layer.
+    _TRANSACTION_ID_REQUIRED = frozenset({"standard"})
+
+    @staticmethod
+    def _transaction_id(raw: dict, path: Path, usb_id: str, driver: str) -> int | None:
+        """Parse the per-device Razer transaction ID.
+
+        Accepts both YAML forms: an unquoted `0x1f` (PyYAML gives int 31) and a
+        quoted `"0x1f"` / `"1f"`. Deliberately does not go through
+        _optional_str, which would stringify int 31 to "31" and then re-parse it
+        as hex 0x31 -- a silently wrong byte.
+        """
+        value = raw.get("transaction_id")
+        if value is None:
+            if driver in Index._TRANSACTION_ID_REQUIRED:
+                raise IndexError_(
+                    f"{path}: {usb_id}: driver {driver!r} requires a transaction_id"
+                )
+            return None
+        if isinstance(value, bool) or isinstance(value, (list, dict)):
+            raise IndexError_(
+                f"{path}: {usb_id}: transaction_id must be a hex byte, "
+                f"got {type(value).__name__}"
+            )
+        if isinstance(value, int):
+            parsed = value
+        else:
+            try:
+                parsed = int(str(value), 16)
+            except ValueError as exc:
+                raise IndexError_(
+                    f"{path}: {usb_id}: malformed transaction_id {value!r}, "
+                    "expected a hex byte like '0x1f'"
+                ) from exc
+        if not 0x00 <= parsed <= 0xFF:
+            raise IndexError_(
+                f"{path}: {usb_id}: transaction_id {value!r} out of range 0x00-0xff"
+            )
+        return parsed

@@ -364,3 +364,65 @@ def test_unknown_blob_source_raises(tmp_path):
             '            source: nope\n'
             '            sha256: "' + "cc" * 32 + '"\n',
         )
+
+
+def _write(tmp_path, body):
+    path = tmp_path / "devices.yaml"
+    path.write_text(body)
+    return path
+
+
+_MINIMAL = """
+schema_version: 1
+devices:
+  - name: "Test Mouse"
+    usb_id: "1532:009c"
+    driver: standard
+    trust: untested
+    transaction_id: {tid}
+    firmware: []
+"""
+
+
+def test_transaction_id_parses_a_quoted_hex_string(tmp_path):
+    index = Index.load(_write(tmp_path, _MINIMAL.format(tid='"0x1f"')))
+    assert index.devices[0].transaction_id == 0x1F
+
+
+def test_transaction_id_parses_an_unquoted_yaml_hex_int(tmp_path):
+    index = Index.load(_write(tmp_path, _MINIMAL.format(tid="0x1f")))
+    assert index.devices[0].transaction_id == 0x1F
+
+
+def test_transaction_id_parses_a_bare_hex_string(tmp_path):
+    index = Index.load(_write(tmp_path, _MINIMAL.format(tid='"1f"')))
+    assert index.devices[0].transaction_id == 0x1F
+
+
+def test_standard_driver_requires_a_transaction_id(tmp_path):
+    body = _MINIMAL.format(tid='"0x1f"').replace('    transaction_id: "0x1f"\n', "")
+    with pytest.raises(IndexError_, match="requires a transaction_id"):
+        Index.load(_write(tmp_path, body))
+
+
+def test_transaction_id_is_optional_for_other_drivers(tmp_path):
+    body = _MINIMAL.format(tid='"0x1f"').replace("driver: standard", "driver: kraken")
+    body = body.replace('    transaction_id: "0x1f"\n', "")
+    assert Index.load(_write(tmp_path, body)).devices[0].transaction_id is None
+
+
+def test_rejects_an_out_of_range_transaction_id(tmp_path):
+    with pytest.raises(IndexError_, match="out of range"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid='"0x1ff"')))
+
+
+def test_rejects_a_malformed_transaction_id(tmp_path):
+    with pytest.raises(IndexError_, match="malformed transaction_id"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid='"zz"')))
+
+
+def test_rejects_a_boolean_transaction_id(tmp_path):
+    """bool is a subclass of int, so `true` would otherwise pass the int branch
+    and silently become transaction ID 0x01."""
+    with pytest.raises(IndexError_, match="must be a hex byte, got bool"):
+        Index.load(_write(tmp_path, _MINIMAL.format(tid="true")))
