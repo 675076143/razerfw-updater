@@ -121,3 +121,63 @@ Razer's official BlackShark V3 Pro updater (**v1.3.3_r1**, an Airoha-chipset .NE
 app) was located, downloaded, and decompiled. Latest firmware is **v1.3.3**; the
 device reads `1.0` → outdated. Full findings, hashes, and the flash-architecture
 notes are in `docs/re/blackshark-v3-updater.md`.
+
+## Razer DeathAdder V2 X HyperSpeed (2026-08-06)
+
+The project's first **dedicated test device** — not a daily driver. `1532:009c`
+is the **2.4 GHz HyperSpeed receiver**: the mouse itself is AA-powered and has no
+USB port, so the dongle is what enumerates.
+
+| Property | Value |
+|---|---|
+| USB ID | `1532:009c` (receiver). Razer's updater also names `009D` — unknown to OpenRazer, presumed the mouse's Bluetooth-mode PID |
+| HID interfaces | five; control channel is `0003:1532:009C.000F` → `/dev/hidraw6` |
+| Control-node identification | its report descriptor declares a 90-byte vendor Feature item; the other four declare 63-byte or generic-desktop reports |
+| Access | `/dev/hidraw6` opens **read-write unprivileged** via a uaccess ACL — no sudo, no udev rule needed on this machine |
+| Kernel driver | OpenRazer `razermouse` (3.12.1), bound |
+| Protocol | standard 90-byte report, **transaction id `0x1f`** |
+| Inter-report wait | 31 ms (`RAZER_NEW_MOUSE_RECEIVER_WAIT_*`); OpenRazer has four tiers — 600 µs, 31 ms, 59.9 ms (Viper), 400 ms (Atheris) |
+| Vendor updater | v1.02.00_r2 (2025-07-09), covers `009C`+`009D` |
+
+### Read-path validation — all three cascade sources agree (2026-08-06)
+
+The first device on which **every** constraint-6 source works. The BlackShark
+fails two of the three, so the cascade had never been fully exercised before.
+
+| Source | Result |
+|---|---|
+| OpenRazer D-Bus `getFirmware` | **`1.0`** — and it *registers*, unlike the flapping BlackShark |
+| OpenRazer sysfs `firmware_version` | **`1.0`**, readable unprivileged |
+| Direct hidraw (`StandardDriver`, tid `0x1f`) | **`1.0`** |
+
+The direct read succeeds **with the `razermouse` kernel driver bound and the
+daemon running**. This is the opposite of the BlackShark's behaviour, and the
+reason is the report type, not the device: the standard protocol is a
+`SET_FEATURE`/`GET_FEATURE` pair, which is request/response and cannot be
+consumed by another reader, whereas the Kraken protocol's response is an *input*
+report that the bound kernel driver drains first (see `docs/known-issues.md`).
+
+⚠ **`systemctl --user stop openrazer-daemon` does not test OpenRazer absence.**
+`org.razer` is D-Bus-activatable, so the next `getFirmware` call simply restarts
+the daemon — a "stopped daemon" run still returned `1.0` over D-Bus. A genuine
+OpenRazer-absent test would have to unbind the kernel driver, which was not done.
+What *is* established: the direct hidraw read does not depend on the daemon.
+
+### Detection caveat: verified vs guessed control node
+
+`detect_devices` sets `DetectedDevice.control_verified` only when a node's report
+descriptor actually declares the 90-byte control report. **Kraken-family devices
+can never match** — their protocol uses a 37-byte output report and declares no
+such Feature item — so a BlackShark always resolves via the lowest-numbered-node
+fallback with `control_verified is False`. That is expected, not a regression.
+
+*(That Kraken claim is reasoned from the protocol, not observed: the headset was
+not attached during this checkpoint. Confirm when it next is.)*
+
+No write path may treat a fallback node as a control interface.
+
+### Bootloader
+
+Unknown, and **deliberately not probed**. Entering bootloader mode is
+irreversible without a working flasher, and with no Windows machine there is no
+vendor updater to re-drive a stranded device. See the phase-3a′ spec.
