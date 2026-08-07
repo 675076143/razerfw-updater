@@ -64,6 +64,11 @@ def write_image(
     *,
     progress: Callable[[int, int], None] | None = None,
     observe: Callable[[str], None] = _noop,
+    # Deliberately a *different* clock from `OrnataDriver._monotonic`, which
+    # times the 5 s DFUErase retry deadline and is behaviour-affecting. This
+    # one is observation-only -- it exists to produce the record above, not to
+    # gate anything -- so collapsing the two would couple the erase timeout to
+    # how the flash is reported.
     monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     """Erase, program, verify and exit. Raises `FlashError` without exiting."""

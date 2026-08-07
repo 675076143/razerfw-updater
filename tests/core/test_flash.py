@@ -5,6 +5,8 @@ validate the protocol itself -- that comes from static RE of Razer's DLL and has
 never been seen on a wire.
 """
 
+import re
+
 import pytest
 
 from razerfw.core.flash import FlashError, write_image
@@ -157,7 +159,13 @@ def test_refuses_an_empty_image():
 
 def test_every_phase_is_recorded_with_its_duration():
     """The first flash MEASURES R2 rather than assuming it. A record that says
-    only 'erase ok' answers nothing; the duration is the whole point."""
+    only 'erase ok' answers nothing; the duration is the whole point.
+
+    `_FakeClock(step=0.25)` advances 0.25 s on every read; `_timed` reads it
+    twice per call, so each recorded phase spans exactly 250 ms. Pinning that
+    number (not just the presence of "ms") is deliberate -- a template string
+    formatted around a duration that was never actually measured would still
+    contain "ms", and would pass a looser assertion."""
     clock = _FakeClock(step=0.25)
     driver = RecordingDriver()
     lines = []
@@ -165,8 +173,9 @@ def test_every_phase_is_recorded_with_its_duration():
     write_image(driver, IMAGE, START, observe=lines.append, monotonic=clock)
 
     joined = "\n".join(lines)
-    assert "DFUErase" in joined and "ms" in joined
-    assert "DFUExit" in joined
+    assert "DFUErase" in joined and "DFUExit" in joined
+    assert re.search(r"DFUErase .* -> ok in 250 ms", joined)
+    assert re.search(r"DFUExit -> returned in 250 ms", joined)
 
 
 def test_the_observer_is_optional():
