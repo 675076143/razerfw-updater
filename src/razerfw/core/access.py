@@ -45,7 +45,40 @@ def open_driver(device: DetectedDevice, entry, *, sleep=None):
     return driver_class(transport, transaction_id=entry.transaction_id, sleep=sleep)
 
 
-def verify_control_interface(device: DetectedDevice) -> DetectedDevice:
+def read_control_descriptor(device: DetectedDevice, *, open_usbfs=None) -> bytes | None:
+    """The HID report descriptor of `device`'s interface, fetched over EP0.
+
+    Only meaningful for a device with no hidraw node. A hidraw device's
+    descriptor is already in sysfs, where detection read it; this is for the
+    devices sysfs cannot describe, because Linux never bound a driver to them.
+
+    ⚠ **The bootloader's descriptor is obtainable only from here, and only while
+    it is in bootloader mode.** It is 22 bytes, its contents have never been
+    read, and it is the R1 answer in `docs/re/ornata-conformance-review.md` --
+    whether `recover` would accept the device it exists to rescue. A sysfs sweep
+    cannot see it at all.
+
+    Sends only `GET_DESCRIPTOR`: a standard read, no HID class request, nothing
+    from the DFU set.
+
+    `None` when there is nothing to ask -- no usbfs handle -- or when the device
+    will not answer. A caller here is usually standing in front of a bootloader
+    mid-experiment, where an unreadable descriptor is an observation to record
+    rather than a crash to propagate.
+    """
+    from razerfw.transport.usbfs import UsbfsTransport
+
+    if device.usbfs is None:
+        return None
+    factory = open_usbfs or UsbfsTransport
+    try:
+        with factory(device.usbfs) as transport:
+            return transport.read_report_descriptor()
+    except TransportError:
+        return None
+
+
+def verify_control_interface(device: DetectedDevice, *, open_usbfs=None) -> DetectedDevice:
     """Return `device` with `control_verified` settled, opening it if need be.
 
     For a hidraw device this is a no-op: detection already read the descriptor
@@ -68,16 +101,13 @@ def verify_control_interface(device: DetectedDevice) -> DetectedDevice:
     carries a better message than an exception from here.
     """
     from razerfw.transport.report_descriptor import declares_standard_control_report
-    from razerfw.transport.usbfs import UsbfsTransport
 
     if device.control_verified or device.usbfs is None:
         return device
 
     from dataclasses import replace
 
-    try:
-        with UsbfsTransport(device.usbfs) as transport:
-            descriptor = transport.read_report_descriptor()
-    except TransportError:
+    descriptor = read_control_descriptor(device, open_usbfs=open_usbfs)
+    if descriptor is None:
         return device
     return replace(device, control_verified=declares_standard_control_report(descriptor))

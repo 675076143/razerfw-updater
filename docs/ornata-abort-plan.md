@@ -11,9 +11,13 @@ these corrections into any future incident:
 
 - **Section C assumed `recover` can reach a device at `1532:110e`. It
   cannot, over hidraw, ever:** the bootloader is EP0-only, Linux `usbhid`
-  refuses to bind it, and no hidraw node exists. Until razerfw grows a
-  usbfs/EP0 transport, "the device is at `1532:110e`" has no razerfw-driven
-  way back.
+  refuses to bind it, and no hidraw node exists.
+  ⚠ **Updated 2026-08-07: razerfw now has the usbfs/EP0 transport**, detection
+  finds endpoint-less devices, and `recover` goes through `core/access.py`, so
+  it will pick usbfs automatically. The transport is wire-confirmed in
+  application mode (the EP0 probe). **It has never been pointed at a
+  bootloader**, so treat section C as plausible-but-unexercised rather than
+  as the known-good path it was written to be.
 - **The compensating discovery: an idle bootloader self-heals.** With an
   intact application image it exited on its own at ~t+299 s (n=1). So the
   first move when stranded *after a clean entry* is now: **wait five
@@ -161,15 +165,28 @@ help.
 ⚠ **If it says `the control interface was guessed, not identified from its
 report descriptor`, that is a known gap, not a device fault.** No bootloader's
 report descriptor has ever been read, so razerfw's interface check is an
-assumption there — see R1 in `docs/re/ornata-conformance-review.md`. Capture the
-descriptor before doing anything else, because it is the fix and it is also new
-information:
+assumption there — see R1′ in `docs/re/ornata-conformance-review.md`. Capture
+the descriptor before doing anything else, because it is the fix and it is also
+new information.
+
+⚠ **Do not reach for the hidraw sweep here.** The bootloader has **no hidraw
+node**, so `/sys/class/hidraw/*` will show you every other device on the
+machine and nothing about this one — a listing that looks productive and
+answers nothing. Its descriptor exists only over EP0:
 
 ```
-for n in /sys/class/hidraw/hidraw*/device/report_descriptor; do
-    echo "== $n"; xxd "$n"
-done
+sudo .venv/bin/python - <<'EOF'
+from razerfw.core.access import read_control_descriptor
+from razerfw.core.detect import detect_devices
+for d in detect_devices():
+    if d.usb_id == "1532:110e":
+        print(d.usbfs, (read_control_descriptor(d) or b"").hex())
+EOF
 ```
+
+That sends one standard `GET_DESCRIPTOR` and nothing else. `razerfw roundtrip`
+does it automatically and writes it into its observation record, but in an
+incident you are probably not inside a round-trip.
 
 `--allow-untested` is required because this entry's `trust` is `untested`. That
 is correct and not a formality: nothing about this device's flash path has been

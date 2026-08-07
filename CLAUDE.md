@@ -29,21 +29,39 @@ is unharmed, on `2.0`, and `EnterDeviceMode` provably sets **no sticky
 "update pending" state** — the assumption D2's safety case rested on, now
 observed to hold. Full account: `docs/hardware-notes.md`, "The D2 round-trip";
 raw record `~/.cache/razerfw/roundtrip-20260807-215943.md`.
-**503 tests, all passing with no device attached.**
+**554 tests, all passing with no device attached.**
 
-⚠ **That gap is now closed in code and still unexercised on hardware**
+⚠ **That gap is closed in code, and the transport is now WIRE-CONFIRMED**
 (2026-08-07). `transport/usbfs.py` sends the same 90-byte reports as EP0
 control transfers (`SET_REPORT` `0x21/0x09`, `GET_REPORT` `0xa1/0x01`, both
 `wValue 0x0300`) against `/dev/bus/usb/BBB/DDD`, which is how Windows drives
-endpoint-less HID. Things worth not rediscovering:
+endpoint-less HID. `tools/ornata_ep0_probe.py --detach` read the firmware
+version over hidraw and over EP0, 5/5 each, **identical bytes** — so the ioctl
+numbers, `struct usbdevfs_ctrltransfer` packing, `wValue` and the 90-byte
+framing are all observed, not inferred. ⚠ **In application mode, with an
+application-mode command.** It removes the transport as a source of doubt; it
+proves nothing about the DFU rows. Full account: `docs/hardware-notes.md`,
+"The EP0 probe". Things worth not rediscovering:
+
+- **usbfs needs the interface claim even for a standard `GET_DESCRIPTOR`** —
+  an open question until the probe; all three interfaces gave `EBUSY` without
+  `--detach`. Irrelevant to the bootloader (no driver bound to detach), and it
+  bites any tool using usbfs on a device Linux is already driving.
+- **Two independent methods, one answer:** `declares_standard_control_report`
+  over EP0 picked **interface 2**, the same interface hidraw detection picks
+  from sysfs. Descriptor lengths cross-check exactly (if0 = 61, if1 = 159,
+  if2 = 94 ↔ hidraw6/8/9).
 
 - **The report-ID byte moves.** `HidrawTransport` prepends `0x00` and writes
   91; on the wire the id lives in `wValue` and the payload is the bare **90**.
   Both transports take the same 90 bytes from the driver, which is what lets
   `OrnataDriver` run over either. Mutation-tested.
 - **`core/access.py` is the only place that chooses** — `open_transport` /
-  `open_driver` / `verify_control_interface`. `recover`, `update` and
-  `roundtrip` no longer name a transport.
+  `open_driver` / `verify_control_interface` / `read_control_descriptor`.
+  `recover`, `update` and `roundtrip` no longer name a transport.
+  `read_control_descriptor` is the **only** way to obtain an EP0-only device's
+  report descriptor; `verify_control_interface` is built on it, so the flag and
+  the bytes can never disagree.
 - **`detect_devices` has a second sweep** (`_detect_endpointless`) over sysfs'
   USB tree for Razer devices with no hidraw node. Before it, `check` reported a
   bootloader-mode keyboard as **absent** — indistinguishable from unplugged.
@@ -55,11 +73,25 @@ endpoint-less HID. Things worth not rediscovering:
 - **The fake bootloader now runs behind the real transport**
   (`usbfs_ioctl` in `tests/fakes/fake_bootloader.py`). The absence of exactly
   this is what let a wholly unreachable device coexist with 503 green tests.
+- ⚠ **`roundtrip` must capture the bootloader's descriptor over EP0, not from
+  sysfs** (fixed 2026-08-07). The bootloader has no hidraw node, so a sysfs
+  sweep dumps every *other* device's descriptor, misses the only one that
+  matters, and leaves a log that reads as complete — R1 dropped on the floor
+  on the one run where it is answerable. `_capture_descriptors` now takes the
+  device and a reader. Guarded by a test that fails if the capture silently
+  falls back to the sweep.
+- ⚠ **An unverified `usbfs` device means "nobody looked", not "it failed".**
+  `roundtrip` used to log "recover would REFUSE this" off detection's passive
+  flag — a false alarm at the most alarming moment of the run. It now calls
+  `verify_control_interface` first (the same call `recover` makes) and
+  distinguishes three outcomes: would accept / **would REFUSE** / **R1
+  UNANSWERED**.
 
 **Still true: no DFU-mode command has ever reached a device.** identify and
 `DFUExit` remain unsent. A usbfs round-trip is the natural first use of the
 transport, and whether the D2 already taken covers it **is the maintainer's
-call — ask, do not infer it.**
+call — ask, do not infer it.** The EP0 probe does not change that: it
+authorised nothing and was read-only in application mode.
 
 **There is no remaining task that does not require a maintainer decision.**
 ⚠ That sentence was written once already and was wrong: the write path could not
@@ -184,7 +216,9 @@ see the delay-tier note below.
     `write_image`/`run_recover`. Observations are flushed to disk line by line
     as they happen, because the device being driven is the operator's keyboard
     and after entry it stops being one. It dumps every hidraw report descriptor
-    the moment the bootloader appears, which is the only cheap answer to R1.
+    **and fetches the bootloader's own over EP0** the moment the bootloader
+    appears, which is the only cheap answer to R1 — the sysfs sweep alone would
+    miss it entirely, since the bootloader has no hidraw node.
     Its target is `ROUNDTRIP_USB_ID`, a **module constant** — deliberately not
     an index field, because whether `expendable` belongs in the index is still
     an open question.
@@ -248,16 +282,23 @@ it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
 Next: **a usbfs round-trip — and it needs a maintainer decision, not code.**
 The transport, the detection sweep, `core/access.py` and the CI coverage all
-landed on 2026-08-07 under D1; see the ⚠ block in Current state. What is left
-is to point them at the device, which means sending **identify** and
-**`DFUExit`** — the first DFU-mode commands ever to reach any Razer device from
-this project. **Ask whether the D2 already taken covers a usbfs re-run; do not
-infer it.** D3 remains untaken and stage 5 unwritten.
+landed on 2026-08-07 under D1; the transport was then confirmed on the wire by
+the read-only EP0 probe, and `roundtrip`'s two gaps (EP0 descriptor capture,
+the false R1 alarm) were closed the same day. See the ⚠ block in Current state.
+What is left is to point them at the device, which means sending **identify**
+and **`DFUExit`** — the first DFU-mode commands ever to reach any Razer device
+from this project. **Ask whether the D2 already taken covers a usbfs re-run; do
+not infer it** — and note that the EP0 probe authorised nothing, being
+read-only and in application mode. D3 remains untaken and stage 5 unwritten.
 
-Two things that experiment would settle beyond the obvious: **R2** (whether the
-~36 ms retry budget is enough for a real erase) and **R4** (whether the
+Three things that experiment would settle beyond the obvious: **R2** (whether
+the ~36 ms retry budget is enough for a real erase), **R4** (whether the
 bootloader validates the transaction id) — both still standing, because the DFU
-rows remain RE-only. And one design input it should be planned around: the
+rows remain RE-only — and **R1′**, the contents of the bootloader's 22-byte
+report descriptor, i.e. whether `recover` would accept the device it exists to
+rescue. R1′ is the one that is now actually *captured* rather than hoped for,
+and it is obtainable only while a device sits in the bootloader. And one design
+input the experiment should be planned around: the
 bootloader **self-exited at t+299 s**, and whether that is an inactivity
 watchdog or an absolute timer is unresolved at n=1. If it is absolute, a slow or
 heavily-retrying flash could have the device jump back to the application
@@ -268,20 +309,24 @@ The decision documents, updated post-run:
 
 - `docs/hardware-notes.md`, "The D2 round-trip" — what actually happened,
   the timeline, and the five findings. Read this before the conformance
-  review's residual-risk list; it supersedes R1 and settles R5.
+  review's residual-risk list; it supersedes R1 and settles R5. And "The EP0
+  probe" directly after it — the read-only run that confirmed the usbfs
+  transport on hardware, plus the interface-claim finding.
 - `docs/re/ornata-conformance-review.md` — the byte-level review. Still
-  standing: **R2** (retry budget) and **R4** (bootloader tid validation) —
-  no DFU-mode command has ever been sent, so the DFU rows remain
-  RE-only. The review's bytes are conformant but unexercised.
+  standing: **R2** (retry budget), **R4** (bootloader tid validation) and
+  **R1′** (the bootloader's descriptor contents) — no DFU-mode command has
+  ever been sent, so the DFU rows remain RE-only. The review's bytes are
+  conformant but unexercised.
 - `docs/ornata-abort-plan.md` — still the incident doc for any future entry.
   Post-run corrections to carry in your head: `recover` cannot reach this
   bootloader over hidraw at all (section C assumed it could), and an idle
   bootloader **self-heals in ~5 minutes** (n=1), so "stranded" is less
   permanent than the plan assumed — wait before escalating.
 
-The ground truth ledger after the run: `EnterDeviceMode` and the two
-version-read rows are **wire-confirmed**; every DFU-mode row (identify,
-erase, program, verify, exit) is still RE-only. The fake bootloader got the
+The ground truth ledger after both runs: `EnterDeviceMode`, the two
+version-read rows and **the usbfs/EP0 framing itself** are **wire-confirmed**;
+every DFU-mode row (identify, erase, program, verify, exit) is still RE-only,
+and the bootloader has never been spoken to. The fake bootloader got the
 protocol plausibly right and the transport wrong — trust it accordingly.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
@@ -507,8 +552,15 @@ Keep this list current. Answering these changes the design.
   endpoints) but the MCU scans its matrix regardless. A second entry with
   hands off the keys would settle it — needs maintainer authorisation.
 - **Do the Ornata bootloader's identify/`DFUExit`/DFU rows work as reversed?**
-  Still unobserved — the round-trip could not send them (no transport). The
-  usbfs/EP0 transport is the prerequisite; a usbfs re-run is the experiment.
+  Still unobserved. The prerequisite is no longer missing — the usbfs/EP0
+  transport is built *and* wire-confirmed (EP0 probe, 2026-08-07) — so a usbfs
+  re-run is now purely a maintainer decision. If it fails, the transport is no
+  longer a plausible cause.
+- **What is in the Ornata bootloader's 22-byte report descriptor (R1′)?** It
+  decides whether `recover` would accept the device it exists to rescue. It
+  cannot be read from sysfs (no hidraw node) and is obtainable only while a
+  device sits in the bootloader; `roundtrip` now fetches it over EP0 the
+  instant the bootloader appears, so the next entry answers it.
 - **Is the DeathAdder receiver's bootloader also EP0-only?** Its updater
   declares the same `1532:110E` and the same framework; if its bootloader is
   also endpoint-less, the usbfs transport is a family requirement, not an

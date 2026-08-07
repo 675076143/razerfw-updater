@@ -35,12 +35,21 @@ Four questions no further static work can touch, answered in one experiment:
 - Can we get **out** again?
 
 And one the spec did not list, which the conformance review promoted to the
-worst-consequence unknown: **what does the bootloader's HID report descriptor
-look like?** `recover` refuses any device whose control interface was guessed
-rather than identified from its descriptor, so if the bootloader declares its
-feature report differently, `recover` would refuse the very device it exists to
-rescue. This captures every descriptor the instant the bootloader appears,
-*before* touching it, so the answer survives even if nothing else does.
+worst-consequence unknown -- R1: **what does the bootloader's HID report
+descriptor look like?** `recover` refuses any device whose control interface was
+guessed rather than identified from its descriptor, so if the bootloader
+declares its feature report differently, `recover` would refuse the very device
+it exists to rescue. Every descriptor is captured the instant the bootloader
+appears, *before* touching it, so the answer survives even if nothing else does.
+
+⚠ **That capture has to go over EP0, not sysfs.** The bootloader has no hidraw
+node -- the D2 round-trip's central finding -- so a sysfs sweep would dump every
+*other* device's descriptor, miss the only one that matters, and leave a log
+that reads as complete. See `_capture_descriptors`. And the `control_verified`
+flag it reports is settled here by an explicit `verify_control_interface` call:
+detection's usbfs sweep is passive, so an unverified bootloader means nobody
+looked, and saying "recover would REFUSE this" on that basis would be a false
+alarm at the most alarming moment of the run.
 
 ## Everything is written to disk as it happens
 
@@ -118,18 +127,48 @@ class Recorder:
         print(line, flush=True)
 
 
-def _capture_descriptors(note: Callable[[str], None], root: Path) -> None:
-    """Dump every hidraw report descriptor on the machine, as hex.
+def _read_ep0_descriptor(device: DetectedDevice) -> bytes | None:
+    """Default descriptor reader. Imported lazily to keep this module hardware-free."""
+    from razerfw.core.access import read_control_descriptor
+
+    return read_control_descriptor(device)
+
+
+def _verify_control_interface(device: DetectedDevice) -> DetectedDevice:
+    """Default verifier. Imported lazily to keep this module hardware-free."""
+    from razerfw.core.access import verify_control_interface
+
+    return verify_control_interface(device)
+
+
+def _capture_descriptors(
+    note: Callable[[str], None],
+    root: Path,
+    device: DetectedDevice | None = None,
+    read_descriptor: Callable[[DetectedDevice], bytes | None] = _read_ep0_descriptor,
+) -> bytes | None:
+    """Dump every report descriptor obtainable, as hex. Returns `device`'s own.
 
     Cheap, and it is the only chance to answer R1 with the device in a state we
-    can still leave. Every node rather than just the interesting one: at this
-    moment we do not yet know which node is interesting.
+    can still leave. Two sources, because the interesting device may be missing
+    from either:
+
+    - **every hidraw node on the machine**, out of sysfs. Every node rather than
+      just the interesting one: at this moment we do not yet know which node is
+      interesting.
+    - **`device`'s own descriptor over EP0**, when it has a usbfs handle.
+
+    ⚠ **The second source is not a nicety, it is the point.** A bootloader-mode
+    Ornata has **no hidraw node** -- that is the central finding of the D2
+    round-trip -- so the sysfs sweep alone dumps every *other* device's
+    descriptor, silently misses the only one that matters, and leaves a log that
+    reads as complete. R1 would be lost on the one run where it is answerable.
     """
     try:
         nodes = sorted(root.glob("hidraw*"))
     except OSError as exc:
         note(f"could not list {root}: {exc}")
-        return
+        nodes = []
     for node in nodes:
         try:
             descriptor = (node / "device" / "report_descriptor").read_bytes()
@@ -137,6 +176,21 @@ def _capture_descriptors(note: Callable[[str], None], root: Path) -> None:
             note(f"{node.name}: descriptor unreadable ({exc})")
             continue
         note(f"{node.name}: {len(descriptor)}-byte descriptor `{descriptor.hex()}`")
+
+    if device is None or device.usbfs is None:
+        return None
+    descriptor = read_descriptor(device)
+    if descriptor is None:
+        note(
+            f"{device.usb_id}: EP0 descriptor unreadable -- and it has no hidraw "
+            "node either, so this device's descriptor was NOT captured"
+        )
+        return None
+    note(
+        f"{device.usb_id} interface {device.usbfs.interface} over EP0 (no hidraw "
+        f"node exists for it): {len(descriptor)}-byte descriptor `{descriptor.hex()}`"
+    )
+    return descriptor
 
 
 def _open_driver(device: DetectedDevice, entry: IndexEntry):
@@ -167,6 +221,8 @@ def run_roundtrip(
     read_version: Callable[[DetectedDevice, IndexEntry], object] | None = None,
     enter=_enter_bootloader,
     open_driver=_open_driver,
+    verify_interface=_verify_control_interface,
+    read_descriptor=_read_ep0_descriptor,
     wait_bootloader=wait_for_bootloader,
     wait_application=wait_for_usb_id,
     download=download_firmware,
@@ -196,7 +252,8 @@ def run_roundtrip(
         return _roundtrip_locked(
             index, confirm=confirm, cache_dir=cache_dir, record_path=record_path,
             detect=detect, read_version=read_version, enter=enter,
-            open_driver=open_driver, wait_bootloader=wait_bootloader,
+            open_driver=open_driver, verify_interface=verify_interface,
+            read_descriptor=read_descriptor, wait_bootloader=wait_bootloader,
             wait_application=wait_application, download=download, extract=extract,
             stop=stop, start=start, hidraw_root=hidraw_root, monotonic=monotonic,
         )
@@ -212,6 +269,8 @@ def _roundtrip_locked(
     read_version,
     enter,
     open_driver,
+    verify_interface,
+    read_descriptor,
     wait_bootloader,
     wait_application,
     download,
@@ -281,7 +340,7 @@ def _roundtrip_locked(
         record.note(f"application-mode version read FAILED: {exc}")
 
     record.note("application-mode report descriptors, for comparison:")
-    _capture_descriptors(record.note, hidraw_root)
+    _capture_descriptors(record.note, hidraw_root, device, read_descriptor)
 
     if not confirm:
         record.note("dry run: stopping here. Nothing was entered.")
@@ -312,16 +371,48 @@ def _roundtrip_locked(
         bootloader = wait_bootloader(detect=detect, expected_usb_id=entry.bootloader_usb_id)
         bootloader_usb_id = bootloader.usb_id
         record.note(f"re-enumerated as {bootloader.usb_id} on {bootloader.hidraw_path}")
-        record.note(
-            f"bootloader control_verified={bootloader.control_verified}"
-            + ("" if bootloader.control_verified else "  <-- R1: recover would REFUSE this")
-        )
 
         # Before anything is asked of it. This is the R1 answer, and it is the
         # observation most likely to be wanted later and least likely to survive
         # an improvised recovery.
         record.note("bootloader report descriptors:")
-        _capture_descriptors(record.note, hidraw_root)
+        descriptor = _capture_descriptors(
+            record.note, hidraw_root, bootloader, read_descriptor
+        )
+
+        # Settle the flag before saying anything about it. Detection's usbfs
+        # sweep is deliberately passive -- it opens nothing -- so a bootloader
+        # arrives `control_verified=False` because nobody looked, not because
+        # anything failed. Reporting that as "recover would REFUSE this" raises
+        # a false alarm at the most alarming moment of the most expensive run
+        # this project makes. `verify_control_interface` sends only
+        # GET_DESCRIPTOR, and it is the same call `recover` makes -- so what it
+        # answers here is what recover would answer, by construction rather
+        # than by re-implementing the check.
+        #
+        # `checked` is what separates an R1 answer from an absence of one. A
+        # hidraw device has already had its descriptor read out of sysfs by
+        # detection; a usbfs device has had it read just above, or not at all.
+        checked = bootloader.hidraw_path is not None or descriptor is not None
+        bootloader = verify_interface(bootloader)
+        if bootloader.control_verified:
+            record.note(
+                "bootloader control_verified=True -- its report descriptor declares "
+                "the standard 90-byte control report, so recover would accept this "
+                "interface"
+            )
+        elif checked:
+            record.note(
+                "bootloader control_verified=False -- its report descriptor was read "
+                "and does NOT declare the standard 90-byte control report"
+                "  <-- R1: recover would REFUSE this"
+            )
+        else:
+            record.note(
+                "bootloader control_verified=False, but nothing could read its report "
+                "descriptor at all, so R1 is UNANSWERED rather than answered no. Do "
+                "not read this as recover refusing the device."
+            )
 
         driver = open_driver(bootloader, entry)
         reported_pid = driver.identify_bootloader()

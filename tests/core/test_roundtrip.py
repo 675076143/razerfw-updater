@@ -17,6 +17,7 @@ from razerfw.core.lock import process_lock
 from razerfw.core.roundtrip import ROUNDTRIP_USB_ID, RoundTripError, run_roundtrip
 from razerfw.core.version import Version
 from razerfw.index.schema import Index
+from razerfw.transport.usbfs import UsbfsDevice
 
 IMAGE = bytes((i * 31) % 256 for i in range(19_736))
 IMAGE_SHA = hashlib.sha256(IMAGE).hexdigest()
@@ -56,6 +57,20 @@ def device(pid=0x02A2, *, verified=True):
     return DetectedDevice(
         vendor_id=0x1532, product_id=pid, name="Razer Ornata V3 X",
         hidraw_path=Path(f"/dev/hidraw{pid & 0xF}"), control_verified=verified,
+    )
+
+
+def endpointless(pid=0x110E, *, verified=False):
+    """A bootloader as detection really returns it: no hidraw node, a usbfs
+    handle, and `control_verified=False` because the sweep is passive."""
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=pid,
+        name="Razer device (no hidraw node; control-endpoint only)",
+        hidraw_path=None, control_verified=verified,
+        usbfs=UsbfsDevice(
+            usb_id=f"1532:{pid:04x}", node=Path("/dev/bus/usb/001/007"),
+            interface=0, bcd_device=0x02A2,
+        ),
     )
 
 
@@ -119,6 +134,8 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         start=lambda: state.__setitem__("started", state["started"] + 1),
         lock=lambda: process_lock(tmp_path / "razerfw.lock"),
         hidraw_root=tmp_path / "sys",
+        verify_interface=lambda d: d,
+        read_descriptor=lambda _d: None,
     )
     kwargs.update(overrides)
     return kwargs, state
@@ -315,10 +332,179 @@ def test_a_restart_failure_never_changes_the_roundtrip_outcome(tmp_path):
 def test_a_bootloader_with_a_guessed_interface_is_flagged_as_the_r1_case(tmp_path):
     """It does not refuse -- identify is a read, and this is the observation the
     experiment is for -- but the log has to say plainly that `recover` would
-    have refused, because that is the sentence the operator needs."""
+    have refused, because that is the sentence the operator needs.
+
+    This is the *hidraw* case, where detection really did read the node's
+    descriptor out of sysfs and it really did not declare the control report.
+    The flag is an answer here. Contrast the usbfs case below."""
     def wait_bootloader(**_kwargs):
         return device(0x110E, verified=False)
 
     kwargs, _state = harness(tmp_path, wait_bootloader=wait_bootloader)
     run_roundtrip(**kwargs)
     assert "recover would REFUSE" in (tmp_path / "obs.md").read_text()
+
+
+# --- R1: the bootloader's own report descriptor ---
+#
+# The two failures below cost a hardware run each, and neither shows up as a
+# crash: one raises a false alarm at the worst possible moment, the other
+# silently drops the answer the whole experiment exists to collect.
+
+BOOTLOADER_DESCRIPTOR = bytes.fromhex("06004309a1010902150026ff007508955ab102c0")
+OTHER_DEVICE_DESCRIPTOR = bytes([0x06, 0x00, 0xFF, 0x95, 0x5A, 0xB1, 0x01])
+
+
+def sysfs_with_another_devices_descriptor(tmp_path):
+    """A machine where the sysfs sweep has plenty to say -- and none of it is
+    about the bootloader, which has no hidraw node at all."""
+    node = tmp_path / "sys" / "hidraw6" / "device"
+    node.mkdir(parents=True)
+    (node / "report_descriptor").write_bytes(OTHER_DEVICE_DESCRIPTOR)
+
+
+def test_the_bootloader_descriptor_is_read_over_ep0_not_left_to_the_hidraw_sweep(tmp_path):
+    """The D2 round-trip's central finding is that a bootloader-mode Ornata has
+    **no hidraw node**. A sysfs sweep therefore dumps every *other* device's
+    descriptor, misses the only one that matters, and leaves a log that reads as
+    complete. R1 -- whether `recover` would refuse the device it exists to
+    rescue -- would be dropped on the floor at the one moment it is answerable,
+    on an irreversible run that cannot be cheaply repeated."""
+    sysfs_with_another_devices_descriptor(tmp_path)
+    asked = []
+
+    kwargs, _state = harness(
+        tmp_path,
+        wait_bootloader=lambda **_k: endpointless(),
+        read_descriptor=lambda d: asked.append(d) or BOOTLOADER_DESCRIPTOR,
+    )
+    run_roundtrip(**kwargs)
+
+    log = (tmp_path / "obs.md").read_text()
+    assert BOOTLOADER_DESCRIPTOR.hex() in log, "the bootloader's own descriptor is missing"
+    assert [d.usb_id for d in asked] == ["1532:110e"], "asked the wrong device"
+
+
+def test_the_ep0_descriptor_is_captured_before_the_bootloader_is_touched(tmp_path):
+    """Same reason the hidraw sweep runs first: an improvised recovery will not
+    stop to collect it, and identify is the first thing that can go wrong."""
+    kwargs, _state = harness(
+        tmp_path,
+        wait_bootloader=lambda **_k: endpointless(),
+        read_descriptor=lambda _d: BOOTLOADER_DESCRIPTOR,
+    )
+    run_roundtrip(**kwargs)
+    log = (tmp_path / "obs.md").read_text()
+    assert log.index(BOOTLOADER_DESCRIPTOR.hex()) < log.index("identify (0x10/0x80)")
+
+
+def test_an_unreadable_ep0_descriptor_is_recorded_rather_than_passed_over(tmp_path):
+    """Silence here is indistinguishable from a device that has no usbfs handle,
+    and the two mean different things about R1."""
+    kwargs, _state = harness(
+        tmp_path,
+        wait_bootloader=lambda **_k: endpointless(),
+        read_descriptor=lambda _d: None,
+    )
+    run_roundtrip(**kwargs)
+    assert "EP0 descriptor unreadable" in (tmp_path / "obs.md").read_text()
+
+
+def test_no_ep0_read_is_attempted_on_a_device_that_has_no_usbfs_handle(tmp_path):
+    """Detection records no usbfs handle when a device has several HID
+    interfaces, because picking one would be the guess that produced the
+    `hidraw10` bug. There is nothing to open, so nothing may be opened."""
+    asked = []
+    kwargs, _state = harness(tmp_path, read_descriptor=lambda d: asked.append(d) or b"\x00")
+    run_roundtrip(**kwargs)
+    assert asked == []
+
+
+# --- R1, the other half: the flag has to be settled before it is reported ---
+
+
+def test_an_unchecked_bootloader_flag_is_not_reported_as_a_refusal(tmp_path):
+    """Detection's usbfs sweep is deliberately passive -- it opens nothing -- so
+    a usbfs device always arrives `control_verified=False`. Reporting that as
+    "recover would REFUSE this" is a false alarm raised at the most alarming
+    moment of the most expensive run this project makes."""
+    kwargs, _state = harness(
+        tmp_path,
+        wait_bootloader=lambda **_k: endpointless(),
+        verify_interface=lambda d: d,
+        read_descriptor=lambda _d: None,
+    )
+    run_roundtrip(**kwargs)
+    log = (tmp_path / "obs.md").read_text()
+    assert "recover would REFUSE" not in log
+    assert "UNANSWERED" in log
+
+
+def test_the_flag_is_settled_over_ep0_before_it_is_logged(tmp_path):
+    """`verify_control_interface` sends only GET_DESCRIPTOR, and it is the same
+    call `recover` makes -- so what it answers here is what recover would
+    answer, by construction rather than by re-implementing the check."""
+    checked = []
+
+    def verify(d):
+        checked.append(d)
+        from dataclasses import replace
+
+        return replace(d, control_verified=True)
+
+    kwargs, _state = harness(
+        tmp_path, wait_bootloader=lambda **_k: endpointless(), verify_interface=verify,
+        read_descriptor=lambda _d: BOOTLOADER_DESCRIPTOR,
+    )
+    run_roundtrip(**kwargs)
+
+    log = (tmp_path / "obs.md").read_text()
+    assert [d.usb_id for d in checked] == ["1532:110e"]
+    assert "control_verified=True" in log
+    assert "recover would accept" in log
+    assert "REFUSE" not in log
+
+
+def test_a_bootloader_whose_descriptor_was_read_and_failed_is_a_real_refusal(tmp_path):
+    """Checked and failed, as opposed to never checked. This one *is* the R1
+    answer, and it is the bad one: recover could not rescue this device."""
+    kwargs, _state = harness(
+        tmp_path, wait_bootloader=lambda **_k: endpointless(), verify_interface=lambda d: d,
+        read_descriptor=lambda _d: BOOTLOADER_DESCRIPTOR,
+    )
+    run_roundtrip(**kwargs)
+    log = (tmp_path / "obs.md").read_text()
+    assert "recover would REFUSE" in log
+    assert "UNANSWERED" not in log
+
+
+def test_the_verified_device_is_the_one_that_gets_driven(tmp_path):
+    """Settling the flag on a copy and then driving the stale original would
+    make the log describe a device other than the one being spoken to."""
+    driven = []
+
+    def verify(d):
+        from dataclasses import replace
+
+        return replace(d, control_verified=True)
+
+    kwargs, _state = harness(
+        tmp_path, wait_bootloader=lambda **_k: endpointless(), verify_interface=verify,
+        open_driver=lambda d, _e: driven.append(d) or FakeBootloaderDriver(),
+    )
+    run_roundtrip(**kwargs)
+    assert [d.control_verified for d in driven] == [True]
+
+
+def test_the_defaults_delegate_to_core_access(tmp_path):
+    """The injected seams exist for the tests; the real command must reach the
+    one module that is allowed to choose a transport."""
+    import inspect
+
+    from razerfw.core import roundtrip
+
+    for function in (roundtrip._verify_control_interface, roundtrip._read_ep0_descriptor):
+        assert "razerfw.core.access" in inspect.getsource(function)
+    signature = inspect.signature(run_roundtrip)
+    assert signature.parameters["verify_interface"].default is roundtrip._verify_control_interface
+    assert signature.parameters["read_descriptor"].default is roundtrip._read_ep0_descriptor

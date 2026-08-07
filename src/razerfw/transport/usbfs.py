@@ -24,12 +24,26 @@ hidraw's convention. On the wire there is no such byte: the id lives in
 same 90-byte report from the driver and differ only here — which is what lets
 `OrnataDriver` run over either without knowing which it has.
 
-**Confidence.** The framing above is *inferred*, not observed: it is what the
-mouse protocol doc records Windows doing (`docs/re/razer-mouse-flash-protocol.md`,
-"Opening a device"), and standard USB HID. **No DFU-mode command has ever
-reached a device over any transport.** This module makes the attempt possible;
-it does not make it proven, and running it against the real bootloader is a
-maintainer decision, not a consequence of it existing.
+**Confidence — the framing is wire-confirmed, the destination is not.**
+On 2026-08-07 `tools/ornata_ep0_probe.py` read the Ornata's firmware version
+over hidraw and over this transport, 5/5 each, and got identical bytes. So the
+ioctl numbers, the `struct usbdevfs_ctrltransfer` packing, `wValue` and the
+90-byte framing above are all **observed**, not inferred
+(`docs/hardware-notes.md`, "The EP0 probe").
+
+⚠ Read that narrowly. It was obtained in *application* mode with an
+*application*-mode command. **No DFU-mode command has ever reached a device
+over any transport**, and the bootloader this module exists for has never been
+spoken to at all. The probe removes the transport as a source of doubt; it does
+not make the bootloader protocol proven, and running this against the real
+bootloader is a maintainer decision, not a consequence of it existing.
+
+One rider from the probe, relevant only to application-mode use: usbfs
+**requires the interface claim even for a standard `GET_DESCRIPTOR`**, and the
+claim fails with `EBUSY` while a kernel driver holds the interface. That never
+affects the bootloader, which has no driver bound — but it does affect any tool
+that reaches for this transport on a device Linux is already driving, which has
+to detach the driver first.
 """
 
 from __future__ import annotations

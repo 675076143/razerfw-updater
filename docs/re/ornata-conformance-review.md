@@ -197,6 +197,35 @@ erase, razerfw fails — but so would Razer's updater, which ships with the same
 budget and evidently works. That is the argument that the budget is sufficient,
 and it is an argument, not a measurement.
 
+**R1′ — the successor question, and it is now capturable.** R1 as written is
+dead (there is no hidraw node to verify), but the question underneath it is
+not: **would `recover` accept the bootloader, or refuse the device it exists
+to rescue?** With the usbfs transport that is answerable, and answering it
+costs one standard `GET_DESCRIPTOR`:
+
+- The bootloader's 22-byte report descriptor is fetched over EP0 by
+  `core/access.py`'s `read_control_descriptor`. **Its contents have still
+  never been read** — a sysfs sweep cannot see them, and the only moment they
+  are obtainable is while a device is sitting in the bootloader.
+- `core/access.py`'s `verify_control_interface` turns those bytes into the
+  `control_verified` flag, and it is the *same call* `recover` makes — so
+  what it answers is what recover would answer, by construction rather than
+  by re-implementing the check.
+- `core/roundtrip.py` does both the instant the bootloader appears and
+  before anything is asked of it, and its log distinguishes three outcomes
+  that were previously conflated: verified (recover would accept), read and
+  does not declare the control report (**recover would REFUSE**), and no
+  descriptor obtainable at all (**R1 UNANSWERED** — not answered no).
+
+⚠ That last distinction is the fix for a real defect, not a nicety. Detection's
+usbfs sweep is deliberately passive — it opens nothing — so a bootloader always
+arrives `control_verified=False`. The previous code reported that as "recover
+would REFUSE this", which would have raised a false alarm at the most alarming
+moment of the most expensive run this project makes.
+
+**Still unanswered**, because it needs a bootloader in front of it, and a usbfs
+round-trip is a fresh maintainer decision.
+
 **R3 — ✅ SETTLED 2026-08-07, and the flash decision is correct.** Probed with
 `tools/ornata_version_probe.py`, n=20 per condition, maintainer-authorised and
 read-only. Results were deterministic — 60/60, no `RAZER_CMD_BUSY`, with the
@@ -274,13 +303,25 @@ going on to flash.
 and the device is genuinely on `2.00.02` against an index target of `2.01.00`.
 The flash decision is correct on the merits, not merely in the safe direction.
 
-**Remaining recommendation (updated 2026-08-07, post-D2):** R1 was superseded
-and R5 settled by the round-trip; **R2 and R4 stand**, untouched — no DFU-mode
-command has still ever been sent, because the bootloader turned out to be
-unreachable over hidraw. The new dominant risk is not on this list at all:
-**razerfw has no transport that can speak to this bootloader.** Stage 5's
-design must start there (usbfs/EP0), and the DFU-row conformance this review
-established byte-by-byte remains unexercised until it does. The compensating
-discovery is that an idle bootloader exits to the intact application on its
-own (~5 min, n=1), so a failed *entry* self-heals; what a failed *program*
-does remains the highest-value unknown, unchanged.
+**Remaining recommendation (updated 2026-08-07, post-D2 and post-EP0-probe):**
+R1 was superseded and R5 settled by the round-trip; **R2 and R4 stand**,
+untouched — no DFU-mode command has still ever been sent.
+
+The dominant risk after D2 was that **razerfw had no transport that could
+speak to this bootloader.** That is now closed on both sides of the argument:
+`transport/usbfs.py` exists, and on 2026-08-07 the EP0 probe confirmed it on
+hardware — hidraw and EP0 returned identical bytes 5/5 for the same command,
+so the ioctl numbers, struct packing, `wValue` and the 90-byte framing are all
+observed rather than inferred (`docs/hardware-notes.md`, "The EP0 probe").
+
+⚠ **Read that confirmation narrowly.** It was obtained in *application* mode
+with an *application*-mode command. The bootloader has still never been spoken
+to, and the DFU-row conformance this review established byte-by-byte remains
+**entirely unexercised**. What the probe buys is elimination: if a usbfs
+round-trip fails, the transport is no longer a plausible cause, so the failure
+will be about the protocol. That makes the experiment worth more than it was,
+not safer than it was.
+
+The compensating discovery from D2 is unchanged: an idle bootloader exits to
+the intact application on its own (~5 min, n=1), so a failed *entry*
+self-heals; what a failed *program* does remains the highest-value unknown.

@@ -22,6 +22,15 @@ throughout and cannot end up in a bootloader.
 It reads the firmware version twice, over both transports, and compares. If
 hidraw and EP0 return the same bytes, the transport is right.
 
+## It was run, and it passed (2026-08-07)
+
+`sudo ./.venv/bin/python tools/ornata_ep0_probe.py --detach` — hidraw `02 00`
+5/5, EP0 `02 00` 5/5, MATCH. Keep it: it is the cheap regression check for the
+transport, and re-running it costs a keyboard nothing. Findings are in
+`docs/hardware-notes.md`, "The EP0 probe"; the one that changed a design
+assumption is that **`--detach` turned out to be required**, not optional (see
+below).
+
 ## What it sends
 
 Two things, both reads:
@@ -35,17 +44,22 @@ Two things, both reads:
 **No DFU-mode command, no bootloader entry, no erase, no write, no reset.**
 `_check_read_only` asserts it per report. CLAUDE.md constraint 7 is untouched.
 
-## The one invasive part, and it is opt-in
+## The one invasive part, and it is opt-in — but it turned out to be needed
 
 In application mode the kernel has `usbhid`/`razerkbd` bound to these
 interfaces, and usbfs may refuse to claim one a driver holds. Whether a
-*standard* `GET_DESCRIPTOR` needs the claim at all is unknown — finding out is
+*standard* `GET_DESCRIPTOR` needs the claim at all was unknown; finding out was
 harmless, because the failure is `EBUSY`.
 
-If it does, `--detach` unbinds the kernel driver from **that one interface**
-for the duration and rebinds it afterwards, which is what every libusb tool
-does. It is off by default. If a rebind is ever missed, unplugging and
-replugging the keyboard restores everything.
+**Answered 2026-08-07: it does.** All three interfaces returned `EBUSY` without
+`--detach`. ⚠ This says nothing about the bootloader, which has no driver bound
+and needs no detach — it is a fact about using usbfs on a device Linux is
+already driving.
+
+`--detach` unbinds the kernel driver from **that one interface** for the
+duration and rebinds it afterwards, which is what every libusb tool does. It is
+off by default. If a rebind is ever missed, unplugging and replugging the
+keyboard restores everything.
 """
 
 from __future__ import annotations

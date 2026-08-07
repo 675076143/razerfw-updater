@@ -512,3 +512,58 @@ now the judge), and the kernel-log window needed
 `journalctl -kf --grep 'usb|hid'` because an unrelated NVMe AER flood
 (`0000:02:00.0`, correctable, thousands/min) drowns everything on this
 machine.
+
+### The EP0 probe (2026-08-07, read-only, PASSED)
+
+`sudo ./.venv/bin/python tools/ornata_ep0_probe.py --detach`, run the same
+evening as D2 to answer the question D2 created: razerfw now has a
+usbfs/EP0 transport, but does it actually work?
+
+Testing it against the bootloader is the expensive way. This is the cheap
+way — the Ornata in **application** mode carries the same 90-byte control
+report on interface 2, so the whole usbfs stack can be exercised against a
+device that is a working keyboard throughout and cannot end up in a
+bootloader. It reads the firmware version twice, over both transports, and
+compares. Nothing but reads: `GET_DESCRIPTOR(report)` and the
+`0x00`/`0x81` version query razerfw already sends on every `check`.
+
+| transport | reads | result |
+|---|---|---|
+| hidraw (the one already trusted) | 5/5 | `02 00` |
+| EP0 / usbfs (the one under test) | 5/5 | `02 00` |
+
+**MATCH.** What that confirms, on hardware:
+
+1. **The usbfs transport puts the right bytes on the wire.** ioctl numbers,
+   `struct usbdevfs_ctrltransfer` packing, `wValue`, and the 90-byte framing —
+   including the thing a port gets wrong, that the report-ID byte lives in
+   `wValue` and the payload is the bare 90, not hidraw's 91. All of it was
+   *inferred* before this run and is now observed.
+2. **usbfs requires the interface claim even for a standard `GET_DESCRIPTOR`.**
+   This was an open question. All three interfaces returned `EBUSY` without
+   `--detach`; with the kernel driver temporarily unbound from that one
+   interface, every one answered. ⚠ **It does not affect the bootloader**,
+   which has no driver bound to detach — that is the entire reason the
+   transport exists. It affects only tools that reach for usbfs on a device
+   the kernel is already driving, as this probe does.
+3. **`declares_standard_control_report` picked interface 2 over EP0** — the
+   same interface hidraw detection picks, arrived at by a completely
+   different path (descriptor fetched from the device rather than read out of
+   sysfs). Descriptor lengths cross-check exactly: if0 = 61, if1 = 159,
+   if2 = 94, matching hidraw6/8/9. Two independent methods, one answer.
+4. The sudo cache fix holds: observations landed in
+   `~/.cache/razerfw/roundtrip-20260807-225015.md`, owned by the invoking
+   user and timestamped, with no re-download.
+
+**What it does *not* confirm, and the distinction matters.** The transport is
+wire-confirmed **in application mode, carrying an application-mode command**.
+The bootloader has still never been spoken to, and **no DFU-mode command has
+ever reached any device** — identify (`0x10`/`0x80`) and `DFUExit`
+(`0x10`/`0x05`) remain unsent. What this run removes is the *transport* as a
+source of doubt: if a usbfs round-trip fails, the framing is no longer a
+plausible cause. R2 (retry budget) and R4 (bootloader tid validation) are
+untouched, and every DFU row in the command table remains RE-only.
+
+⚠ It is also **not** authorisation. D2 covered the hidraw round-trip that was
+executed. Whether it covers a usbfs re-run — the one that would finally send
+identify and `DFUExit` — is a fresh maintainer decision. Ask; do not infer it.
