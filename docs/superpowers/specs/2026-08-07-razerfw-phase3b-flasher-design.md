@@ -250,8 +250,27 @@ Responsibilities, each a thin wrapper over the 91-byte framing already in
 its control node by **report descriptor**, never by node number.
 
 **`recover` becomes real**, driving: find a bootloader-mode device → identify it
-→ resolve the index entry by `bootloader_usb_id` → verify the blob sha256 →
-erase → program → verify → exit → confirm re-enumeration.
+→ resolve the index entry by the application PID it reports → verify the blob
+sha256 → erase → program → verify → exit → confirm re-enumeration.
+
+⚠ **Blocked on a schema gap this spec missed.** `DFUErase` and `DFUProgram` both
+take absolute addresses, and **nothing in the index says where an image loads**.
+`Blob` carries `role`, `sha256`, `source`, `transport`, `path`, `encoding` and
+the resource key names; `FirmwareRelease` carries `version`, `url`, `sha256`,
+`blobs`. There is no address field anywhere, and razerfw's Python path does not
+reproduce the Intel-HEX extraction (the C# `tools/extract-resources` does that
+for indexing), so it cannot recover the `0x2000` base from the blob either.
+
+`recover` therefore cannot be completed as specced. The fix is a
+`start_address` on `Blob`, required when `encoding` is `intel_hex_lines` or
+`concat_sectors` and the transport is `usb`. It is a small change, but it is a
+**schema** change with an index migration and its own tests, so it is called out
+here rather than smuggled into an orchestration commit.
+
+Note what the gap implies about the current index: an entry can pass every
+existing validation and still be unflashable. Worth a test that a `usb` blob
+without a load address is rejected at load time, so this cannot recur silently
+for the next device.
 
 ## Stage 2 — `update`, and the fake bootloader (no device I/O)
 

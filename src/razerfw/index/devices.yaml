@@ -142,7 +142,7 @@ devices:
 
   - name: "Razer Ornata V3 X"
     usb_id: "1532:02a2"
-    driver: standard
+    driver: ornata
     transaction_id: "0xff"     # see notes -- a family-wide constant, not a per-model quirk
     trust: untested
     bootloader_usb_id: null    # vendor declares 1532:110E; never observed, so not claimed here

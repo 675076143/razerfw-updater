@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from razerfw.drivers.base import RazerDriver
 from razerfw.drivers.kraken import KrakenDriver
+from razerfw.drivers.ornata import OrnataDriver
 from razerfw.drivers.standard import StandardDriver
 
 
@@ -13,6 +14,10 @@ class UnknownDriverError(Exception):
 
 _DRIVERS: dict[str, type[RazerDriver]] = {
     "kraken": KrakenDriver,
+    # Standard protocol plus the DFU commands. Reads identically to
+    # `standard` -- it subclasses it -- so naming it in the index changes
+    # nothing about `check` and makes the flash path reachable.
+    "ornata": OrnataDriver,
     "standard": StandardDriver,
 }
 

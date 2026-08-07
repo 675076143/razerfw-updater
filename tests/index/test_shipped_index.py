@@ -145,7 +145,10 @@ def test_ornata_v3_x_is_indexed():
     per-model quirk: razerkbd_driver.c's razer_attr_read_firmware_version hardcodes
     0xFF for every keyboard it supports, with no switch on the PID."""
     entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:02a2")
-    assert entry.driver == "standard"
+    # `ornata`, not `standard`: it subclasses StandardDriver, so the version read
+    # is byte-for-byte unchanged, but it also carries the DFU commands that
+    # `recover` needs. Switched in phase 3b stage 1.
+    assert entry.driver == "ornata"
     assert entry.transaction_id == 0xFF
     assert entry.trust is Trust.UNTESTED
     assert entry.bootloader_usb_id is None

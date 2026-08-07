@@ -42,3 +42,20 @@ def test_every_shipped_driver_name_resolves():
     index = Index.load(files("razerfw.index").joinpath("devices.yaml"))
     for entry in index.devices:
         assert driver_for(entry.driver) is not None
+
+
+def test_ornata_driver_is_registered():
+    """The index entry for 1532:02a2 names it, so an unregistered name would
+    make `check` fail on a device that reads fine today."""
+    from razerfw.drivers.ornata import OrnataDriver
+    from razerfw.drivers.registry import driver_for
+
+    assert driver_for("ornata") is OrnataDriver
+
+
+def test_the_shipped_ornata_entry_uses_the_ornata_driver():
+    """Recovery needs the DFU commands, and StandardDriver does not have them."""
+    from razerfw.cli.main import load_shipped_index
+
+    entry = [e for e in load_shipped_index().devices if e.usb_id == "1532:02a2"][0]
+    assert entry.driver == "ornata"
