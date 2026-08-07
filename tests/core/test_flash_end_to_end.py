@@ -157,14 +157,24 @@ def test_a_busy_answer_to_dfuexit_is_not_treated_as_a_failure():
     """Observed 2026-08-07: the real bootloader answers DFUExit with status 0x01
     and exits correctly anyway. The RE predicted silence. Anything that gates on
     that byte would report a successful flash as failed and invite a retry that
-    erases working firmware."""
-    fake = FakeBootloader(mode=Mode.BOOTLOADER)
-    driver = OrnataDriver(fake, sleep=lambda _s: None)
+    erases working firmware.
 
-    reply = driver.exit_bootloader()
+    Self-contained on purpose, rather than leaning on the fake's default: a
+    dedicated fake/driver pair pins the exact byte the driver receives, and a
+    second, independent fake/driver pair drives a whole flash through the same
+    BUSY reply to show the byte is not just tolerated in isolation but really
+    does not derail a flash."""
+    exit_only = FakeBootloader(mode=Mode.BOOTLOADER)
+    reply = OrnataDriver(exit_only, sleep=lambda _s: None).exit_bootloader()
 
-    assert fake.exited, "the device was never told to exit"
+    assert exit_only.exited, "the device was never told to exit"
     assert reply is not None and reply.status == 0x01
+
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    write_image(driver_over(fake), IMAGE, START)
+
+    assert fake.exited
+    assert fake.image() == IMAGE, "a BUSY DFUExit must not abort the flash"
 
 
 def test_a_device_that_answers_busy_before_every_reply_still_flashes():

@@ -6,13 +6,19 @@ hardware: erase, 309 programs, 309 verifies, exit, and the re-enumeration
 either side of it.
 
 ⚠ **It is a regression harness, not an oracle, and the difference is the whole
-risk of phase 3b.** Every rule below was written from
+risk of phase 3b.** Nearly every rule below was written from
 `docs/re/ornata-v3-x-updater.md` and `docs/re/razer-mouse-flash-protocol.md` --
 the same static reverse engineering the implementation was written from. So a
 green test proves razerfw matches *our reading of* Razer's `FWUpdaterDLL.dll`.
-It cannot prove that reading is right. If the RE is wrong about a byte, this
-fake is wrong about the same byte in the same direction and agrees with the
-implementation enthusiastically.
+It cannot prove that reading is right. For that RE-derived majority: if the RE
+is wrong about a byte, this fake is wrong about the same byte in the same
+direction and agrees with the implementation enthusiastically.
+
+**One byte is the exception, and it runs the other way.** `DFUExit`'s default
+`status 0x01` reply (see the ⚠ comment on that branch, below) came from the
+real bootloader on the 2026-08-07 usbfs round-trip, not from the DLL, and it
+deliberately *disagrees* with the RE's prediction of silence. It is the one
+rule in this file an agent should trust over the reading it was built from.
 
 The thing that would have been an oracle is a golden USB capture, and there
 isn't one: the capture needs bare-metal Windows, which is permanently
