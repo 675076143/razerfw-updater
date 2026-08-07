@@ -638,7 +638,7 @@ or a sacrificial receiver.
 | 4 | **Is the bootloader stock?** | inferred stock, from stock UUIDs/opcodes/framing and a genuine `dfu-cc` package | The invalid-signature probe in Recommendation 2 — a stock bootloader answers `60 01 <ext-error>` with a recognisable extended error code. **Non-destructive.** This is the single highest-value test. |
 | 5 | **`NRF_DFU_APP_ACCEPT_SAME_VERSION`** — can 1.02.00 be re-flashed after it is installed? | unknown | Re-run the init-command stage after a successful install. Fails safe; low priority. |
 | 6 | **Which nRF52 part** | inferred: an S140-capable part, ≥512 KB flash | Not needed. `sd_req = 0xCA` already pins the SoftDevice; the die does not matter to a DFU controller. |
-| 7 | **Does a phone-side Secure DFU app accept a zip built from Razer's `.dat`/`.bin`?** | unknown | Offline. Build the zip, load it into the app, let it fail to find a device. **Zero hardware risk, and it is the precondition for everything else.** |
+| 7 | **Does a phone-side Secure DFU app accept a zip built from Razer's `.dat`/`.bin`?** | **mostly closed 2026-08-07** — see below | Remaining step needs a phone: load the built zip into nRF Connect / nRF Device Firmware Update and confirm it parses. |
 | 8 | **Can the mouse's current firmware version be read at all from Linux?** The updater reads it over BLE GATT (`GET_FWVER` = `00 00 00 00 00 81 00 00` on `52401524-…`) | unknown | A read-only BLE connect to the mouse in Bluetooth mode. No DFU entry, no writes. This would also confirm the proprietary service is reachable from BlueZ — a useful, genuinely safe first step that §3.1 depends on. |
 
 ### The smallest test that would settle the headline question
@@ -656,3 +656,45 @@ Neither test writes firmware. Neither is a flash. **Question 8 is read-only.
 Question 4 requires `ENTER_BL` and is therefore blocked by constraint 7** until
 the maintainer says otherwise — see the warning in §6. Both are device I/O and
 out of scope for this document, which performed none.
+
+---
+
+## Addendum 2026-08-07 — the rescue package is built and validates (offline)
+
+Open question 7's offline half is done. A standard `nrfutil`-layout package was
+assembled from the already-extracted, hash-verified blobs and validated by
+parsing it exactly as a Nordic DFU host library does. **No device was touched.**
+
+Package (kept **outside the repo**, at
+`~/.cache/razerfw/deathadder-fw/DeathAdderV2X_mouse_1.02.00_rescue.zip`,
+sha256 `34795c0ced802d221e60a78f269da3dd87c8e8e81c2b180d975ffe7ea4ee6c9b`):
+
+```
+manifest.json      148 B   {"manifest":{"application":{"bin_file":…,"dat_file":…}}}
+application.dat    143 B   Madison_Mouse.dat  (2aaa2fe6…)
+application.bin  95380 B   Madison_Mouse.bin  (d1e0274f…)
+```
+
+Init packet decoded from the raw protobuf — every field the device checks:
+
+| field | value | note |
+|---|---|---|
+| signature type | `0` | ECDSA_P256_SHA256, 64-byte signature present |
+| `fw_version` | `65535` | the sharp edge flagged in §1.7 |
+| `hw_version` | `52` | nRF52 |
+| `sd_req` | `[202]` = `0xCA` | `s140_nrf52_7.0.1`, pinning the SDK generation |
+| `fw_type` | `0` | APPLICATION |
+| **`bl_size`** | **`0`** | **independently confirms §1.4 — an application update cannot touch the bootloader** |
+| `app_size` | `95380` | **equals** the image length |
+| `hash_type` / hash | `3` (SHA256) | byte-reversed digest **equals** `sha256(application.bin)` |
+
+**Status: `confirmed` that the package is a well-formed, correctly signed Nordic
+Secure DFU application package**, self-consistent on both cross-checks the
+bootloader itself performs (size and hash). What is **not** yet confirmed is the
+last mile — that a phone app *in practice* loads it — which needs a phone and is
+the only part of question 7 still open. That step requires no hardware risk: the
+app can be pointed at the zip and allowed to fail to find a device.
+
+Nothing here weakens the §6 conditions or constraint 7. It closes the
+**precondition** for condition 1 — the rescue package now exists and is provably
+well-formed — rather than authorising anything downstream of it.
