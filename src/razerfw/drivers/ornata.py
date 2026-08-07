@@ -93,6 +93,27 @@ _COMMAND_ID_PROGRAM_ACK = 0x06
 #: 5 + 64 argument bytes with the framing intact.
 PACKET_LENGTH = 64
 
+#: Wall-clock ceiling for a single `DFUErase`, in seconds.
+#:
+#: ⚠ **A deliberate divergence from the vendor**, which gives every command the
+#: same ~36 ms (3 sends x (2 ms + 5 polls x 2 ms)). Two reasons. First, the
+#: conformance argument -- "Razer ships 36 ms and it works" -- was measured on
+#: Windows' HID stack; on ours a `DFUExit` blocked EP0 for ~378 ms
+#: (`docs/hardware-notes.md`, "The usbfs round-trip"). Second, the costs are not
+#: symmetric:
+#:
+#:     too generous -> a progress bar stalls for a second
+#:     too small    -> the erase fails, the device has no image, the tool stops
+#:
+#: 5.0 s is ~13x the worst DFU-command duration ever observed and ~140x the
+#: assumed one -- uncomfortably generous on purpose, because the number it
+#: hedges against does not exist yet. The first flash MEASURES it (every command
+#: duration goes into the observation record) and that measurement replaces this
+#: guess. Erase only: `DFUProgram` and `DFUVerify` keep the vendor's attempt
+#: count, because 618 commands on a generous timeout is a slower flash for no
+#: evidenced benefit.
+_ERASE_BUDGET_S = 5.0
+
 
 def _echoes_request(response: RazerReport, command_id: int) -> bool:
     """Does this reply answer the command we sent?
@@ -123,12 +144,32 @@ class OrnataDriver(StandardDriver):
     #: Vendor `delaytime` for the DFU commands, in seconds (2 ms).
     _DFU_DELAY_S = 0.002
 
+    def _poll_slots(self, poll_attempts: int, deadline: float | None):
+        """Yield once per poll, bounded by an attempt count or a wall clock.
+
+        Two bounding modes rather than one because they answer different
+        questions. Ordinary commands keep the vendor's `getrepretry`, which is
+        what conformance means here. `DFUErase` is bounded by time, because what
+        we actually need to say about it is "wait long enough", and an attempt
+        count only says that if you already know how long a poll takes.
+        """
+        poll = 0
+        while True:
+            if deadline is None:
+                if poll >= poll_attempts:
+                    return
+            elif self._monotonic() >= deadline:
+                return
+            yield poll
+            poll += 1
+
     def _dfu_transact(
         self,
         command_id: int,
         data_size: int,
         arguments: bytes = b"",
         poll_attempts: int = _POLL_ATTEMPTS,
+        budget_s: float | None = None,
     ) -> RazerReport:
         """Send one DFU command, poll for its reply, and validate it.
 
@@ -158,6 +199,7 @@ class OrnataDriver(StandardDriver):
         )
         packed = request.pack()
         problem = "the device never answered"
+        deadline = None if budget_s is None else self._monotonic() + budget_s
 
         for _send in range(_SEND_ATTEMPTS):
             # The vendor delays *before* the send and before each poll, never
@@ -172,7 +214,7 @@ class OrnataDriver(StandardDriver):
                 # only delays the report.
                 raise DriverError(str(exc)) from exc
 
-            for _poll in range(poll_attempts):
+            for _poll in self._poll_slots(poll_attempts, deadline):
                 self._sleep(self._DFU_DELAY_S)
                 try:
                     response = RazerReport.unpack(self.transport.get_feature_report())
@@ -263,7 +305,10 @@ class OrnataDriver(StandardDriver):
     def erase(self, start: int, end: int) -> None:
         """Erase the flash region [start, end). Addresses are big-endian 32-bit."""
         arguments = start.to_bytes(4, "big") + end.to_bytes(4, "big")
-        self._dfu_transact(COMMAND_ID_ERASE, data_size=8, arguments=arguments)
+        self._dfu_transact(
+            COMMAND_ID_ERASE, data_size=8, arguments=arguments,
+            budget_s=_ERASE_BUDGET_S,
+        )
 
     def identify_bootloader(self) -> int:
         """Return the *application* PID this bootloader reports for itself.

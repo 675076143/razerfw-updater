@@ -18,6 +18,47 @@ from razerfw.transport.report import RazerReport
 DFU = 0x10
 
 
+class _FakeClock:
+    """A monotonic clock that advances a fixed step on every read."""
+
+    def __init__(self, step: float) -> None:
+        self.step = step
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+class _BusyThenSucceeds:
+    """Answers BUSY `busy_replies` times, then success. Records that it got there."""
+
+    def __init__(self, busy_replies: int, command_id: int) -> None:
+        self.busy_replies = busy_replies
+        self.command_id = command_id
+        self.succeeded = False
+        self._sent = None
+
+    def send_feature_report(self, payload: bytes) -> None:
+        self._sent = RazerReport.unpack(payload)
+
+    def get_feature_report(self) -> bytes:
+        status = 0x01
+        if self.busy_replies <= 0:
+            status, self.succeeded = 0x02, True
+        self.busy_replies -= 1
+        return RazerReport(
+            status=status,
+            command_class=0x10,
+            command_id=self.command_id,
+            data_size=self._sent.data_size,
+            transaction_id=0x00,
+        ).pack()
+
+    def close(self) -> None:
+        pass
+
+
 def reply(command_id, *, arguments=b"", status=0x02, command_class=DFU,
           data_size=0, remaining_packets=0):
     return RazerReport(
@@ -105,21 +146,32 @@ def test_a_not_ready_reply_is_polled_past_too():
 
 
 def test_the_command_is_resent_when_a_whole_poll_round_finds_nothing():
-    """The vendor's outer loop. Five silent polls, then send it again."""
+    """The vendor's outer loop. Five silent polls, then send it again.
+
+    Exercises `_dfu_transact` directly rather than through `erase`: erase is
+    now wall-clock budgeted (Task 2, R2), so `poll_attempts` no longer bounds
+    it and it can no longer demonstrate the vendor's attempt-count resend.
+    `0x01` stands in for a generic, unbudgeted DFU command here -- the same
+    command id the replies already use.
+    """
     from razerfw.drivers.ornata import _POLL_ATTEMPTS
 
     transport = FakeTransport(responses=[reply(0x01, status=0x01)] * _POLL_ATTEMPTS
                               + [reply(0x01, status=0x02)])
-    driver(transport).erase(0x2000, 0x6D18)
+    driver(transport)._dfu_transact(0x01, data_size=8)
     assert len(transport.sent) == 2
 
 
 def test_it_gives_up_after_the_vendor_send_budget():
+    """Same reason as above: with erase itself budgeted, this has to call
+    `_dfu_transact` directly to keep testing the vendor's attempt-count
+    give-up rather than the wall clock -- routing it through `erase` here
+    would busy-loop for a real 5 seconds instead of failing fast."""
     from razerfw.drivers.ornata import _POLL_ATTEMPTS, _SEND_ATTEMPTS
 
     transport = FakeTransport(responses=[])  # every get raises
     with pytest.raises(DriverError, match="never answered"):
-        driver(transport).erase(0x2000, 0x6D18)
+        driver(transport)._dfu_transact(0x01, data_size=8)
     assert len(transport.sent) == _SEND_ATTEMPTS == 3
     assert _POLL_ATTEMPTS == 5
 
@@ -154,6 +206,50 @@ def test_a_send_failure_is_raised_rather_than_retried():
 
     with pytest.raises(DriverError, match="no such device"):
         driver(Deaf()).erase(0x2000, 0x6D18)
+
+
+def test_erase_keeps_polling_past_the_ordinary_attempt_limit():
+    """R2: the ~36 ms per-command budget is the vendor's, measured on Windows'
+    HID stack. DFUExit blocked EP0 for ~378 ms on ours. Erase is the one
+    unretried command and the one whose failure leaves a device with no image,
+    so it polls against a wall clock rather than an attempt count."""
+    from razerfw.drivers.ornata import _ERASE_BUDGET_S
+
+    # 0.01 s/poll x ~500 available slots inside the 5 s budget -- comfortably
+    # more than the 51 get_feature_report calls _BusyThenSucceeds needs (50
+    # busy + 1 success), while still being far more than the vendor's 5-attempt
+    # x 3-send = 15-poll limit that an un-budgeted erase would be confined to.
+    clock = _FakeClock(step=0.01)
+    # Busy for far longer than 5 polls x 3 sends = 15, but well inside the budget.
+    transport = _BusyThenSucceeds(busy_replies=50, command_id=0x01)
+    driver = OrnataDriver(transport, sleep=lambda _s: None, monotonic=clock)
+
+    driver.erase(0x2000, 0x6D18)
+
+    assert transport.succeeded, "erase gave up inside the vendor's attempt count"
+    assert _ERASE_BUDGET_S == 5.0
+
+
+def test_erase_still_gives_up_when_the_budget_runs_out():
+    """Generous is not infinite. A device that never answers must fail, so the
+    caller can decline to exit the bootloader and leave it for `recover`."""
+    clock = _FakeClock(step=1.0)  # 1 s per poll: the 5 s budget dies fast
+    transport = _BusyThenSucceeds(busy_replies=10_000, command_id=0x01)
+    driver = OrnataDriver(transport, sleep=lambda _s: None, monotonic=clock)
+
+    with pytest.raises(DriverError, match="failed after"):
+        driver.erase(0x2000, 0x6D18)
+
+
+def test_commands_other_than_erase_keep_the_vendor_attempt_count():
+    """618 program+verify commands on a generous timeout is a materially slower
+    flash for no evidenced benefit. Only erase diverges."""
+    clock = _FakeClock(step=0.001)
+    transport = _BusyThenSucceeds(busy_replies=50, command_id=0x02)
+    driver = OrnataDriver(transport, sleep=lambda _s: None, monotonic=clock)
+
+    with pytest.raises(DriverError):
+        driver.program(0x2000, b"\x00" * 64)
 
 
 # --- GetDevPIDInBootloader: class 0x10 / id 0x80 / data_size 9 ---
@@ -238,10 +334,16 @@ def test_program_does_not_accept_command_id_06_when_packets_remain():
 
 def test_the_06_alias_does_not_apply_to_other_commands():
     """The escape hatch is DFUProgram-specific -- guarded on the *request* being
-    0x02. An erase answered 0x06 is not an answer to the erase."""
+    0x02. An erase answered 0x06 is not an answer to the erase.
+
+    Calls `_dfu_transact` directly with erase's own command id (0x01): erase
+    itself is now wall-clock budgeted (Task 2), and routing this through
+    `erase` would busy-loop for a real 5 seconds against the real clock
+    instead of failing fast once the 20 non-echoing replies run out.
+    """
     transport = FakeTransport(responses=[reply(0x06)] * 20)
     with pytest.raises(DriverError, match="never answered"):
-        driver(transport).erase(0x2000, 0x6D18)
+        driver(transport)._dfu_transact(0x01, data_size=8)
 
 
 def test_program_refuses_a_chunk_larger_than_the_vendor_packet_length():

@@ -31,10 +31,14 @@ class RazerDriver(ABC):
         transaction_id: int | None = None,
         *,
         sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.transport = transport
         #: Injected so tests do not pay the real inter-report delay.
         self._sleep = sleep
+        #: Injected for the same reason, and so a wall-clock budget is testable
+        #: without one.
+        self._monotonic = monotonic
         if transaction_id is not None:
             self.transaction_id = transaction_id
 
