@@ -16,7 +16,12 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-Phase 3b stages 0–4 done: the D2 round-trip was EXECUTED on 2026-08-07** — the
+Phase 3b stages 0–4 done. The round-trip was executed TWICE on 2026-08-07 and
+the second one closed cleanly** — see the ⚠ block below for the usbfs re-run,
+which is the one that sent DFU-mode commands and answered R1′. What follows is
+the *first* run, whose findings still stand.
+
+The first attempt (hidraw, `roundtrip-20260807-215943.md`) — the
 project's first bootloader entry. Outcome: entry worked (and was
 **acknowledged**, `status 0x02`, where the vendor expects silence);
 `1532:110e` enumerated ~1 s later exactly as declared, `bcdDevice` carrying
@@ -87,11 +92,30 @@ proves nothing about the DFU rows. Full account: `docs/hardware-notes.md`,
   distinguishes three outcomes: would accept / **would REFUSE** / **R1
   UNANSWERED**.
 
-**Still true: no DFU-mode command has ever reached a device.** identify and
-`DFUExit` remain unsent. A usbfs round-trip is the natural first use of the
-transport, and whether the D2 already taken covers it **is the maintainer's
-call — ask, do not infer it.** The EP0 probe does not change that: it
-authorised nothing and was read-only in application mode.
+⚠ **No longer true that no DFU-mode command has reached a device.** The
+**usbfs round-trip was executed on 2026-08-07 and closed cleanly in 1.693 s** —
+the first DFU-mode commands in the project's history. `identify` (`0x10`/`0x80`,
+tid `0x00`) returned `0x02a2`; `DFUExit` (`0x10`/`0x05`) **answered with
+`status 0x01` (BUSY)** where the RE predicted silence, and the device exited
+correctly regardless. Full account: `docs/hardware-notes.md`, "The usbfs
+round-trip". Three things not to rediscover:
+
+- ⭐ **R1′ is answered the good way: `recover` would accept the bootloader.**
+  Its 22-byte descriptor wraps a vendor block **byte-identical** to the
+  application interface 2's (`0600ff0902150025017508955ab101c0`), so
+  `control_verified=True`. The recovery net exists.
+- ⚠ **The EP0 capture was load-bearing on that run.** In bootloader mode the
+  sysfs sweep listed hidraw0–5 and hidraw7 — the Ornata's own nodes were gone.
+  A sysfs-only capture would have produced a complete-looking log with R1′
+  unanswered and the entry spent for nothing.
+- ⚠ **Never gate `DFUExit` on its status byte.** It answered BUSY on a
+  *successful* exit. `exit_bootloader` deliberately bypasses `_dfu_transact`
+  and judges by re-enumeration; a strict `status == 0x02` check would call a
+  good exit a failure and invite a retry.
+
+**Erase, program and verify have still never been sent** — three of the five
+DFU rows remain RE-only, and they are the three that cannot be exercised
+without destroying the image under them.
 
 **There is no remaining task that does not require a maintainer decision.**
 ⚠ That sentence was written once already and was wrong: the write path could not
@@ -323,11 +347,23 @@ The decision documents, updated post-run:
   bootloader **self-heals in ~5 minutes** (n=1), so "stranded" is less
   permanent than the plan assumed — wait before escalating.
 
-The ground truth ledger after both runs: `EnterDeviceMode`, the two
-version-read rows and **the usbfs/EP0 framing itself** are **wire-confirmed**;
-every DFU-mode row (identify, erase, program, verify, exit) is still RE-only,
-and the bootloader has never been spoken to. The fake bootloader got the
-protocol plausibly right and the transport wrong — trust it accordingly.
+The ground truth ledger after all three runs:
+
+| row | status |
+|---|---|
+| `EnterDeviceMode` `0x00`/`0x04` | ✅ wire-confirmed (D2, n=2; acked `0x02`) |
+| version reads `0x81` / `0x87` | ✅ wire-confirmed |
+| usbfs/EP0 framing | ✅ wire-confirmed (EP0 probe + round-trip) |
+| `identify` `0x10`/`0x80` | ✅ **wire-confirmed** (usbfs round-trip) |
+| `DFUExit` `0x10`/`0x05` | ✅ **wire-confirmed** — with a divergence: it *answers*, `status 0x01` |
+| `DFUErase` `0x10`/`0x01` | ❌ RE-only, never sent |
+| `DFUProgram` `0x10`/`0x02` | ❌ RE-only, never sent |
+| `DFUVerify` `0x10`/`0x03` | ❌ RE-only, never sent |
+
+The fake bootloader got the protocol plausibly right and the transport wrong —
+trust it accordingly. ⚠ Note it also models `DFUExit` as *not* answering, which
+the hardware contradicts; harmless because nothing gates on it, but it is a
+place where a green test does not mean a correct model.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
@@ -551,16 +587,24 @@ Keep this list current. Answering these changes the design.
   operator pressed keys near the exit, and keys cannot reach the host (no
   endpoints) but the MCU scans its matrix regardless. A second entry with
   hands off the keys would settle it — needs maintainer authorisation.
-- **Do the Ornata bootloader's identify/`DFUExit`/DFU rows work as reversed?**
-  Still unobserved. The prerequisite is no longer missing — the usbfs/EP0
-  transport is built *and* wire-confirmed (EP0 probe, 2026-08-07) — so a usbfs
-  re-run is now purely a maintainer decision. If it fails, the transport is no
-  longer a plausible cause.
-- **What is in the Ornata bootloader's 22-byte report descriptor (R1′)?** It
-  decides whether `recover` would accept the device it exists to rescue. It
-  cannot be read from sysfs (no hidraw node) and is obtainable only while a
-  device sits in the bootloader; `roundtrip` now fetches it over EP0 the
-  instant the bootloader appears, so the next entry answers it.
+  ⚠ **The usbfs round-trip did not settle it**: it exited the bootloader
+  deliberately after 0.9 s and never idled, so there was nothing to observe.
+  Settling it costs a deliberate ~5-minute wait in the bootloader.
+- **Latent: `wait_for_usb_id` returns before the hidraw nodes exist.** The
+  round-trip logged `returned as 1532:02a2 on None` — it matched the USB device
+  the instant it enumerated, ahead of `usbhid`/`razerkbd` binding. Harmless
+  today (`recover` uses only `returned.usb_id`, for a message), but any code
+  that wants to *talk* to a device right after a flash must wait for a node,
+  not just a PID.
+- **Do `DFUErase`/`DFUProgram`/`DFUVerify` work as reversed?** The three
+  remaining RE-only rows, and the only way to find out is a real flash (D3,
+  untaken). `identify` and `DFUExit` both worked, which is evidence the method
+  producing the rows is sound — not evidence about these three.
+- **Is the ~36 ms per-command retry budget enough for a real erase (R2)?** Now
+  the highest-value unknown. `DFUExit` blocked EP0 for **~378 ms**, ~10× the
+  whole budget — it is the one command expected to be slow, but it means "a DFU
+  command finishes in 36 ms" is no longer safe to assume going into an erase,
+  which is the command where running out strands the device.
 - **Is the DeathAdder receiver's bootloader also EP0-only?** Its updater
   declares the same `1532:110E` and the same framework; if its bootloader is
   also endpoint-less, the usbfs transport is a family requirement, not an

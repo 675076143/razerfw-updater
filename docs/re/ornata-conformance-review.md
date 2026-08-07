@@ -191,17 +191,40 @@ HID stack drives this device. The 22-byte report descriptor the HID header
 advertises remains unread until that transport exists. See
 `docs/hardware-notes.md`, "The D2 round-trip".
 
-**R2 — the retry budget is bounded at ~36 ms per command.** Three sends ×
-(2 ms + 5 polls × 2 ms). If the device needs longer than that to answer an
-erase, razerfw fails — but so would Razer's updater, which ships with the same
-budget and evidently works. That is the argument that the budget is sufficient,
-and it is an argument, not a measurement.
+**R2 — the retry budget is bounded at ~36 ms per command, and it just got more
+worrying, not less.** Three sends × (2 ms + 5 polls × 2 ms). If the device needs
+longer than that to answer an erase, razerfw fails — but so would Razer's
+updater, which ships with the same budget and evidently works. That is the
+argument that the budget is sufficient, and it is an argument, not a
+measurement.
 
-**R1′ — the successor question, and it is now capturable.** R1 as written is
-dead (there is no hidraw node to verify), but the question underneath it is
-not: **would `recover` accept the bootloader, or refuse the device it exists
-to rescue?** With the usbfs transport that is answerable, and answering it
-costs one standard `GET_DESCRIPTOR`:
+⚠ **First real datum, 2026-08-07:** the `DFUExit` exchange took **~378 ms** of
+wire time against a 2 ms assumed inter-report delay — ~10× the entire
+per-command budget. `DFUExit` is the one command guaranteed to be slow (the
+device is rebooting through it) and razerfw does not gate on it, so nothing
+broke. But "a DFU-mode command on this device can block EP0 for a third of a
+second" is no longer hypothetical, and **erase is the next candidate** — the one
+command where exhausting the budget leaves a device with no valid image. By
+contrast `identify` answered in ~5 ms, comfortably inside budget. R2 stands, and
+it is now the highest-value unknown that a flash would resolve.
+
+**R1′ — ✅ SETTLED 2026-08-07 by the usbfs round-trip, and it is the good
+answer.** The question was whether `recover` would accept the bootloader or
+refuse the device it exists to rescue. **It would accept it.** The bootloader's
+22-byte report descriptor was read over EP0 and its vendor block is
+byte-identical to the one the application's interface 2 declares
+(`0600ff0902150025017508955ab101c0`) — same usage page, same 90-byte Feature
+item — wrapped in a bare Generic-Desktop application collection. So
+`declares_standard_control_report` returns True and `control_verified` is True.
+The recovery net exists. Full decode: `docs/hardware-notes.md`, "The usbfs
+round-trip".
+
+⚠ **It was capturable only over EP0.** During the run the sysfs sweep listed
+hidraw0–5 and hidraw7; the Ornata's own nodes had vanished with the application
+device. A sysfs-only capture would have produced a complete-looking log with
+R1′ unanswered and the bootloader entry spent for nothing.
+
+The machinery that answered it, for the next device:
 
 - The bootloader's 22-byte report descriptor is fetched over EP0 by
   `core/access.py`'s `read_control_descriptor`. **Its contents have still
@@ -217,14 +240,30 @@ costs one standard `GET_DESCRIPTOR`:
   does not declare the control report (**recover would REFUSE**), and no
   descriptor obtainable at all (**R1 UNANSWERED** — not answered no).
 
-⚠ That last distinction is the fix for a real defect, not a nicety. Detection's
+⚠ That last distinction was the fix for a real defect, not a nicety. Detection's
 usbfs sweep is deliberately passive — it opens nothing — so a bootloader always
 arrives `control_verified=False`. The previous code reported that as "recover
-would REFUSE this", which would have raised a false alarm at the most alarming
-moment of the most expensive run this project makes.
+would REFUSE this", which would have raised a false alarm on this very run: the
+log would have declared the recovery net missing at the exact moment it was
+being confirmed present.
 
-**Still unanswered**, because it needs a bootloader in front of it, and a usbfs
-round-trip is a fresh maintainer decision.
+**R1″ — the two DFU rows that answered, and the three that did not.** The usbfs
+round-trip sent `identify` and `DFUExit`. Both behaved:
+
+| row | predicted | observed |
+|---|---|---|
+| `identify` `0x10`/`0x80`, tid `0x00` | returns the application PID | `0x02a2` ✅ ~5 ms |
+| `DFUExit` `0x10`/`0x05` | **no reply** — vendor sets `getrepretry = 1` | **replied, `status 0x01` (BUSY)**, ~378 ms — and the device exited correctly anyway |
+
+⚠ **The `DFUExit` divergence is the interesting one and it validates a
+deliberate design choice.** razerfw judges the exit by re-enumeration and never
+gates on the status byte (`drivers/ornata.py`, `exit_bootloader`, which does not
+go through `_dfu_transact` precisely because that polls, re-sends and raises). A
+strict `status == 0x02` check — the obvious implementation — would have called a
+successful exit a failure and invited a retry. That was argued from the RE; it is
+now observed.
+
+**Erase, program and verify have still never been sent.**
 
 **R3 — ✅ SETTLED 2026-08-07, and the flash decision is correct.** Probed with
 `tools/ornata_version_probe.py`, n=20 per condition, maintainer-authorised and
@@ -273,9 +312,16 @@ observed exactly, including the managed layer's byte-for-byte rendering. It says
 nothing directly about the DFU rows. It says the method that produced them
 yields correct rows, which is the first evidence of that kind this project has.
 
-**R4 — whether the bootloader validates the transaction id.** The DLL sends
-`0x00`; a `devtype 12` branch in the same DLL proves at least one Razer product
-wants `0xE0`.
+**R4 — whether the bootloader validates the transaction id. Still standing, and
+the round-trip did *not* touch it.** The DLL sends `0x00`; a `devtype 12` branch
+in the same DLL proves at least one Razer product wants `0xE0`.
+
+⚠ Do not read the successful `identify` as evidence here. It was sent at tid
+`0x00` and answered — which is what a validating bootloader and a
+non-validating one both do. Settling R4 needs a *wrong* id sent deliberately,
+which nothing has done. (The application firmware demonstrably ignores the id
+on reads — `0x87` was identical at `0x00` and `0xff` — but that is a different
+mode of a different image and does not transfer.)
 
 **R5 — ✅ SETTLED 2026-08-07: `1532:110e` observed on a bus.** It enumerated
 ~1 s after `EnterDeviceMode`, exactly as vendor-declared, with `bcdDevice`
@@ -303,25 +349,23 @@ going on to flash.
 and the device is genuinely on `2.00.02` against an index target of `2.01.00`.
 The flash decision is correct on the merits, not merely in the safe direction.
 
-**Remaining recommendation (updated 2026-08-07, post-D2 and post-EP0-probe):**
-R1 was superseded and R5 settled by the round-trip; **R2 and R4 stand**,
-untouched — no DFU-mode command has still ever been sent.
+**Remaining recommendation (updated 2026-08-07, after the usbfs round-trip):**
+R1, R1′, R3 and R5 are settled. **R2 and R4 stand.**
 
-The dominant risk after D2 was that **razerfw had no transport that could
-speak to this bootloader.** That is now closed on both sides of the argument:
-`transport/usbfs.py` exists, and on 2026-08-07 the EP0 probe confirmed it on
-hardware — hidraw and EP0 returned identical bytes 5/5 for the same command,
-so the ioctl numbers, struct packing, `wValue` and the 90-byte framing are all
-observed rather than inferred (`docs/hardware-notes.md`, "The EP0 probe").
+What the two runs bought, in order: the transport is wire-confirmed (EP0
+probe), the bootloader is reachable and *identifiable* (`identify` → `0x02a2`),
+it can be left again (`DFUExit`, judged by re-enumeration), and — the one that
+matters most — **`recover` would accept it**, because its descriptor declares
+the same 90-byte control report the application does. The recovery path is no
+longer "specified but never executed" at its most important step.
 
-⚠ **Read that confirmation narrowly.** It was obtained in *application* mode
-with an *application*-mode command. The bootloader has still never been spoken
-to, and the DFU-row conformance this review established byte-by-byte remains
-**entirely unexercised**. What the probe buys is elimination: if a usbfs
-round-trip fails, the transport is no longer a plausible cause, so the failure
-will be about the protocol. That makes the experiment worth more than it was,
-not safer than it was.
+⚠ **Two of five DFU rows are confirmed. Erase, program and verify are not.**
+They are also the three that cannot be tested without destroying the image
+under them, and they are where R2 now points: `DFUExit` blocked EP0 for ~378 ms,
+so "a DFU command finishes inside the ~36 ms budget" is no longer a safe
+assumption to carry into an erase.
 
 The compensating discovery from D2 is unchanged: an idle bootloader exits to
 the intact application on its own (~5 min, n=1), so a failed *entry*
-self-heals; what a failed *program* does remains the highest-value unknown.
+self-heals; what a failed *program* does remains the highest-value unknown, and
+it is now also the last one standing between here and a defensible flash.

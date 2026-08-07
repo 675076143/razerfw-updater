@@ -567,3 +567,89 @@ untouched, and every DFU row in the command table remains RE-only.
 ⚠ It is also **not** authorisation. D2 covered the hidraw round-trip that was
 executed. Whether it covers a usbfs re-run — the one that would finally send
 identify and `DFUExit` — is a fresh maintainer decision. Ask; do not infer it.
+
+### The usbfs round-trip (2026-08-07, maintainer-authorised, executed, CLEAN)
+
+`sudo ./.venv/bin/razerfw roundtrip --confirm-bootloader-entry`, re-run once
+the usbfs transport existed. Record:
+`~/.cache/razerfw/roundtrip-20260807-232220.md`. **It closed in 1.693 s.**
+This is the run that finally sent DFU-mode commands — the first in the
+project's history to reach any Razer device.
+
+| t+ | event |
+|---|---|
+| 0.050 | `EnterDeviceMode(mode=1)` sent |
+| 0.052 | **acknowledged, `status 0x02`**, ~2 ms — same as the first run (n=2) |
+| 0.807 | re-enumerated as `1532:110e`, `bcdDevice 2.a2`, `usbhid: couldn't find an input interrupt endpoint` (n=2) |
+| 0.808 | **22-byte report descriptor read over EP0 — the first time anyone has seen it** |
+| 0.808 | `control_verified=True` |
+| 0.813 | **`identify` (`0x10`/`0x80`) → `0x02a2`** ⭐ first DFU-mode command ever answered |
+| 0.813 | `DFUExit` (`0x10`/`0x05`) sent |
+| 1.191 | exit **answered, `status 0x01`** (BUSY) — after ~378 ms |
+| 1.693 | back as `1532:02a2`; `razerkbd` binds hidraw6/8/9; keyboard is a keyboard |
+
+**1. R1′ is answered, and it is the good answer.** The bootloader's descriptor
+is 22 bytes:
+
+```
+05 01        Usage Page (Generic Desktop)
+09 03        Usage (0x03 — undefined on this page)
+a1 01        Collection (Application)
+  06 00 ff     Usage Page (Vendor-defined 0xff00)
+  09 02        Usage (0x02)
+  15 00        Logical Minimum (0)
+  25 01        Logical Maximum (1)
+  75 08        Report Size (8)
+  95 5a        Report Count (90)
+  b1 01        Feature
+c0           End Collection
+```
+
+The vendor block is **byte-identical** to the one the application's interface 2
+declares — `0600ff0902150025017508955ab101c0`, the same sixteen bytes, verified
+by comparison. The bootloader is the application's control interface wrapped in
+a bare application collection. So `declares_standard_control_report` returns
+True, `control_verified` is True, and **`recover` would accept this device.**
+The recovery net exists. That was the worst-consequence unknown in the project
+and it has landed the right way up.
+
+⚠ **The capture only worked because it went over EP0.** In bootloader mode the
+sysfs sweep listed hidraw0–5 and hidraw7 — the Ornata's own three nodes (6, 8,
+9) had vanished with the application device. Not one line of the sweep is about
+the bootloader. Had the descriptor capture still been sysfs-only, this run would
+have produced a complete-looking log with R1′ unanswered, and the entry would
+have been spent for nothing.
+
+**2. `identify` works exactly as reversed.** `0x10`/`0x80` at transaction id
+`0x00`, answered `0x02a2` — the application PID, matching `bcdDevice` and the
+index. ~5 ms. The first DFU-row prediction to survive contact with a device.
+
+**3. `DFUExit` answers, and it answers `status 0x01`.** The RE predicted
+silence; the vendor sets `getrepretry = 1` because it does not expect a reply.
+It got one, and the status is BUSY, not `0x02` success — **yet the device
+exited correctly.** razerfw judges the exit by re-enumeration and never gates on
+the status, which is the design decision that made this a clean run instead of a
+false failure. A strict `status == 0x02` check would have reported a successful
+exit as a failure and invited a retry. Keep it that way.
+
+**4. The exit exchange took ~378 ms** against `_DFU_DELAY_S = 0.002`. All of it
+is wire time: the device stalls EP0 while rebooting. ⚠ This is not an R2 answer
+— DFUExit is the one command guaranteed to be slow — but it is the first
+evidence that a DFU-mode command on this device can take **~100× the assumed
+inter-report delay** and **~10× the whole ~36 ms per-command retry budget**.
+Erase is the next candidate for that behaviour and it is the one where running
+out of budget strands the device.
+
+**5. Latent, not yet harmful: `wait_for_usb_id` returns too early.** The log
+says `returned as 1532:02a2 on None` — it matched the USB device the instant it
+appeared, before `usbhid`/`razerkbd` bound and the hidraw nodes existed. Nothing
+opens that device today (`recover` uses only its `usb_id`, for a message), so
+this is a hazard rather than a bug. Any future code that wants to *talk* to the
+device right after a flash must wait for a node, not just a PID.
+
+**Still open after this run:** R2 (erase retry budget), R4 (the bootloader was
+only ever addressed at tid `0x00`, so nothing was learned about whether it
+validates the id), and the self-exit trigger — the bootloader was exited
+deliberately after 0.9 s and never idled, so the ~299 s question is untouched.
+**Erase, program and verify remain RE-only.** Three of the five DFU rows have
+still never been sent.
