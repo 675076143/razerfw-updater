@@ -857,12 +857,15 @@ Two consequences:
 
 1. The "which interface does a flash need" caveat should be read as **interface
    2**, not as open. razerfw is already there.
-2. It sharpens the OpenRazer `v0.0` bug (`docs/known-issues.md`). OpenRazer sends
-   this keyboard's control transfers to **interface 1**, which declares **no
-   feature reports at all**. A control-transfer `SET_REPORT`/`GET_REPORT` still
-   reaches the device — `wIndex` only names the interface — which is why it works
-   most of the time; but addressing a report to an interface that never declared
-   it is a plausible mechanism for the well-formed-but-zeroed replies observed.
-   This raises the prior on the interface hypothesis over the wait hypothesis. It
-   does **not** settle it — `tools/ornata_zero_probe.py` does, and has not been
-   run.
+2. ⚠ It looked like it also sharpened the OpenRazer `v0.0` bug, since OpenRazer
+   addresses **interface 1**, which declares no feature reports at all — so a
+   report sent to an interface that never declared it seemed a plausible
+   mechanism. **That inference was wrong and the probe falsified it**
+   (`docs/known-issues.md`): interface 1 and interface 2 answer *identically* at
+   both waits, 40/40 clean at 31 ms and ~34% busy at 600 µs. A control transfer's
+   `wIndex` only names the interface; this device evidently does not care which
+   one. The cause is the wait alone.
+
+   Kept as a worked example of a tempting inference: "this interface does not
+   declare the report" is a statement about the *descriptor*, and descriptors
+   constrain what a compliant host will do, not what the firmware will answer.

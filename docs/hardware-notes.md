@@ -328,8 +328,11 @@ OpenRazer's `firmware_version` sysfs node is still readable unprivileged via the
   exercises the index-driven transaction id; a green `check` alone would not,
   because the layered reader tries OpenRazer first.
 - **OpenRazer sysfs** — reads `v2.0`, but returns **`v0.0` on ~30% of reads**.
-  See `docs/known-issues.md`; it is an OpenRazer-path fault, not the device's, and
-  razerfw's own read does not reproduce it.
+  An OpenRazer-path fault, not the device's: its 600 µs inter-report wait is too
+  short for this firmware, which replies `status 0x01` (`RAZER_CMD_BUSY`), and
+  `razer_send_payload` treats BUSY as success. razerfw's 31 ms wait reads clean
+  40/40 on **both** interfaces. Settled 2026-08-07 —
+  see `docs/known-issues.md`.
 - **D-Bus** — **now verified working**, and it agrees: `getFirmware` on
   `/org/razer/device/SI2620F70906632` returns `v2.0`, alongside
   `getDeviceName` = "Razer Ornata V3 X" and `getDeviceType` = "keyboard". That

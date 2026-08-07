@@ -12,10 +12,10 @@ keyboard gets no uaccess ACL. Run it as:
 
     sudo ./.venv/bin/python tools/ornata_zero_probe.py
 
-Background: OpenRazer's `firmware_version` returns `v0.0` on roughly a quarter
-of reads while razerfw's own direct read was 20/20 clean (docs/known-issues.md).
-The two paths differ in two ways, and this is a 2x2 factorial over exactly those
-two variables:
+Background: OpenRazer's `firmware_version` returns `v0.0` on roughly a third of
+reads while razerfw's own direct read was 20/20 clean (docs/known-issues.md).
+The two paths differed in two ways, and the default mode is a 2x2 factorial over
+exactly those two variables:
 
   * interface -- OpenRazer's `razer_get_report_params` has no case for
     `0x02a2`, so it takes `default:` and addresses **interface 1**; razerfw's
@@ -23,11 +23,25 @@ two variables:
   * wait -- OpenRazer waits `RAZER_BLACKWIDOW_CHROMA_WAIT_US` (600 us) between
     the SET and the GET; `StandardDriver._DELAY_S` waits 31 ms.
 
-It also dumps the *raw* response header rather than a rendered version string,
-which OpenRazer never does. That matters: `razer_send_payload` treats
-`RAZER_CMD_BUSY` (0x01) as success and never inspects `data_size`, so a
-well-formed reply carrying no payload renders as `v0.0` with no warning
-anywhere. razerfw's `StandardDriver` rejects both, which may be the whole story.
+**Answered 2026-08-07: it is the wait, and the interface is irrelevant.** At
+31 ms both interfaces returned `v2.0` on 40 of 40; at 600 us both produced
+zeros at the same rate (14/40 on if2, 13/40 on if1).
+
+It dumps the *raw* response header rather than a rendered version string, which
+neither OpenRazer nor `razerfw check` does -- and that is what identified the
+mechanism. Every failure is `status=0x01`, `RAZER_CMD_BUSY`: the device is
+telling the host it has not prepared the answer yet, and
+`razer_send_payload` deliberately treats BUSY as success ("Some commands respond
+with 'busy' but succeed"), then formats `arguments[0..1]` out of a zeroed buffer.
+
+⚠ Note what does *not* save you here: the busy reply carries `data_size = 2`,
+not 0. So a `data_size` check -- the guard `StandardDriver` documents against
+"an ACK carrying no payload" -- would **not** catch this. Only the strict
+`status == 0x02` check does.
+
+`--sweep` walks a wait ladder on the control interface to find the shortest wait
+this device answers reliably at, which is the number an upstream OpenRazer fix
+needs.
 """
 
 from __future__ import annotations
@@ -51,15 +65,27 @@ COMMAND_ID = 0x81
 DATA_SIZE = 0x02
 TRANSACTION_ID = 0xFF
 
-#: Every condition this script may exercise, as (label, hidraw node, wait
-#: seconds). Interface numbers are checked against sysfs at runtime rather than
-#: assumed from the node number, which moves on re-enumeration.
+#: The original 2x2 factorial over the two candidate causes. Interface numbers
+#: are checked against sysfs at runtime rather than assumed from the node
+#: number, which moves on re-enumeration.
+#:
+#: RESULT, 2026-08-07, n=40 each: 40/40 clean at 31 ms on **both** interfaces;
+#: 14/40 and 13/40 zeros at 600 us on both. The interface is irrelevant and the
+#: wait is the whole story. Every failure was `status=0x01` (RAZER_CMD_BUSY)
+#: carrying `data_size=2` and zeroed arguments.
 CONDITIONS = [
     ("if2 @ 31ms   (razerfw)", "/dev/hidraw9", 0.031),
     ("if2 @ 600us", "/dev/hidraw9", 0.0006),
     ("if1 @ 31ms", "/dev/hidraw8", 0.031),
     ("if1 @ 600us  (OpenRazer)", "/dev/hidraw8", 0.0006),
 ]
+
+#: `--sweep`: a wait ladder on the control interface alone, to find the shortest
+#: wait this device answers reliably at. The factorial above proves 600 us is
+#: too short and 31 ms is enough; an upstream OpenRazer report needs the number
+#: in between, because the fix is a wait tier and 31 ms would be a 50x
+#: overshoot if the true minimum is under a millisecond.
+SWEEP_WAITS_S = [0.0006, 0.001, 0.002, 0.004, 0.008, 0.016, 0.031]
 
 
 #: A USB interface directory, e.g. `1-8:1.2` -- bus-port:config.interface. The
@@ -119,10 +145,45 @@ def daemon_state() -> str:
     return "running" if running.returncode == 0 else "stopped"
 
 
+def run_sweep(node: str, samples: int) -> int:
+    """Find the shortest inter-report wait this device answers reliably at."""
+    print(f"openrazer-daemon: {daemon_state()}")
+    print(f"sweep on {node} = interface {interface_of(node)}, n = {samples} each")
+    print("round-robin across waits, so drift hits every wait equally\n")
+
+    tallies: dict[float, collections.Counter] = {w: collections.Counter() for w in SWEEP_WAITS_S}
+    for _ in range(samples):
+        for wait_s in SWEEP_WAITS_S:
+            result = probe_once(node, wait_s)
+            if result is None:
+                tallies[wait_s]["transport error"] += 1
+                continue
+            status, _, _, _, arg0, arg1 = result
+            tallies[wait_s][f"{status:#04x}"] += 1
+
+    print(f"{'wait':>9}  {'busy 0x01':>10}  {'ok 0x02':>8}  {'other':>6}  rate")
+    for wait_s in SWEEP_WAITS_S:
+        counts = tallies[wait_s]
+        busy, ok = counts.get("0x01", 0), counts.get("0x02", 0)
+        other = sum(counts.values()) - busy - ok
+        label = f"{wait_s * 1e6:.0f}us" if wait_s < 0.001 else f"{wait_s * 1e3:g}ms"
+        print(f"{label:>9}  {busy:>10}  {ok:>8}  {other:>6}  {busy / max(1, sum(counts.values())):.0%} busy")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-n", "--samples", type=int, default=40)
+    parser.add_argument(
+        "--sweep",
+        action="store_true",
+        help="sweep the inter-report wait on the control interface instead of "
+        "running the 2x2 factorial (which is already settled -- see CONDITIONS)",
+    )
     args = parser.parse_args()
+
+    if args.sweep:
+        return run_sweep(CONDITIONS[0][1], args.samples)
 
     print(f"openrazer-daemon: {daemon_state()}")
     for label, node, _ in CONDITIONS:

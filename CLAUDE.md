@@ -231,10 +231,12 @@ stranded.
 - Reads **`2.0`** against an indexed **`2.01.00`**, so it is genuinely outdated.
 - ⚠ **OpenRazer returns `v0.0` on ~30% of reads, over *both* sysfs and D-Bus**
   (same kernel node) — a plausible value that passes every validation, so it is
-  silently wrong rather than an error. razerfw's own direct read was 20/20 clean.
+  silently wrong rather than an error. **Cause: OpenRazer's 600 µs wait is too
+  short for this firmware, which answers `status 0x01` BUSY, which OpenRazer
+  treats as success** (see Answered). razerfw waits 31 ms and reads clean 40/40.
   Because D-Bus is first in the cascade and succeeds with a wrong answer,
-  `razerfw check` inherits it ~1 run in 6. See `docs/known-issues.md`; a flasher
-  must not gate a write on *either* OpenRazer source for this family.
+  `razerfw check` inherits it ~1 run in 6. A flasher must not gate a write on
+  *either* OpenRazer source for this family.
 - ⚠ **With this keyboard plugged in, the OpenRazer daemon dies outright** unless
   it has the `input` group (it cannot open the keyboard's event file), so D-Bus
   is unavailable for *every* device. `usermod -aG input` is done, but a terminal
@@ -325,17 +327,11 @@ Keep this list current. Answering these changes the design.
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
   completely different transport from the hidraw path razerfw has today.
-- **Why does OpenRazer return `v0.0` a third of the time on the Ornata V3 X?**
-  Narrowed but not closed. It is **not** sysfs-specific — D-Bus shows it too
-  (same kernel node), so `razerfw check` reports `0.0` about 1 run in 6. A
-  decisive negative result: across 120 reads with 44 zeros the kernel logged
-  **nothing**, and `razer_send_payload` warns on every failure path — so the
-  device returns a *well-formed, correctly-echoing* reply with zeroed version
-  bytes and status `0x02` or `0x01`. That is a third candidate (OpenRazer accepts
-  `RAZER_CMD_BUSY` as success and never checks `data_size`) alongside the wait
-  and interface hypotheses. **`tools/ornata_zero_probe.py` settles it and has not
-  been run — it needs a password-sudo the agent cannot supply.** See
-  `docs/known-issues.md`.
+- **What is the Ornata V3 X's minimum inter-report wait?** The cause of the
+  `v0.0` reads is settled (below); the remaining unknown is the actual threshold.
+  600 µs fails ~34% and 31 ms is 0/40, so a 31 ms tier could be a 50× overshoot.
+  `tools/ornata_zero_probe.py --sweep` walks the ladder and is what an upstream
+  OpenRazer patch needs. Read-only; needs root.
 - **Does a device that failed *mid-program* still answer `0x10`/`0x80`?** This is
   now the highest-value unknown, and only a real failed flash can settle it. It
   decides whether the recovery path below is a genuine safety net or covers only
@@ -343,6 +339,19 @@ Keep this list current. Answering these changes the design.
 
 **Answered:**
 
+- **Why OpenRazer returns `v0.0` on the Ornata V3 X: the 600 µs wait, and BUSY
+  swallowed as success.** Settled 2026-08-07 by a read-only 2×2 factorial
+  (`tools/ornata_zero_probe.py`, n=40 per cell). At 31 ms **both** interfaces
+  read `v2.0` 40/40; at 600 µs both fail at the same rate (14/40 if2, 13/40 if1).
+  **The interface is irrelevant** — which kills the obvious-looking upstream
+  patch (adding the X variants to the `report_index = 0x02` group), since that
+  changes only the interface. Every failure is `status = 0x01`
+  (`RAZER_CMD_BUSY`): the device has not prepared the answer, and OpenRazer
+  deliberately treats BUSY as success, then formats a zeroed buffer. ⚠ The busy
+  reply carries `data_size = 2`, so `StandardDriver`'s `data_size` guard does
+  **not** catch it — only its strict `status == 0x02` check does. Likely not
+  V3-X-specific: 600 µs is OpenRazer's default for nearly every keyboard. See
+  `docs/known-issues.md`.
 - **What `DFUAbort` and `DeviceReset` do — and whether a bootloader-stranded
   device can be recovered.** Settled 2026-08-07 by a full static pass over the
   2025 DLL (`docs/re/ornata-v3-x-updater.md`, "The flash protocol"). Two parts:
