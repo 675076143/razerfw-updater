@@ -37,16 +37,51 @@ def _default_runner(exe_path: Path, dest_dir: Path) -> None:
     raise ExtractError(f"could not unpack {exe_path} with 7z or innoextract")
 
 
+def _materialise_resource(dest_dir: Path, blob: Blob) -> Path:
+    """Rebuild a resource-sourced image and write it into `dest_dir`.
+
+    No Razer updater ships a usable `.bin`, so for every blob in the index this
+    is where the bytes come from. Regenerated on each call rather than cached,
+    which is also what the vendor does -- `ParseFWFile` opens its output
+    `FileMode.Create` before every flash.
+    """
+    from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
+
+    try:
+        source = find_resources_file(dest_dir, blob)
+        image = assemble_from_file(source, blob)
+    except AssembleError as exc:
+        raise ExtractError(str(exc)) from exc
+
+    # Prefixed so it can never collide with a file the vendor shipped -- the
+    # BlackShark's own `FW/*.bin` are stale leftovers and must not be confused
+    # with what we generate.
+    path = dest_dir / f"razerfw-{blob.role}.bin"
+    path.write_bytes(image)
+    return path
+
+
 def verify_blob(dest_dir: Path, blob: Blob) -> Path:
-    """Return the verified path of one blob, or raise on mismatch/absence."""
-    if blob.source is not BlobSource.SFX or blob.path is None:
+    """Return the verified path of one blob, or raise on mismatch/absence.
+
+    The sha256 check below is constraint 3 and applies identically whether the
+    bytes came out of the SFX or were rebuilt from the updater's resources. A
+    rebuilt image is not trusted because we rebuilt it; it is trusted because it
+    hashes to what the index says.
+    """
+    if blob.source is BlobSource.RESOURCE:
+        path = _materialise_resource(dest_dir, blob)
+    elif blob.source is BlobSource.SFX and blob.path is not None:
+        path = dest_dir / blob.path
+        if not path.is_file():
+            raise ExtractError(
+                f"blob {blob.role!r} not found at {blob.path!r} under {dest_dir}"
+            )
+    else:
         raise ExtractError(
-            f"blob {blob.role!r} is {blob.source.value}-sourced and has no file in the "
-            "updater SFX; resource extraction is not implemented until phase 3b"
+            f"blob {blob.role!r} is {blob.source.value}-sourced but carries no way "
+            "to locate its bytes"
         )
-    path = dest_dir / blob.path
-    if not path.is_file():
-        raise ExtractError(f"blob {blob.role!r} not found at {blob.path!r} under {dest_dir}")
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while chunk := handle.read(_CHUNK):

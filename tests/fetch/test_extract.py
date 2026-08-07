@@ -6,7 +6,7 @@ import pytest
 
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
 from razerfw.fetch.extract import extract_firmware, verify_blob
-from razerfw.index.schema import Blob, BlobSource
+from razerfw.index.schema import Blob, BlobEncoding, BlobSource
 
 BLOB_BYTES = b"headset firmware image"
 BLOB_DIGEST = hashlib.sha256(BLOB_BYTES).hexdigest()
@@ -50,14 +50,24 @@ def test_extract_uses_injected_runner_then_verifies(tmp_path):
     assert result == [(blob, dest / "Resources/headset.bin")]
 
 
-def test_verify_blob_rejects_resource_sourced_blob(tmp_path):
-    """A resource-generated image has no SFX file; verifying it must raise a
-    controlled ExtractError (not a raw TypeError from dest_dir / None)."""
+def test_verify_blob_refuses_a_resource_blob_with_no_resources_file(tmp_path):
+    """Resource extraction works now, but it still cannot invent an updater. The
+    failure must be a controlled ExtractError, not a raw TypeError from
+    `dest_dir / None`."""
     blob = Blob(
         role="dongle", sha256="cc" * 32, source=BlobSource.RESOURCE,
+        encoding=BlobEncoding.CONCAT_SECTORS,
         size_key="DG FW Size", sector_key="DG FW Sector",
     )
-    with pytest.raises(ExtractError, match="resource"):
+    with pytest.raises(ExtractError, match="no .resources file"):
+        verify_blob(tmp_path, blob)
+
+
+def test_verify_blob_refuses_a_resource_blob_with_no_encoding(tmp_path):
+    """`encoding` is what says how the bytes are laid out. Without it there is
+    nothing to do but guess, and guessing produces an image."""
+    blob = Blob(role="dongle", sha256="cc" * 32, source=BlobSource.RESOURCE)
+    with pytest.raises(ExtractError, match="no encoding"):
         verify_blob(tmp_path, blob)
 
 

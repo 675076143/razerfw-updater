@@ -18,9 +18,15 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
 Phase 3b stages 0–3 complete, and stage 4's command is written — the flasher and
 the round-trip both exist, are reviewed, and have never been run against
-hardware.** **456 tests, all passing with no device attached.**
+hardware.** **481 tests, all passing with no device attached.**
 
 **There is no remaining task that does not require a maintainer decision.**
+⚠ That sentence was written once already and was wrong: the write path could not
+obtain an image for **any** device, because every blob in the index is
+`source: resource` and resource extraction lived only in a C# tool. It was found
+by running `razerfw roundtrip` — the no-flag rehearsal — and fixed on
+2026-08-07. **Constraint 7 was never the binding constraint; that was.** Before
+believing the sentence again, run the rehearsal.
 
 ⚠ **The distinction that matters: the code can now flash, and is not authorised
 to.** Phase 3b's decision D1 ("implement everything, no device I/O") was
@@ -70,6 +76,21 @@ see the delay-tier note below.
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
+  **`dotnet_resources.py` + `assemble.py` rebuild the images from the updater's
+  .NET `.resources` table** (2026-08-07), which is where every indexed blob
+  actually comes from — no Razer updater ships a usable `.bin`. All three
+  `BlobEncoding` layouts are implemented, ported from the C# `tools/extract-
+  resources`; the `.resources` file is located by *content* (which one carries
+  the blob's keys), so a new device needs no extra index field.
+  ⚠ **`assemble.py` reproduces Razer's writer, it does not improve on it** —
+  512-byte block buffering, `0` as a "not started" sentinel, and all. The index
+  sha256 pins what Razer's code produces, so a tidier equivalent is a mismatch.
+  ⚠ **`tests/fetch/test_shipped_index_hashes.py` is the project's only
+  oracle.** It rebuilds all 7 indexed blobs from the cached updaters and checks
+  them against the indexed hashes — 7/7 byte-exact, covering all three
+  encodings and all three families. It **skips without `~/.cache/razerfw`**, so
+  a green CI run has *not* run it. Note the scope: it is an oracle for the image
+  bytes, and says nothing about the flash protocol, which still has none.
 - **Write path — phase 3b stages 1 and 2 are implemented; nothing is authorised
   to run against hardware.** `drivers/ornata.py` speaks all six flash commands
   (`DFUErase`/`Program`/`Verify`/`Exit`, the `0x10`/`0x80` identify, and — new
@@ -174,10 +195,8 @@ has no oracle — the golden-trace tooling is built, unused, and costs nothing t
 keep. See `docs/re/blackshark-v3-usb-capture.md` and the phase-3a′ spec,
 `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`.
 
-Not implemented: `ReplayTransport`; reproducing the resource
-extraction inside razerfw's Python path (the C# `tools/extract-resources` does it
-for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read.
-Not *run*: everything in the write path. The
+Not implemented: `ReplayTransport`; any BLE/GATT path; a udev rule for the
+hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 

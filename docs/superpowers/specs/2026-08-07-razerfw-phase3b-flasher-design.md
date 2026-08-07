@@ -490,6 +490,27 @@ Preconditions, all enforced in code, all hard failures:
   next five minutes into a real flash, and that is not the moment to discover the
   download is broken or the checksum does not match.
 
+  ⚠ **This precondition could not be met when it was written, and that was the
+  gap the whole spec missed.** Every blob in the index is `source: resource` —
+  the images are generated at runtime from the updater's .NET `.resources`
+  table, and razerfw's Python path could not do it; only the C#
+  `tools/extract-resources` could. So `extract`, `roundtrip`, `recover
+  --confirm` and `update --confirm` all failed identically on every device.
+  **Constraint 7 was never what stood between razerfw and a flash; this was.**
+
+  It went unnoticed because every test in the write path injects `extract` as a
+  fake — which is what made them hardware-free, and also what made them blind to
+  the real one — and because the conformance review checked the protocol rather
+  than the acquisition path. It was found the first time the no-flag rehearsal
+  was run against real hardware, which is the argument for rehearsals.
+
+  Fixed 2026-08-07: `fetch/dotnet_resources.py` reads the format,
+  `fetch/assemble.py` implements all three `BlobEncoding` layouts, and
+  `tests/fetch/test_shipped_index_hashes.py` rebuilds all 7 indexed blobs from
+  the real updaters and checks them against the indexed sha256 — 7/7
+  byte-exact. **That is the only oracle this project has**, and it is worth
+  being precise about its scope: it settles the image bytes, not the protocol.
+
 Record everything observed — timings, PIDs, the identify reply, whether
 `DFUExit` answered — into `docs/hardware-notes.md`. **This is the first
 on-the-wire observation in the project's history**; every RE claim it touches

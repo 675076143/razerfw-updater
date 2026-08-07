@@ -1,0 +1,266 @@
+"""Rebuilding firmware images from a Razer updater's .NET resources.
+
+These tests build their own `.resources` files rather than shipping one:
+constraint 1 forbids committing extracted updater contents, and a synthesised
+table exercises the writer just as well.
+
+⚠ **The real oracle is not here.** It is `test_shipped_index_hashes.py`, which
+rebuilds every blob in the shipped index from the cached updaters and checks it
+against the indexed sha256. That is the only place in this project where an
+implementation has a definitively right answer available, and it is worth
+knowing which file it lives in.
+"""
+
+import struct
+
+import pytest
+
+from razerfw.fetch.assemble import AssembleError, assemble, find_resources_file
+from razerfw.fetch.dotnet_resources import ResourceError, read_resources
+from razerfw.index.schema import Blob, BlobEncoding, BlobSource
+
+_TYPE_STRING = 0x01
+_TYPE_INT32 = 0x08
+_TYPE_BYTE_ARRAY = 0x20
+
+
+def _7bit(value):
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def write_resources(path, values):
+    """Write a minimal but real version-2 `.resources` file."""
+    encoded = {}
+    for name, value in values.items():
+        if isinstance(value, str):
+            body = bytes([_TYPE_STRING]) + _7bit(len(value.encode())) + value.encode()
+        elif isinstance(value, bytes):
+            body = bytes([_TYPE_BYTE_ARRAY]) + struct.pack("<i", len(value)) + value
+        elif isinstance(value, int):
+            body = bytes([_TYPE_INT32]) + struct.pack("<i", value)
+        else:  # pragma: no cover - the tests only use these three
+            raise TypeError(value)
+        encoded[name] = body
+
+    class_section = b"a-reader-name-we-skip"
+    header = struct.pack("<Iiii", 0xBEEFCACE, 1, len(class_section), 0)[:12]
+    header += class_section
+    body = struct.pack("<iii", 2, len(encoded), 0)
+
+    offset = len(header) + len(body)
+    offset += -offset % 8
+    padding = b"\x00" * (offset - len(header) - len(body))
+    # name hashes (unused by the reader) + name positions + data section offset
+    offset += 4 * len(encoded) * 2 + 4
+
+    name_blob = bytearray()
+    data_blob = bytearray()
+    positions = []
+    for name, value_bytes in encoded.items():
+        positions.append(len(name_blob))
+        utf16 = name.encode("utf-16-le")
+        name_blob += _7bit(len(utf16)) + utf16 + struct.pack("<i", len(data_blob))
+        data_blob += value_bytes
+
+    data_section_offset = offset + len(name_blob)
+    out = header + body + padding
+    out += struct.pack(f"<{len(encoded)}i", *([0] * len(encoded)))
+    out += struct.pack(f"<{len(encoded)}i", *positions)
+    out += struct.pack("<i", data_section_offset)
+    out += bytes(name_blob) + bytes(data_blob)
+    path.write_bytes(out)
+    return path
+
+
+def hex_record(address, payload):
+    body = bytes([len(payload), address >> 8 & 0xFF, address & 0xFF, 0x00]) + payload
+    return ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+
+
+EOF_RECORD = ":00000001FF"
+EXT_RECORD = ":020000040000FA"
+
+
+def hex_blob(**overrides):
+    fields = dict(
+        role="keyboard", sha256="aa" * 32, source=BlobSource.RESOURCE,
+        encoding=BlobEncoding.INTEL_HEX_LINES,
+        line_key="FWLine", count_key="FWLineNum",
+    )
+    fields.update(overrides)
+    return Blob(**fields)
+
+
+# --- The reader ---
+
+
+def test_reads_strings_integers_and_byte_arrays(tmp_path):
+    path = write_resources(tmp_path / "x.resources",
+                           {"s": "hello", "n": 1237, "b": bytes(range(8))})
+    assert read_resources(path) == {"s": "hello", "n": 1237, "b": bytes(range(8))}
+
+
+def test_rejects_a_file_that_is_not_a_resources_file(tmp_path):
+    path = tmp_path / "x.resources"
+    path.write_bytes(b"\x00" * 64)
+    with pytest.raises(ResourceError, match="bad magic"):
+        read_resources(path)
+
+
+def test_refuses_version_1_rather_than_guessing(tmp_path):
+    """Version 1 stores values as BinaryFormatter payloads. This module is not
+    going to grow a .NET deserializer, and a partial one would be worse."""
+    path = write_resources(tmp_path / "x.resources", {"s": "hi"})
+    raw = bytearray(path.read_bytes())
+    version_offset = 12 + struct.unpack_from("<i", raw, 8)[0]
+    struct.pack_into("<i", raw, version_offset, 1)
+    path.write_bytes(raw)
+    with pytest.raises(ResourceError, match="version 1"):
+        read_resources(path)
+
+
+# --- intel_hex_lines ---
+
+
+def test_assembles_contiguous_hex_records_into_a_flat_image(tmp_path):
+    payload = bytes(range(64))
+    lines = [EXT_RECORD,
+             hex_record(0x2000, payload[:32]),
+             hex_record(0x2020, payload[32:]),
+             EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    assert assemble(values, hex_blob()) == payload
+
+
+def test_assembles_an_image_larger_than_one_512_byte_block(tmp_path):
+    """The writer buffers in 512-byte blocks and flushes them as they fill. An
+    image that never crosses a block boundary would not exercise it at all."""
+    payload = bytes((i * 7) % 256 for i in range(1500))
+    lines = [EXT_RECORD]
+    for offset in range(0, len(payload), 16):
+        lines.append(hex_record(0x2000 + offset, payload[offset:offset + 16]))
+    lines.append(EOF_RECORD)
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    assert assemble(values, hex_blob()) == payload
+
+
+def test_rejects_a_record_that_fails_its_own_checksum(tmp_path):
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]
+    lines[1] = lines[1][:-2] + "00"
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    with pytest.raises(AssembleError, match="checksum"):
+        assemble(values, hex_blob())
+
+
+def test_rejects_a_gap_between_records(tmp_path):
+    """razerfw only assembles contiguous images. A gap means the padded output
+    would not equal the address span, and the bytes are no longer what the
+    vendor would flash."""
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"),
+             hex_record(0x3000, b"\x03\x04"), EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    with pytest.raises(AssembleError, match="gap"):
+        assemble(values, hex_blob())
+
+
+def test_rejects_a_line_count_that_disagrees_with_what_is_present(tmp_path):
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = 2
+    with pytest.raises(AssembleError, match="lines but"):
+        assemble(values, hex_blob())
+
+
+def test_rejects_an_image_that_does_not_load_where_the_index_says(tmp_path):
+    """The flash commands take absolute addresses. If the records disagree with
+    `start_address`, one of them is wrong and neither is safe to write."""
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    with pytest.raises(AssembleError, match="loads at"):
+        assemble(values, hex_blob(start_address=0x8000))
+
+
+# --- concat_sectors ---
+
+
+def sector_blob(**overrides):
+    fields = dict(
+        role="dongle", sha256="aa" * 32, source=BlobSource.RESOURCE,
+        encoding=BlobEncoding.CONCAT_SECTORS,
+        size_key="DG FW Size", sector_key="DG FW Sector",
+    )
+    fields.update(overrides)
+    return Blob(**fields)
+
+
+def test_concatenates_sectors_until_the_declared_size():
+    values = {"DG FW Size": 6, "DG FW Sector0": b"abc", "DG FW Sector1": b"def"}
+    assert assemble(values, sector_blob()) == b"abcdef"
+
+
+def test_rejects_sectors_that_overshoot_the_declared_size():
+    """The vendor writes each chunk whole rather than truncating, so an
+    over-long final sector yields an image longer than declared. Trimming it
+    would be inventing bytes Razer does not."""
+    values = {"DG FW Size": 5, "DG FW Sector0": b"abc", "DG FW Sector1": b"def"}
+    with pytest.raises(AssembleError, match="sum to 6"):
+        assemble(values, sector_blob())
+
+
+def test_rejects_a_sector_past_the_declared_size():
+    values = {"DG FW Size": 6, "DG FW Sector0": b"abc", "DG FW Sector1": b"def",
+              "DG FW Sector2": b"ghi"}
+    with pytest.raises(AssembleError, match="past the declared size"):
+        assemble(values, sector_blob())
+
+
+def test_rejects_a_missing_sector():
+    values = {"DG FW Size": 9, "DG FW Sector0": b"abc"}
+    with pytest.raises(AssembleError, match="missing"):
+        assemble(values, sector_blob())
+
+
+# --- raw ---
+
+
+def test_raw_returns_the_byte_array_verbatim():
+    blob = Blob(role="mouse_app", sha256="aa" * 32, source=BlobSource.RESOURCE,
+                encoding=BlobEncoding.RAW, key="FWPKTData")
+    assert assemble({"FWPKTData": b"\x00\x01\x02"}, blob) == b"\x00\x01\x02"
+
+
+def test_raw_rejects_a_resource_that_is_not_bytes():
+    blob = Blob(role="mouse_app", sha256="aa" * 32, source=BlobSource.RESOURCE,
+                encoding=BlobEncoding.RAW, key="FWPKTData")
+    with pytest.raises(AssembleError, match="expected byte"):
+        assemble({"FWPKTData": "not bytes"}, blob)
+
+
+# --- locating the file ---
+
+
+def test_finds_the_resources_file_by_the_keys_it_carries(tmp_path):
+    """Chosen by content, not by a name in the index: the three updaters name
+    theirs differently, and a new device should not need another index field."""
+    (tmp_path / "sub").mkdir()
+    write_resources(tmp_path / "unrelated.resources", {"Icon": b"\x00"})
+    wanted = write_resources(tmp_path / "sub" / "DeviceUpdater.resources",
+                             {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    assert find_resources_file(tmp_path, hex_blob()) == wanted
+
+
+def test_refuses_when_two_files_carry_the_same_keys(tmp_path):
+    write_resources(tmp_path / "a.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    write_resources(tmp_path / "b.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    with pytest.raises(AssembleError, match="refusing to guess"):
+        find_resources_file(tmp_path, hex_blob())
