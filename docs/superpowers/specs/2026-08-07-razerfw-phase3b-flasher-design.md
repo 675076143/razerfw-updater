@@ -1,0 +1,395 @@
+# razerfw Phase 3b — The Flasher, Recovery First
+
+**Date:** 2026-08-07
+**Status:** Draft design, **not approved** — it requires a maintainer decision that
+no agent may make on its behalf (see "The constraint-7 decision")
+**Parent spec:** `2026-07-24-razer-firmware-updater-design.md`
+**Predecessor:** `2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
+
+## Why this spec exists
+
+Phase 3a′ closed with a stated limitation: the flash protocol could be
+*specified* but never *proven*, because the golden-trace capture is permanently
+blocked, and phase 3b would therefore implement against RE-only ground truth **on
+devices with no recovery path**. It left the go/no-go to this spec.
+
+Two things changed on 2026-08-07 that this spec exists to act on.
+
+**1. The Ornata V3 X flash protocol is now fully reversed**, statically — not an
+orientation sketch. Command classes and IDs, chunk size, delays, retry counts,
+address encoding, the managed call order, the bootloader identification command,
+and two transport-helper deltas the earlier export-level diff missed. See
+`docs/re/ornata-v3-x-updater.md`, "The flash protocol".
+
+**2. The "no recovery path" premise was wrong about the protocol.** Razer's
+updater *does* recover a device already stuck in bootloader mode — it probes the
+bootloader PID **before** the application PID at startup, and if it finds one it
+skips bootloader entry and re-flashes directly. The whole path is stock HID
+(`blver 2.0` never touches WinUSB), so nothing in it is Windows-specific.
+
+That second point does not make flashing safe. It changes the shape of the risk
+from *"a failed flash is permanent"* to *"a failed flash is recoverable by a code
+path that has never been executed"*. This spec is built around closing that gap
+before spending it.
+
+## The core argument: recovery before flashing
+
+The obvious ordering — build the flasher, then build recovery for when it fails —
+is backwards, for three reasons.
+
+1. **Recovery is nearly free once the flasher exists, and vice versa.** Recovery
+   *is* `DFUErase` → `DFUProgram` → `DFUVerify` → `DFUExit` against
+   `1532:110E`. The flasher is the same four commands with `EnterDeviceMode`
+   bolted on the front. Writing recovery first means the flasher is ~1 function
+   of additional surface, not a separate project.
+2. **The first write is the dangerous one, and recovery is what makes it
+   survivable.** If the flasher lands first, the first bootloader entry happens
+   with the rescue unwritten. That is the exact configuration constraint 7 was
+   written to prevent.
+3. **Recovery can be exercised without ever erasing anything.** This is the part
+   that makes the whole cycle tractable, and it is the next section.
+
+## The round-trip: how to buy information without spending the device
+
+The bootstrap problem looks circular — recovery cannot be tested without a
+device in bootloader mode, and getting one requires the write constraint 7
+forbids. It is not actually circular, because **bootloader entry and firmware
+erasure are separate operations** and the vendor protocol lets us do the first
+without the second.
+
+> **Enter the bootloader, identify the device, and exit. Erase nothing.**
+>
+> `EnterDeviceMode(mode=1)` → device re-enumerates as `1532:110E` →
+> `GetDevPIDInBootloader` (`class 0x10 / id 0x80`) must return `0x02A2` →
+> `DFUExit` (`class 0x10 / id 0x05`) → device re-enumerates as `1532:02a2`.
+
+That sequence answers, in one experiment, four of the questions that no amount of
+further static RE can touch:
+
+- Does `1532:110E` enumerate at all? (Vendor-declared, never observed.)
+- Does the bootloader answer `0x10`/`0x80` at transaction id `0x00`?
+- What is the re-enumeration timing, in both directions?
+- Can we get **out** again?
+
+**Why this is meaningfully safer than a flash:** the application firmware is
+never touched. A bootloader whose application image is intact and valid has
+somewhere to jump back to; that is the ordinary path the vendor's updater takes
+on every successful update. The failure mode that strands a device — an erased or
+half-written image with no valid application to return to — is not reachable,
+because no erase is issued.
+
+**It is not zero risk, and the spec must not pretend otherwise.** Two failure
+modes, and the second one undercuts the argument above rather than merely
+qualifying it:
+
+1. A bootloader that refuses to exit, or does not re-enumerate, leaves the device
+   in bootloader mode. That is precisely the scenario `recover` is written for —
+   which is why `recover` must be complete and reviewed *before* this step. This
+   is the whole reason for the ordering.
+2. ⚠ **The "application firmware is intact" argument assumes `EnterDeviceMode`
+   does not itself invalidate it.** Some bootloaders set a sticky "update
+   pending" flag on entry and refuse to return to the application until a
+   successful program completes; on such a device, entering the bootloader is
+   *already* the irreversible step and the round-trip buys nothing that a flash
+   would not. **Nothing in the RE tells us which kind this is** — the vendor's
+   updater never enters the bootloader without going on to flash, so its code
+   cannot distinguish the two behaviours.
+
+   This is the single assumption the round-trip's safety case rests on, and it is
+   unverified. It is stated here so the maintainer is deciding with it in view
+   rather than around it. The mitigation is not an argument, it is preparation:
+   `recover` complete, reviewed, and the image already downloaded and
+   sha256-verified **before** entry, so that if the device does refuse to return,
+   the immediate next command is a real flash rather than a scramble.
+
+⚠ **`DFUExit` returning an error is expected, not a failure.** It polls once
+(`getrepretry = 1`) because the device reboots and cannot answer. Success is
+judged by re-enumeration, never by the return code. A flasher that treats the
+`DFUExit` timeout as an error will report a successful flash as failed and
+invite a destructive retry.
+
+## The constraint-7 decision
+
+Constraint 7 forbids sending a bootloader-entry, erase, write, or reset command
+to any device until a reviewed flasher exists. **This spec does not relax it, and
+implementing this spec does not authorise a write.** What it does is define
+exactly what a maintainer would be authorising, so the decision can be made once,
+explicitly, rather than drifting.
+
+The decision has three parts, and they can be taken separately:
+
+| | What it authorises | Reversible? |
+|---|---|---|
+| **D1** | Implement everything. No device I/O beyond the existing read. | Yes — code only |
+| **D2** | The **round-trip** on the Ornata V3 X only: enter bootloader, identify, exit. No erase. | Mostly — see above |
+| **D3** | A **full flash** of the Ornata V3 X. | No |
+
+**D1 requires no decision and is where this cycle should start.** Nothing in
+"Stages 0–2" below touches hardware.
+
+D2 and D3 are the maintainer's alone. The spec's recommendation is: take D1 now,
+take D2 only after the Stage 3 review gate below, and treat D3 as a separate
+conversation informed by what D2 actually observed.
+
+**What stays forbidden regardless:**
+
+- Any write to the **BlackShark** (daily driver, three images, Airoha protocol
+  still unreversed) or the **DeathAdder** receiver or mouse (not expendable; the
+  mouse's bootloader is BLE Nordic DFU, which razerfw has no transport for).
+- Bootloader entry as a *probe* on anything, including the Ornata, outside the
+  staged round-trip defined here.
+- Deriving the `EnterDeviceMode` mode byte from an index field, config, or user
+  input. It is a code constant. See "Safety invariants".
+
+## Locked decisions
+
+1. **One device: `1532:02a2`, the Ornata V3 X.** It is the only device the
+   maintainer has declared expendable, and it is the easiest target the project
+   has: wired (no battery gate, no sleep states), one image, one stage, one PID
+   that never switches, no BLE leg.
+2. **Recovery ships before flashing.** `recover` is implemented, tested and
+   reviewed first; `update` is built on top of it.
+3. **Ground truth is RE-only, and every claim carries the RE doc's confidence
+   label.** There is no capture and there will not be one.
+4. **The vendor updater is not the specification.** Where Razer's code is
+   demonstrably buggy (the `EnterDeviceMode` ABI mismatch, the `DFUVerify`
+   overrun) razerfw targets what the device accepts, not bug-for-bug parity.
+   Where the vendor does something odd but load-bearing (`DFUProgram`'s literal
+   `data_size = 8`) razerfw reproduces it exactly.
+5. **`--dry-run` stays the default.** Every write path requires an explicit,
+   unambiguous opt-in flag; there is no way to flash by omitting an argument.
+
+## Non-negotiable constraints
+
+Unchanged from CLAUDE.md 1–7. Three become load-bearing rather than theoretical
+this cycle:
+
+- **Constraint 2/3 (checksums, indexed blobs only).** The flasher writes bytes
+  from `release.blobs`, verified against the index sha256, with no override on
+  any code path. This is the constraint most likely to be eroded by a
+  "just this once" debugging shortcut. It does not bend.
+- **Constraint 6 (OpenRazer cooperation).** Reads cooperate, writes manage the
+  daemon lifecycle: stop, flash with exclusive access, restart.
+- **Constraint 7.** See above.
+
+## Facts this design rests on
+
+Everything here is already established and must not be re-derived. Sources in
+brackets.
+
+| Fact | Value |
+|---|---|
+| Target | `1532:02a2`, Ornata V3 X, reads `2.0`, index target `2.01.00` |
+| Control interface | **interface 2** (`/dev/hidraw9`), `control_verified=True` [descriptors; and it is the only interface declaring a 91-byte Feature report, so it is also what Razer's updater must use] |
+| Access | hidraw is `root:root 0600` — keyboards get no uaccess ACL. **Root required.** |
+| Image | one blob, `0x2000`–`0x6D18`, **19,736 bytes**, sha256 `abb2f88b…`, `transport: usb` |
+| Chunking | `PACKLEN = 64` → **309 calls**: 308 × 64 B, then 24 B at `0x6D00` |
+| Erase args | `00 00 20 00  00 00 6D 18` (big-endian start, end) |
+| Bootloader | declared `1532:110E`; identity is `class 0x10 / id 0x80 / data_size 9`, reply `(args[7]<<8)\|args[8]` must equal `0x02A2` |
+| Framing | 91-byte feature report, report ID `0x00`, transaction id `0x00`, CRC computed |
+| DFU delays | `delaytime = 2` ms for program and verify; erase/exit 2 ms |
+| Read wait | **≥ 2 ms** — this device answers `RAZER_CMD_BUSY` below that; `StandardDriver`'s 31 ms is fine [`docs/known-issues.md`] |
+
+## Stage 0 — Correct what is already wrong (no device I/O)
+
+Three existing defects would each be most damaging at exactly the wrong moment.
+
+**0a. `GENERIC_BOOTLOADER_IDS` names the wrong PID.** `index/resolver.py` carries
+`{"1532:110d"}` — the master spec's *guess*. The RE says `1532:110E`. A device
+stranded at `110E` would today be reported as `unknown device` rather than
+`IN BOOTLOADER`, which is the single worst moment for a wrong message. Fix to
+`110e`, keep `110d` (it is a real generic Razer bootloader ID, just not this
+one), and add a test pinning both.
+
+**0b. `transaction_id` in the index is a *read* parameter and is not documented
+as one.** The index carries `0xff` for this device because that is what
+`razer_attr_read_firmware_version` sends. **The DFU commands use `0x00`**, left
+by the vendor's `memset`. These are different things and must not be conflated:
+the flasher must not reach for `entry.transaction_id`. Rename nothing; document
+the field, and give the flash path its own module-level constant.
+
+**0c. `check` must not trust OpenRazer for this family.** D-Bus and sysfs both
+return `v0.0` about 30% of the time on this keyboard. A flasher that gates on a
+version read which is silently wrong a third of the time will decide to reflash
+an already-current device. The preflight version read must come from the
+**direct** driver read, not the cascade.
+
+## Stage 1 — The bootloader transport and `recover` (no device I/O)
+
+**New: `drivers/ornata.py` → `OrnataDriver(StandardDriver)`**, or a shared
+`drivers/dfu.py` mixin if a second standard-protocol family lands. Start with the
+former; generalise when there is a second caller, not before.
+
+Responsibilities, each a thin wrapper over the 91-byte framing already in
+`transport/report.py`:
+
+- `enter_bootloader()` — `class 0x00 / id 0x04`, `data_size 2`,
+  `args = [MODE, 0x00]`, tid `0x00`, retry 5, delay 2 ms.
+- `identify_bootloader()` — `class 0x10 / id 0x80`, `data_size 9`; returns
+  `(args[7] << 8) | args[8]`.
+- `erase(start, end)` — `class 0x10 / id 0x01`, `data_size 8`, both addresses
+  big-endian 32-bit.
+- `program(addr, chunk)` — `class 0x10 / id 0x02`, **`data_size` literal `0x08`**,
+  `args = [len, addr BE32, *chunk]`.
+- `verify(addr, length)` — `class 0x10 / id 0x83`, `data_size 5`,
+  `args = [len, addr BE32]`; read back **exactly `length` bytes**, clamped.
+- `exit_bootloader()` — `class 0x10 / id 0x05`, `data_size 0`, single poll.
+
+**New: `core/bootloader.py`** — enumeration and re-enumeration. Waiting for
+`1532:110E` to appear (and for `1532:02a2` to reappear) with a timeout, selecting
+its control node by **report descriptor**, never by node number.
+
+**`recover` becomes real**, driving: find a bootloader-mode device → identify it
+→ resolve the index entry by `bootloader_usb_id` → verify the blob sha256 →
+erase → program → verify → exit → confirm re-enumeration.
+
+## Stage 2 — `update`, and the fake bootloader (no device I/O)
+
+`update` is `recover` with `enter_bootloader()` and a re-enumeration wait in
+front. That is the whole difference, and if it turns out to be more, Stage 1's
+decomposition was wrong.
+
+**Testing without hardware: a fake bootloader.** `tests/fakes/fake_bootloader.py`
+implements the documented DFU state machine as a `Transport` — accepting erase,
+accumulating programmed chunks, answering verify from what it stored, and
+enforcing the state machine (program before erase must fail). The flasher is then
+testable end to end in CI.
+
+⚠ **State the limitation in the module docstring, because it is easy to
+misread.** The fake is built from the same RE as the implementation, so it proves
+the implementation matches *our understanding of* the protocol. It cannot catch
+an error in the RE itself. It is a regression harness, not an oracle. The
+golden-trace tooling that would have been an oracle has no capture and never
+will.
+
+Cases the fake must cover, because they are the ones that brick devices:
+
+- `DFUExit` timing out is **success**, judged by re-enumeration.
+- A `DFUProgram` reply carrying `command_id 0x06` (not `0x02`) with
+  `remaining_packets == 0` is **accepted** — the 2025 transport helper added this
+  alias and a strict matcher will hang.
+- A `DFUVerify` reply whose device-supplied length exceeds the requested length
+  is **clamped**, not trusted. Razer's own code overruns both buffers here.
+- The final short chunk (24 B at `0x6D00`) programs and verifies correctly.
+- A mid-flash failure leaves a **clear, actionable** message naming `recover`.
+
+## Stage 3 — Review gate (still no device I/O)
+
+Before any hardware step, and this is the gate D2 hangs on:
+
+- Full test suite green, including the fake-bootloader end-to-end path.
+- A **line-by-line review against `docs/re/ornata-v3-x-updater.md`**, checking
+  every emitted byte against the RE table — not a code review for style, a
+  conformance review.
+- Every safety invariant below has a test that fails if it is violated.
+- A written **abort plan**: what the operator does if the device does not
+  re-enumerate, in what order, with what timeouts.
+
+## Stage 4 — The round-trip (**requires D2**)
+
+`razerfw roundtrip --confirm-bootloader-entry`. A separate command, not a flag on
+`update`, so it can never be reached by fat-fingering the flash path.
+
+Preconditions, all enforced in code, all hard failures:
+
+- Device is `1532:02a2`, `control_verified=True`, index entry marked expendable.
+- OpenRazer daemon stopped; lockfile held.
+- No erase or program code path is reachable from this command.
+- **The firmware image is already downloaded and sha256-verified on disk.** Not
+  because the round-trip writes it, but because failure mode 2 above turns the
+  next five minutes into a real flash, and that is not the moment to discover the
+  download is broken or the checksum does not match.
+
+Record everything observed — timings, PIDs, the identify reply, whether
+`DFUExit` answered — into `docs/hardware-notes.md`. **This is the first
+on-the-wire observation in the project's history**; every RE claim it touches
+graduates from "inferred" to "confirmed" or gets corrected.
+
+## Stage 5 — The flash (**requires D3, and D3 requires Stage 4 to have succeeded**)
+
+`razerfw update --allow-untested --confirm-flash`. Not specced further here on
+purpose: what it should look like depends on what Stage 4 observes, and writing
+it now would be guessing.
+
+## Safety invariants
+
+Each gets a test that fails loudly if violated. These are the properties that
+make the difference between a bug and a brick.
+
+1. **The mode byte is a module-level constant.** `_BOOTLOADER_MODE = 0x01`,
+   never a parameter, never from the index, config, or CLI. A test asserts no
+   call site passes a variable.
+2. **Blobs are filtered on `transport == BlobTransport.USB`** before any write.
+   A `ble` blob reaching the USB path is a hard error, not a skip.
+3. **No write to a node with `control_verified=False`.** A guessed interface is
+   never a flash target.
+4. **sha256 is verified against the index immediately before the first
+   `DFUProgram`**, not only at download. No flag bypasses it.
+5. **The version gate uses the direct read**, never D-Bus or sysfs, for this
+   family.
+6. **`update` refuses to run if the device is already in bootloader mode** — that
+   is `recover`'s job, and entering the bootloader from the bootloader is
+   undefined.
+7. **The daemon is stopped before the first write and restarted in a `finally`**,
+   including on crash. A machine left with OpenRazer down is a bad outcome; a
+   flash interrupted by a daemon poll is a worse one.
+
+## Testing
+
+CI-safe, zero hardware, in addition to the 309 existing tests staying green:
+
+- Every command's emitted bytes, asserted against the RE tables field by field.
+- The seven invariants above.
+- Chunking: 19,736 bytes → 309 chunks, the last one 24 bytes, addresses
+  `0x2000`…`0x6D00`.
+- Big-endian address encoding, including the `0x6D18` end address.
+- Re-enumeration: appears, times out, appears as the wrong PID.
+- The fake-bootloader end-to-end flash and verify.
+- `recover` on a device whose `bootloader_usb_id` is `null` in the index refuses
+  with a clear message (this is the shipped state — `1532:110E` is vendor-declared
+  and unobserved, so the index correctly does not claim it yet).
+
+## Explicitly out of scope
+
+The BlackShark (Airoha protocol unreversed, daily driver); the DeathAdder
+receiver and mouse; any BLE/GATT transport; `ReplayTransport` and golden traces
+(no capture exists); auto-recovery or any unattended behaviour (constraint 4);
+`0x0294`, the sibling SKU with different firmware and no hardware here; and
+`DFUAbort`, whose wire semantics are unknown and which Razer's own updater never
+calls.
+
+## Known limitations, stated plainly
+
+- **The RE has never been validated against a wire.** Every byte in this design
+  comes from reading a Windows binary. Stage 4 is the first test of that, and it
+  is deliberately the cheapest possible test — but see failure mode 2: "cheapest"
+  is conditional on an assumption that cannot be checked in advance.
+- **This spec details Stages 0–4 only.** Stage 5 is deliberately thin, because
+  its design depends on what Stage 4 observes. If Stage 4 never happens, Stages
+  0–3 still stand on their own as reviewed, tested code that writes nothing.
+- **The fake bootloader cannot catch an RE error**, only an implementation error.
+- **`1532:110E` is a vendor claim.** If the device enumerates as something else,
+  Stage 4 stops there and the index gains a real `bootloader_usb_id`.
+- **Recovery has never been executed.** The whole argument for this ordering is
+  that it is better to have an untested rescue than none. That is a real
+  improvement and it is not the same as safety.
+
+## Open questions
+
+- Does a device that failed **mid-program** still answer `0x10`/`0x80`? Only a
+  real failed flash settles it, and it decides whether recovery is a genuine
+  safety net or only covers clean bootloader entry. **This is the highest-value
+  unknown in the project.**
+- **Does `EnterDeviceMode` set a sticky "update pending" state?** If it does,
+  bootloader entry is itself irreversible and the round-trip's safety advantage
+  over a full flash disappears. Unanswerable statically — the vendor never enters
+  the bootloader without flashing — and it is the assumption Stage 4 rests on.
+- Does the Ornata's bootloader validate the transaction id? The DLL sends `0x00`;
+  a `devtype 12` branch in the same DLL proves at least one Razer product wants
+  `0xE0`.
+- Does this bootloader use the `command_id 0x06` program-reply alias?
+- Should `expendable` be an index field, or a config setting, or neither? An
+  index field is self-documenting and reviewable in a diff; the counter-argument
+  is that it puts a safety-relevant flag in data. It gates *whether* a write is
+  attempted and never *what bytes are sent*, which is the distinction constraint
+  7 draws — but it deserves an explicit decision rather than an assumption.
