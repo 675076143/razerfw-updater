@@ -97,7 +97,7 @@ class FakeBootloader:
         program_ack_id: int = COMMAND_ID_PROGRAM,
         verify_overstates_length: bool = False,
         answers_entry: bool = True,
-        answers_exit: bool = False,
+        answers_exit: bool = True,
         busy_replies: int = 0,
     ) -> None:
         self.application_pid = application_pid
@@ -113,7 +113,12 @@ class FakeBootloader:
         #: A device that has already jumped to its bootloader cannot answer the
         #: command that sent it there. Silence is the expected case.
         self.answers_entry = answers_entry
-        #: Likewise for `DFUExit`, which the vendor polls exactly once.
+        #: Defaults to the behaviour observed on hardware 2026-08-07: the real
+        #: bootloader answers `DFUExit` with `status 0x01` (BUSY) and exits
+        #: correctly anyway. `False` reproduces the RE's prediction of silence
+        #: (the vendor sets `getrepretry = 1` because it does not expect a
+        #: reply at all) -- kept so `test_dfu_exit_never_answering_is_success`
+        #: still exercises that branch.
         self.answers_exit = answers_exit
         #: How many `RAZER_CMD_BUSY` answers precede each real one. A flash
         #: erase is not a register read, and this keyboard already answers BUSY
@@ -257,7 +262,13 @@ class FakeBootloader:
         if request.command_id == COMMAND_ID_EXIT:
             self.exited = True
             self.mode = Mode.APPLICATION
-            return self._reply_to(request) if self.answers_exit else None
+            # ⚠ Observed on hardware 2026-08-07: the real bootloader answers
+            # DFUExit with status 0x01 (BUSY) and then exits correctly. The RE
+            # predicted silence -- the vendor sets getrepretry = 1 because it
+            # does not expect a reply at all. This is the ONE place the fake has
+            # been corrected from an observation rather than from the RE, and
+            # the divergence is the point: nothing may gate on this byte.
+            return self._reply_to(request, status=_STATUS_BUSY) if self.answers_exit else None
 
         return self._reply_to(request, status=_STATUS_UNSUPPORTED)
 

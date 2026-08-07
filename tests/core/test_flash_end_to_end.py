@@ -153,6 +153,20 @@ def test_dfu_exit_never_answering_is_success():
     assert fake.exited
 
 
+def test_a_busy_answer_to_dfuexit_is_not_treated_as_a_failure():
+    """Observed 2026-08-07: the real bootloader answers DFUExit with status 0x01
+    and exits correctly anyway. The RE predicted silence. Anything that gates on
+    that byte would report a successful flash as failed and invite a retry that
+    erases working firmware."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    driver = OrnataDriver(fake, sleep=lambda _s: None)
+
+    reply = driver.exit_bootloader()
+
+    assert fake.exited, "the device was never told to exit"
+    assert reply is not None and reply.status == 0x01
+
+
 def test_a_device_that_answers_busy_before_every_reply_still_flashes():
     """The stage 3 conformance finding, end to end. razerfw used to send once,
     read once, and treat RAZER_CMD_BUSY as a hard failure -- so a device that
