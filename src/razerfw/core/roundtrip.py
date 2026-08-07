@@ -71,7 +71,7 @@ from razerfw.core.bootloader import wait_for_bootloader, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
 from razerfw.core.lock import process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
-from razerfw.fetch.cache import restore_owner
+from razerfw.core.record import Recorder
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id
@@ -101,30 +101,6 @@ class RoundTripResult:
     reported_pid: int | None
     record_path: Path
     notes: list[str] = field(default_factory=list)
-
-
-class Recorder:
-    """Append-and-flush observation log. Also prints, but never relies on it."""
-
-    def __init__(self, path: Path, monotonic: Callable[[], float] = time.monotonic) -> None:
-        self.path = path
-        self._monotonic = monotonic
-        self._start = monotonic()
-        self.notes: list[str] = []
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# razerfw round-trip observations\n\n")
-        # Written under sudo, but the operator has to be able to read, edit and
-        # paste this afterwards without another privilege escalation -- it is
-        # the record that goes into docs/hardware-notes.md.
-        restore_owner(path)
-
-    def note(self, message: str) -> None:
-        line = f"- `t+{self._monotonic() - self._start:7.3f}s`  {message}"
-        self.notes.append(line)
-        with self.path.open("a") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-        print(line, flush=True)
 
 
 def _read_ep0_descriptor(device: DetectedDevice) -> bytes | None:
