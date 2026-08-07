@@ -11,11 +11,13 @@ framing and differ only in `command_class` (`0x00` vs `0x10`) and in the USB
 PID. That is why this subclasses `StandardDriver` rather than replacing it: the
 version read is unchanged, and only the flash commands are new.
 
-⚠ **This module deliberately cannot enter the bootloader.** `enter_bootloader`
-stays `NotImplementedError` here, so that during phase 3b stage 1 there is no
-code path in razerfw capable of sending `command_class 0x00 / command_id 0x04`
-at all. Recovery ships first precisely so the irreversible command arrives last.
-See CLAUDE.md constraint 7.
+⚠ **This module can now enter the bootloader** (phase 3b stage 2). Stage 1
+deliberately shipped without `enter_bootloader` so that recovery existed before
+the irreversible command did; that ordering is spent, and `command_class 0x00 /
+command_id 0x04` lives here. It is still the most dangerous four bytes in the
+project -- read `_BOOTLOADER_MODE` and CLAUDE.md constraint 7 before touching
+it. Implementing it does **not** authorise running it: constraint 7 forbids
+sending it to any device until the maintainer says otherwise.
 """
 
 from __future__ import annotations
@@ -34,6 +36,27 @@ COMMAND_ID_VERIFY = 0x83
 COMMAND_ID_EXIT = 0x05
 COMMAND_ID_IDENTIFY = 0x80
 
+#: `EnterDeviceMode` is an *application*-mode command, so it carries class
+#: `0x00`, not the DFU class above. It is the only command in this module the
+#: device answers before it is in the bootloader.
+COMMAND_CLASS_APPLICATION = 0x00
+COMMAND_ID_ENTER_BOOTLOADER = 0x04
+
+#: ⚠ **The single most dangerous byte in razerfw.** It is a module constant, and
+#: `enter_bootloader` takes no parameter, on purpose: OpenRazer's
+#: `set_device_mode` is the *same* `0x00`/`0x04` command with its mode argument
+#: clamped to `0x00`/`0x03`, so this byte is most of what separates a routine
+#: call from an irreversible one (CLAUDE.md constraint 7). It must never become
+#: a parameter, an index field, a config value, or CLI input -- there is a test
+#: that fails if any call site passes a variable. Value confirmed from
+#: `FormFWUStep1.EnterBLMode()` calling `EnterDevMode(handle, 1)`.
+_BOOTLOADER_MODE = 0x01
+
+#: The vendor's `getrepretry` for `EnterDeviceMode`: poll for a reply five
+#: times, then give up. Giving up is not an error here -- see
+#: `enter_bootloader`.
+_ENTER_POLL_ATTEMPTS = 5
+
 #: Every DFU command in the vendor DLL is sent at transaction id `0x00` -- left
 #: there by its `memset`, never written. This is NOT the index's
 #: `transaction_id`, which describes the *version read* and is `0xff` for this
@@ -41,6 +64,10 @@ COMMAND_ID_IDENTIFY = 0x80
 DFU_TRANSACTION_ID = 0x00
 
 _STATUS_SUCCESSFUL = 0x02
+#: The two statuses the vendor's transact helper polls *past* rather than
+#: reporting: "not ready" and "busy". Everything else ends the poll.
+_STATUS_NOT_READY = 0x00
+_STATUS_BUSY = 0x01
 
 #: `DFUProgram` may be answered with this id instead of its own, provided no
 #: packets remain. New in the 2025 transport helper -- 2022 rejected any
@@ -111,6 +138,66 @@ class OrnataDriver(StandardDriver):
                 f"({describe_status(response.status)}), expected {_STATUS_SUCCESSFUL:#04x}"
             )
         return response
+
+    def enter_bootloader(self) -> RazerReport | None:
+        """Tell the running firmware to restart in bootloader mode.
+
+        ⚠ **This is the irreversible one.** After it lands the device stops
+        being a keyboard, re-enumerates on a different USB PID, and the only way
+        back is a completed flash or `DFUExit`. CLAUDE.md constraint 7 forbids
+        sending it to any device without the maintainer's explicit say-so;
+        nothing about this method existing changes that.
+
+        Takes no argument. The mode byte is `_BOOTLOADER_MODE`, a module
+        constant -- see its comment for why that is a safety property rather
+        than a style choice.
+
+        **Returns the device's reply, or `None` if it never answered, and never
+        raises on either.** A device that has already rebooted into its
+        bootloader cannot answer, so silence is the *expected* outcome of a
+        successful entry, exactly as with `exit_bootloader`. Razer's own
+        `EnterBLMode()` discards the return value entirely and waits on a
+        50-second device-arrival timer instead. Success is judged by
+        re-enumeration, in `core/bootloader.py` -- never here. The reply is
+        returned rather than dropped only so stage 4 can record whether one
+        arrived, which is one of the questions the round-trip exists to answer.
+
+        A failure to *send*, on the other hand, is a real error and does raise:
+        nothing reached the device, so there is no transition to wait for.
+        """
+        request = RazerReport(
+            command_class=COMMAND_CLASS_APPLICATION,
+            command_id=COMMAND_ID_ENTER_BOOTLOADER,
+            data_size=2,
+            arguments=bytes([_BOOTLOADER_MODE, 0x00]),
+            transaction_id=DFU_TRANSACTION_ID,
+        )
+        try:
+            self.transport.send_feature_report(request.pack())
+        except TransportError as exc:
+            raise DriverError(
+                f"could not send the bootloader-entry command: {exc}"
+            ) from exc
+
+        # The vendor's `getrepretry` poll, including its habit of ignoring a
+        # reply that does not echo the request rather than failing on it: on a
+        # device with other traffic in flight that is how it resynchronises.
+        for _attempt in range(_ENTER_POLL_ATTEMPTS):
+            self._sleep(self._DFU_DELAY_S)
+            try:
+                response = RazerReport.unpack(self.transport.get_feature_report())
+            except (TransportError, ValueError):
+                return None
+            if (response.transaction_id, response.command_class, response.command_id) != (
+                DFU_TRANSACTION_ID,
+                COMMAND_CLASS_APPLICATION,
+                COMMAND_ID_ENTER_BOOTLOADER,
+            ):
+                continue
+            if response.status in (_STATUS_NOT_READY, _STATUS_BUSY):
+                continue
+            return response
+        return None
 
     def erase(self, start: int, end: int) -> None:
         """Erase the flash region [start, end). Addresses are big-endian 32-bit."""

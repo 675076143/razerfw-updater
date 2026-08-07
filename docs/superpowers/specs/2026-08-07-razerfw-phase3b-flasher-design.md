@@ -1,8 +1,10 @@
 # razerfw Phase 3b — The Flasher, Recovery First
 
 **Date:** 2026-08-07
-**Status:** Draft design, **not approved** — it requires a maintainer decision that
-no agent may make on its behalf (see "The constraint-7 decision")
+**Status:** **D1 approved** by the maintainer (2026-08-07); Stages 0, 1 and 2 are
+implemented. **D2 and D3 are not approved**, so no razerfw code has been run
+against hardware and none may be — see "The constraint-7 decision". An agent may
+not infer D2 from D1 having been taken, nor from Stage 3 passing.
 **Parent spec:** `2026-07-24-razer-firmware-updater-design.md`
 **Predecessor:** `2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
 
@@ -125,11 +127,13 @@ The decision has three parts, and they can be taken separately:
 | **D3** | A **full flash** of the Ornata V3 X. | No |
 
 **D1 requires no decision and is where this cycle should start.** Nothing in
-"Stages 0–2" below touches hardware.
+"Stages 0–2" below touches hardware. **D1 was taken on 2026-08-07 and Stages
+0–2 are done.**
 
-D2 and D3 are the maintainer's alone. The spec's recommendation is: take D1 now,
-take D2 only after the Stage 3 review gate below, and treat D3 as a separate
-conversation informed by what D2 actually observed.
+D2 and D3 are the maintainer's alone, and **neither has been taken.** The
+spec's recommendation is: take D1 now, take D2 only after the Stage 3 review
+gate below, and treat D3 as a separate conversation informed by what D2 actually
+observed.
 
 **What stays forbidden regardless:**
 
@@ -285,7 +289,39 @@ existing validation and still be unflashable. Worth a test that a `usb` blob
 without a load address is rejected at load time, so this cannot recur silently
 for the next device.
 
-## Stage 2 — `update`, and the fake bootloader (no device I/O)
+## Stage 2 — `update`, and the fake bootloader (no device I/O) — ✅ **DONE 2026-08-07**
+
+**Status:** implemented under D1, 424 tests green, nothing run against hardware.
+`update` really is one delegation to `run_recover` — the claim below held. Four
+things worth knowing that this section did not say:
+
+- **`enter_bootloader` returns the device's reply, or `None`, and never raises
+  after a successful send.** A device that entered the bootloader has already
+  rebooted and cannot answer, so silence is the expected outcome of *success* —
+  the same argument this spec makes for `DFUExit`, which it did not make for
+  entry. Razer's `EnterBLMode()` discards the return value and waits on a 50 s
+  arrival timer. Success is judged by re-enumeration. The reply is returned
+  rather than dropped only so Stage 4 can record whether one arrived, which is
+  one of the four questions the round-trip exists to answer. A failure to
+  *send* does still raise: nothing reached the device, so there is nothing to
+  wait for.
+- **The image is downloaded and sha256-verified before entry, not after.**
+  Stage 4's preconditions demand this and a naive "recover with entry in front"
+  would have done it the other way round. The inner `recover` re-verifies from
+  cache, so the check exists twice on purpose.
+- **New `core/payload.py`** holds blob selection and the constraint-3 checksum,
+  shared by both commands, so the rule that no flag bypasses the hash lives in
+  exactly one place and cannot be eroded in one caller only.
+- **`update` refuses any family whose driver has not overridden
+  `enter_bootloader`.** That is what keeps it off the BlackShark and the
+  DeathAdder without answering the open question about an `expendable` index
+  field — the guard is structural, and no safety-relevant flag moved into data.
+
+Deferred deliberately, and flagged for Stage 3's review: **neither `update` nor
+`recover` takes `core/lock.py`'s flock.** Stage 4's preconditions list "lockfile
+held", this section did not, and adding it to one command and not the other
+would be worse than adding it to neither. It should land as its own change
+before D2.
 
 `update` is `recover` with `enter_bootloader()` and a re-enumeration wait in
 front. That is the whole difference, and if it turns out to be more, Stage 1's

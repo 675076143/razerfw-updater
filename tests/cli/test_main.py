@@ -130,18 +130,93 @@ def test_table_shows_vendor_exact_version_strings():
     assert "1.0" in table            # the device's own reading, shown as-is
 
 
-def test_update_without_dry_run_refuses(monkeypatch, capsys):
+def _one_device(monkeypatch, product_id=0x02A2):
     from pathlib import Path
     from razerfw.cli import main as cli
     from razerfw.core.device import DetectedDevice
 
     monkeypatch.setattr(cli, "detect_devices", lambda: [
-        DetectedDevice(0x1532, 0x0576, "Razer BlackShark", Path("/dev/hidraw6"))
+        DetectedDevice(0x1532, product_id, "Razer", Path("/dev/hidraw9"),
+                       control_verified=True)
     ])
+    monkeypatch.setattr("razerfw.openrazer.sysfs.battery_from_sysfs", lambda _d: None)
+
+
+def test_update_is_a_dry_run_unless_confirmed(monkeypatch):
+    """Safety invariant, at the CLI: there must be no way to enter a bootloader
+    by *omitting* an argument. `--dry-run` used to be the flag here and
+    `--confirm` the flag on `recover`; two commands that do nearly the same
+    thing disagreeing about which way the default points is how muscle memory
+    bricks a device."""
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    called = []
+    monkeypatch.setattr("razerfw.core.update.run_update",
+                        lambda *a, **kw: called.append(kw) or _FakeUpdateResult())
+    main(["update"])
+    assert called and called[0]["confirm"] is False
+
+
+def test_update_passes_confirm_through_and_warns(monkeypatch, capsys):
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    called = []
+    monkeypatch.setattr("razerfw.core.update.run_update",
+                        lambda *a, **kw: called.append(kw) or _FakeUpdateResult())
+    main(["update", "--confirm"])
+    assert called[0]["confirm"] is True
+    assert "brick" in capsys.readouterr().out
+
+
+def test_update_no_longer_accepts_dry_run(monkeypatch):
+    """Dropped rather than accepted-and-ignored, so a script carrying the old
+    flag fails loudly instead of quietly meaning something new. argparse exits
+    non-zero, which is the safe direction: nothing is written."""
+    import pytest
+
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    with pytest.raises(SystemExit):
+        main(["update", "--dry-run"])
+
+
+def test_update_points_a_bootloader_mode_device_at_recover(monkeypatch, capsys):
+    """A stranded device resolves to no index entry, so without this it would be
+    told "no firmware known" -- the least useful thing to say to someone whose
+    keyboard has stopped being a keyboard."""
+    from razerfw.cli import main as cli
+
+    _one_device(monkeypatch, product_id=0x110E)
     code = cli.main(["update"])
-    captured = capsys.readouterr()
-    assert code == cli.EXIT_ERROR
-    assert "--dry-run" in captured.out + captured.err
+    out = "".join(capsys.readouterr())
+    assert code == cli.EXIT_ATTENTION
+    assert "recover" in out and "no firmware known" not in out
+
+
+def test_update_reports_a_refusal_without_a_traceback(monkeypatch, capsys):
+    from razerfw.cli.main import main
+    from razerfw.core.update import UpdateError
+
+    _one_device(monkeypatch)
+
+    def boom(*_a, **_kw):
+        raise UpdateError("this device is already in bootloader mode")
+
+    monkeypatch.setattr("razerfw.core.update.run_update", boom)
+    code = main(["update"])
+    out = "".join(capsys.readouterr())
+    assert code != 0
+    assert "already in bootloader mode" in out
+    assert "Traceback" not in out
+
+
+class _FakeUpdateResult:
+    blocks: list[str] = []
+    flashed = False
+    message = "dry run"
 
 
 def test_recover_on_an_unidentifiable_bootloader_refuses_clearly(monkeypatch, capsys):

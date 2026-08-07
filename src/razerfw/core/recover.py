@@ -16,7 +16,6 @@ behind an explicit opt-in, and CLAUDE.md constraint 7 still stands.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,9 +23,10 @@ from pathlib import Path
 from razerfw.core.bootloader import find_bootloader, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
 from razerfw.core.flash import write_image
+from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
-from razerfw.index.schema import Blob, BlobTransport, Index, IndexEntry, Trust
+from razerfw.index.schema import Index, IndexEntry, Trust
 from razerfw.openrazer.daemon import start_daemon, stop_daemon
 
 
@@ -51,34 +51,6 @@ def _open_driver(device: DetectedDevice, entry: IndexEntry):
     return driver_for(entry.driver)(
         HidrawTransport(device.hidraw_path), transaction_id=entry.transaction_id
     )
-
-
-def _usb_blob(entry: IndexEntry, blobs: tuple[Blob, ...]) -> Blob:
-    """The single USB-writable blob, or a refusal.
-
-    Filtering on transport is not optional bookkeeping: the DeathAdder's two
-    mouse images are Nordic Secure DFU over GATT, and pushing one down this path
-    would write BLE firmware to a receiver over HID.
-    """
-    usb = [b for b in blobs if b.transport is BlobTransport.USB]
-    if not usb:
-        raise RecoverError(
-            f"{entry.usb_id}: no blob in this release is writable over usb "
-            f"(found: {', '.join(b.transport.value for b in blobs) or 'none'})"
-        )
-    if len(usb) > 1:
-        raise RecoverError(
-            f"{entry.usb_id}: this release has {len(usb)} usb blobs "
-            f"({', '.join(b.role for b in usb)}); multi-image recovery is not "
-            "implemented, and guessing an order could brick the device"
-        )
-    blob = usb[0]
-    if blob.start_address is None:
-        raise RecoverError(
-            f"{entry.usb_id}: blob {blob.role!r} has no load address, so there is "
-            "nowhere to write it -- the flash commands take absolute addresses"
-        )
-    return blob
 
 
 def run_recover(
@@ -138,22 +110,16 @@ def run_recover(
     release = entry.latest
     if release is None:
         raise RecoverError(f"{entry.usb_id}: the index lists no firmware for this device")
-    blob = _usb_blob(entry, release.blobs)
-
-    exe = download(release.url, release.sha256, cache_dir)
-    dest = cache_dir / f"{release.sha256.lower()}.extracted"
-    extracted = dict(extract(exe, dest, [blob]))
-    image = Path(extracted[blob]).read_bytes()
-
-    # Constraint 3, re-checked here rather than trusted from the fetch layer.
-    # This is the last point before bytes reach the device, and no flag bypasses
-    # it -- a blob whose hash is absent from the index is never written.
-    actual = hashlib.sha256(image).hexdigest()
-    if actual != blob.sha256.lower():
-        raise RecoverError(
-            f"{entry.usb_id}: extracted image sha256 {actual} does not match the "
-            f"index ({blob.sha256.lower()}); refusing to write"
+    # Blob selection and the constraint-3 checksum live in `core/payload.py` so
+    # that `update` cannot drift from them; the wrapper only restates the
+    # failure as a `RecoverError` for the CLI.
+    try:
+        blob = select_usb_blob(entry, release.blobs)
+        image = fetch_verified_image(
+            entry, release, blob, cache_dir, download=download, extract=extract
         )
+    except PayloadError as exc:
+        raise RecoverError(str(exc)) from exc
 
     if not confirm:
         return RecoverResult(

@@ -1,9 +1,13 @@
 """razerfw command line interface.
 
 `check` is read-only and does no network I/O. `extract` downloads and unpacks a
-firmware blob (network, no device I/O). `update`/`recover` are the write path;
-in phase 2 they run the full safety pipeline under `--dry-run` only and never
-write firmware.
+firmware blob (network, no device I/O). `update` and `recover` are the write
+path: both are dry runs by default and write only behind `--confirm`.
+
+⚠ Neither is authorised to run against hardware. CLAUDE.md constraint 7 forbids
+sending a bootloader-entry, erase, write or reset command to any device until
+the maintainer says otherwise; `--confirm` guards against accident, not against
+that decision.
 """
 
 from __future__ import annotations
@@ -71,7 +75,7 @@ def _check() -> int:
     if any(r.status is Status.IN_BOOTLOADER for r in results):
         print(
             "\nA device is in bootloader mode — a previous flash may have been "
-            "interrupted. Recovery arrives in phase 3.",
+            "interrupted. Run `razerfw recover` to re-drive it.",
             file=sys.stderr,
         )
     if any(r.status is Status.OUTDATED for r in results):
@@ -120,18 +124,24 @@ def _extract(selector: str | None) -> int:
     return EXIT_OK
 
 
+def _progress_printer():
+    def show(done: int, total: int) -> None:
+        print(f"\r  writing chunk {done}/{total}", end="", flush=True)
+        if done == total:
+            print()
+
+    return show
+
+
 def _update(args) -> int:
-    from razerfw.core.session import run_update
+    """Enter the bootloader and flash. Writes only behind `--confirm`.
+
+    ⚠ CLAUDE.md constraint 7 still forbids running this against hardware. The
+    flag guards against accident; it is not the maintainer's decision.
+    """
+    from razerfw.core import update as update_module
     from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
     from razerfw.openrazer.sysfs import battery_from_sysfs
-
-    if not args.dry_run:
-        print(
-            "razerfw update/recover does not flash in phase 2. Re-run with --dry-run "
-            "to exercise the full safety pipeline (no device is written).",
-            file=sys.stderr,
-        )
-        return EXIT_ERROR
 
     index = load_shipped_index()
     devices = detect_devices()
@@ -142,38 +152,44 @@ def _update(args) -> int:
     if device is None:
         return EXIT_ERROR
 
-    # `recover` targets a device already in bootloader mode, which presents a
-    # shifted PID and resolves via bootloader_usb_id, not its normal usb_id.
-    entry = None
-    if args.command == "recover":
-        entry = resolve_bootloader(index, device)
-        if entry is None and is_bootloader_id(device.usb_id):
-            print(
-                f"{device.usb_id}: device is in bootloader mode, but the index does not "
-                "yet map this bootloader PID to a device (bootloader_usb_id is unknown "
-                "until observed). Re-driving the flash arrives in phase 3."
-            )
-            return EXIT_ATTENTION
-    if entry is None:
-        entry = resolve(index, device)
+    # Checked here as well as in run_update, because a bootloader-mode device
+    # does not resolve to an index entry and would otherwise be reported as
+    # "no firmware known" -- the least useful thing to say to someone whose
+    # keyboard has stopped being a keyboard.
+    if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
+        print(
+            f"{device.usb_id}: this device is already in bootloader mode. "
+            "Run `razerfw recover` — `update` cannot enter a bootloader from a "
+            "bootloader.",
+            file=sys.stderr,
+        )
+        return EXIT_ATTENTION
+
+    entry = resolve(index, device)
     if entry is None or entry.latest is None:
         print(f"{device.usb_id}: no firmware known in the index; nothing to flash.")
         return EXIT_ERROR
 
-    result = run_update(
-        device, entry, entry.latest,
-        allow_untested=args.allow_untested,
-        battery_percent=battery_from_sysfs(device),
-        exercise_daemon=args.exercise_daemon,
-    )
+    if args.confirm:
+        print("WARNING: flashing firmware can brick your device.")
+
+    try:
+        result = update_module.run_update(
+            index, device, entry,
+            allow_untested=args.allow_untested,
+            confirm=args.confirm,
+            battery_percent=battery_from_sysfs(device),
+            progress=_progress_printer() if args.confirm else None,
+        )
+    except update_module.UpdateError as exc:
+        print(f"update: {exc}", file=sys.stderr)
+        return EXIT_ATTENTION
+
     if result.blocks:
         print("Preflight blocked the update:")
         for reason in result.blocks:
             print(f"  - {reason}")
         return EXIT_ATTENTION
-    # Surface the safety messaging the phase-3 interactive confirmation will gate on.
-    print(f"{entry.name}: firmware {str(entry.latest)} is available to flash.")
-    print("WARNING: flashing firmware can brick your device. No write is performed in phase 2.")
     print(result.message)
     return EXIT_OK
 
@@ -189,17 +205,12 @@ def _recover(args) -> int:
 
     index = load_shipped_index()
 
-    def show(done: int, total: int) -> None:
-        print(f"\r  writing chunk {done}/{total}", end="", flush=True)
-        if done == total:
-            print()
-
     try:
         result = recover_module.run_recover(
             index=index,
             allow_untested=args.allow_untested,
             confirm=args.confirm,
-            progress=show if args.confirm else None,
+            progress=_progress_printer() if args.confirm else None,
         )
     except recover_module.RecoverError as exc:
         print(f"recover: {exc}", file=sys.stderr)
@@ -219,23 +230,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
 
+    # Both write commands take `--confirm`, not `--dry-run`: a dry run is the
+    # default and writing is the thing you have to ask for, so that no argument
+    # can be *omitted* into a write. They used to disagree on this, which is
+    # exactly the kind of difference that gets a device bricked by muscle
+    # memory. `--dry-run` is gone rather than accepted-and-ignored, so a script
+    # carrying it fails loudly instead of silently meaning something new.
     update_parser = subparsers.add_parser(
-        "update", help="flash a device's firmware (--dry-run pipeline only; see phase 3b)"
+        "update", help="enter the bootloader and flash a device's firmware"
     )
     update_parser.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
-    update_parser.add_argument("--dry-run", action="store_true",
-                               help="run the safety pipeline without flashing")
+    update_parser.add_argument(
+        "--confirm", action="store_true",
+        help="actually enter the bootloader and write; without this every step "
+             "runs except the irreversible ones",
+    )
     update_parser.add_argument("--allow-untested", action="store_true",
                                help="permit an 'untested' index entry")
-    update_parser.add_argument("--exercise-daemon", action="store_true",
-                               help="actually stop/restart the OpenRazer daemon during the dry run")
 
-    # `recover` is deliberately not folded into the loop above. It takes
-    # `--confirm`, not `--dry-run`: a dry run is the default and writing is the
-    # thing you have to ask for, so that no argument can be *omitted* into a
-    # write. It also takes no selector -- it finds the bootloader-mode device
-    # itself, because a stranded device does not answer the queries a selector
-    # would be matched against.
+    # `recover` takes no selector -- it finds the bootloader-mode device itself,
+    # because a stranded device does not answer the queries a selector would be
+    # matched against.
     recover_parser = subparsers.add_parser(
         "recover", help="re-drive a flash on a device already in bootloader mode"
     )

@@ -16,8 +16,15 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-razerfw still writes nothing to hardware.** **309 tests, all passing with no
+Phase 3b stages 0–2 complete — the flasher exists and is fully tested, and
+razerfw still writes nothing to hardware.** **424 tests, all passing with no
 device attached.**
+
+⚠ **The distinction that matters: the code can now flash, and is not authorised
+to.** Phase 3b's decision D1 ("implement everything, no device I/O") was
+approved on 2026-08-07. **D2 (the bootloader round-trip) and D3 (a full flash)
+were not**, and an agent may not infer either from D1, from the tests being
+green, or from the Ornata being expendable. Constraint 7 stands as written.
 
 **The "next standard-protocol device is an index entry with zero code changes"
 claim was tested and held** (2026-08-07, Ornata V3 X keyboard, a `razerkbd`
@@ -61,20 +68,42 @@ see the delay-tier note below.
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
-- **Write path — phase 3b stage 1 (`recover`) is implemented; nothing is
-  authorised to run against hardware.** `drivers/ornata.py` speaks the five
-  bootloader-mode commands (`DFUErase`/`Program`/`Verify`/`Exit` and the
-  `0x10`/`0x80` identify); `core/bootloader.py` does chunking and
-  re-enumeration; `core/flash.py` is the erase→program→verify→exit sequence;
-  `core/recover.py` + `razerfw recover --confirm` drive a device that is
-  *already* in bootloader mode. ⚠ **`enter_bootloader` is still
-  `NotImplementedError` and no module defines command id `0x04`** — recovery
-  ships before flashing on purpose, so the irreversible command arrives last
-  (stage 2). `update` remains the phase-2 `--dry-run` stub.
-  Two invariants worth knowing: **every failure path declines to
-  `exit_bootloader`**, leaving the device where `recover` can reach it rather
-  than jumping to a half-written image; and the DFU path uses transaction id
-  `0x00`, *not* the index's `transaction_id`, which describes the version read.
+- **Write path — phase 3b stages 1 and 2 are implemented; nothing is authorised
+  to run against hardware.** `drivers/ornata.py` speaks all six flash commands
+  (`DFUErase`/`Program`/`Verify`/`Exit`, the `0x10`/`0x80` identify, and — new
+  in stage 2 — `EnterDeviceMode`, `class 0x00 / id 0x04`); `core/bootloader.py`
+  does chunking and re-enumeration; `core/flash.py` is the
+  erase→program→verify→exit sequence; `core/payload.py` picks the blob and
+  enforces the constraint-3 checksum for both write commands;
+  `core/recover.py` + `razerfw recover --confirm` drive a device already in
+  bootloader mode, and `core/update.py` + `razerfw update --confirm` are that
+  plus bootloader entry and a re-enumeration wait in front — **one delegation,
+  literally `run_recover`**, so there is one write sequence and one checksum.
+  Both commands are dry runs by default; `update`'s `--dry-run` flag is gone.
+  Things it is expensive to rediscover:
+  - **`_BOOTLOADER_MODE = 0x01` is a module constant and `enter_bootloader`
+    takes no argument**, with a test that fails if any call site passes one.
+    Constraint 7's margin is that byte.
+  - **`enter_bootloader` never raises after a successful send, and returns the
+    reply or `None`.** A device that entered has rebooted and cannot answer, so
+    silence means success; re-enumeration is the judge, exactly as for
+    `DFUExit`. A failed *send* does raise.
+  - **The image is downloaded and sha256-verified before entry**, so a broken
+    download leaves a working keyboard rather than a bootloader waiting for
+    bytes we then refuse to send.
+  - **`update` refuses any family whose driver has not overridden
+    `enter_bootloader`** — that is what keeps it off the BlackShark and the
+    DeathAdder, structurally, with no safety flag in index data.
+  - **Every failure path declines to `exit_bootloader`**, leaving the device
+    where `recover` can reach it rather than jumping to a half-written image.
+  - The flash path uses transaction id `0x00`, *not* the index's
+    `transaction_id`, which describes the version read.
+  - ⚠ **Neither command holds `core/lock.py`'s flock yet.** Stage 4's
+    preconditions require it; it should land before D2.
+  - `tests/fakes/fake_bootloader.py` is the DFU state machine as a `Transport`,
+    so the real driver, sequence and orchestration run end to end in CI. **Read
+    its docstring before trusting it** — it was built from the same RE as the
+    implementation, so it is a regression harness, not an oracle.
 - **Write scaffolding** — `core/preflight.py` gates (battery ≥ 50%, trust,
   USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl stop/start);
   `core/lock.py` (flock).
@@ -124,23 +153,26 @@ has no oracle — the golden-trace tooling is built, unused, and costs nothing t
 keep. See `docs/re/blackshark-v3-usb-capture.md` and the phase-3a′ spec,
 `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`.
 
-Not implemented: any flash or bootloader entry; the daemon-managed
-stop→flash→restart *with a write*; `ReplayTransport`; reproducing the resource
+Not implemented: `ReplayTransport`; reproducing the resource
 extraction inside razerfw's Python path (the C# `tools/extract-resources` does it
-for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read. The
+for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read; the
+flock around the write commands. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **phase 3b** (the flasher) would be specced against **RE-only** ground
-truth — no golden trace. Whether it proceeds under that reduced confidence is a
-decision for its own spec; see "Known limitation" in the phase-3a′ spec. Two
-things changed on 2026-08-07 that its spec must weigh: the Ornata flash protocol
-is now **fully reversed** (statically) rather than an orientation sketch, and the
-"no recovery path" premise turned out to be **wrong about the protocol** while
-staying true about the evidence — a recovery path is specified and portable, but
-has never been executed. The obvious sequencing consequence: **build and review
-the recovery path before the flasher**, since it is the same transport and the
-same 91-byte framing, and it is what makes a failed flash survivable.
+Next: **phase 3b stage 3, the review gate** —
+`docs/superpowers/specs/2026-08-07-razerfw-phase3b-flasher-design.md`. It is not
+a style review: it is a **line-by-line conformance check of every emitted byte
+against `docs/re/ornata-v3-x-updater.md`**, plus a written abort plan, plus the
+flock that stage 2 deliberately left out. Passing it is what D2 (the bootloader
+round-trip) would hang on — it does not grant D2.
+
+Everything written so far rests on **RE-only** ground truth: no byte razerfw
+sends has ever been observed on a wire, and no golden trace exists or will. The
+fake bootloader does not change that; it was built from the same reading. The
+highest-value thing stage 4 would buy is not a flashed keyboard, it is the
+project's **first on-the-wire observation** — after which every RE claim it
+touches either graduates to "confirmed" or gets corrected.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
@@ -214,6 +246,16 @@ without the maintainer explicitly saying so in the conversation.
    Any razerfw code that sends class `0x00`/id `0x04` must treat the mode byte as
    a live weapon and must never derive it from an index field, config, or user
    input. Detail: `docs/re/razer-mouse-flash-protocol.md`.
+
+   ⚠ **As of phase 3b stage 2 (2026-08-07) razerfw contains that command.**
+   `OrnataDriver.enter_bootloader` sends class `0x00` / id `0x04` / mode `0x01`,
+   and `razerfw update --confirm` reaches it. The mode byte is
+   `_BOOTLOADER_MODE`, a module constant; the method takes no argument; a test
+   fails the build if any call site passes one. **The constraint is unchanged by
+   its existence** — D1 authorised writing the code and explicitly did not
+   authorise running it. Do not run `update --confirm` or `recover --confirm`
+   against hardware, and do not treat "the flasher is reviewed" as satisfied
+   until stage 3 has actually happened and the maintainer has taken D2.
 
 ## Hardware context
 

@@ -54,6 +54,37 @@ def find_bootloader(devices: Iterable[DetectedDevice]) -> DetectedDevice | None:
     return None
 
 
+def _wait_for(
+    matches: Callable[[DetectedDevice], bool],
+    description: str,
+    *,
+    detect: Callable[[], Iterable[DetectedDevice]],
+    timeout_s: float,
+    poll_s: float,
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+) -> DetectedDevice:
+    """Poll `detect` until something matches, or raise `BootloaderError`.
+
+    Detection errors are swallowed and retried: a device that is re-enumerating
+    leaves sysfs briefly inconsistent, so an `OSError` mid-transition is the
+    normal case here rather than a fault. Giving up on the first stumble would
+    report a working transition as a failure -- and on this code path a spurious
+    failure invites a retry that erases working firmware.
+    """
+    deadline = monotonic() + timeout_s
+    while True:
+        try:
+            for device in detect():
+                if matches(device):
+                    return device
+        except OSError:
+            pass
+        if monotonic() >= deadline:
+            raise BootloaderError(f"no {description} appeared within {timeout_s:g}s")
+        sleep(poll_s)
+
+
 def wait_for_usb_id(
     usb_id: str,
     *,
@@ -63,25 +94,42 @@ def wait_for_usb_id(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> DetectedDevice:
-    """Block until a device with `usb_id` appears, or raise `BootloaderError`.
-
-    Detection errors are swallowed and retried: a device that is re-enumerating
-    leaves sysfs briefly inconsistent, so an `OSError` mid-transition is the
-    normal case here rather than a fault. Giving up on the first stumble would
-    report a working transition as a failure -- and on this code path a spurious
-    failure invites a retry that erases working firmware.
-    """
+    """Block until a device with `usb_id` appears, or raise `BootloaderError`."""
     wanted = usb_id.lower()
-    deadline = monotonic() + timeout_s
-    while True:
-        try:
-            for device in detect():
-                if device.usb_id == wanted:
-                    return device
-        except OSError:
-            pass
-        if monotonic() >= deadline:
-            raise BootloaderError(
-                f"no device with USB ID {wanted} appeared within {timeout_s:g}s"
-            )
-        sleep(poll_s)
+    return _wait_for(
+        lambda device: device.usb_id == wanted,
+        f"device with USB ID {wanted}",
+        detect=detect, timeout_s=timeout_s, poll_s=poll_s,
+        sleep=sleep, monotonic=monotonic,
+    )
+
+
+def wait_for_bootloader(
+    *,
+    detect: Callable[[], Iterable[DetectedDevice]],
+    expected_usb_id: str | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    poll_s: float = DEFAULT_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> DetectedDevice:
+    """Block until a device in bootloader mode appears.
+
+    `expected_usb_id` is the index's `bootloader_usb_id` when it has one. It is
+    `null` for every device shipped today, because the PID is vendor-declared and
+    has never been observed on a bus -- so the fallback is `is_bootloader_id`,
+    the generic Razer bootloader set. Being precise when the index knows and
+    permissive when it does not is the difference between a flasher that works
+    on the hardware we have and one that refuses to.
+    """
+    if expected_usb_id is not None:
+        return wait_for_usb_id(
+            expected_usb_id, detect=detect, timeout_s=timeout_s, poll_s=poll_s,
+            sleep=sleep, monotonic=monotonic,
+        )
+    return _wait_for(
+        lambda device: is_bootloader_id(device.usb_id),
+        "device in bootloader mode",
+        detect=detect, timeout_s=timeout_s, poll_s=poll_s,
+        sleep=sleep, monotonic=monotonic,
+    )

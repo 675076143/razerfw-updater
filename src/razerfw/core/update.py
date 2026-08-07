@@ -1,0 +1,254 @@
+"""`update`: put a device into its bootloader, then flash it.
+
+Phase 3b stage 2. The design claim this module has to keep honest is the spec's:
+**`update` is `recover` with `enter_bootloader()` and a re-enumeration wait in
+front, and that is the whole difference.** So it really does delegate: once the
+device has re-enumerated in bootloader mode, `run_recover` drives the erase,
+program, verify and exit. One write sequence, one checksum, one identity check,
+exercised by both commands.
+
+Everything before that delegation is refusal. In order:
+
+1. the device must not already be in bootloader mode -- that is `recover`'s job,
+   and entering the bootloader from the bootloader is undefined (invariant 6);
+2. its control interface must have been identified, not guessed (invariant 3);
+3. razerfw must have a reversed flash protocol for the family at all;
+4. the preflight gates must pass (battery, trust, USB cable);
+5. the running version must be read **directly**, never through OpenRazer, and
+   must actually be older than the index's (invariant 5);
+6. the image must be downloaded and sha256-verified **before** entry (invariant
+   4) -- not because entry writes it, but because a device that refuses to leave
+   its bootloader turns the next five minutes into a real flash, and that is not
+   the moment to discover the download is broken.
+
+⚠ **Nothing here is authorised to run against a device.** CLAUDE.md constraint 7
+forbids sending the bootloader-entry command to any device until the maintainer
+says otherwise, and implementing it does not grant that. `--confirm` is a gate
+against accident, not a substitute for the decision.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from razerfw.core.bootloader import wait_for_bootloader
+from razerfw.core.device import DetectedDevice
+from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
+from razerfw.core.preflight import gather_blocks
+from razerfw.core.recover import run_recover
+from razerfw.core.version import Version
+from razerfw.drivers.base import DriverError, RazerDriver
+from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
+from razerfw.fetch.extract import extract_firmware
+from razerfw.index.resolver import is_bootloader_id, resolve_bootloader
+from razerfw.index.schema import Index, IndexEntry
+from razerfw.openrazer.daemon import start_daemon, stop_daemon
+from razerfw.transport.base import TransportError
+
+
+class UpdateError(Exception):
+    """Raised when an update cannot proceed. Nothing has been written."""
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    device: DetectedDevice
+    entry: IndexEntry
+    current: Version | None
+    latest: Version | None
+    flashed: bool
+    message: str
+    blocks: list[str] = field(default_factory=list)
+
+
+def _enter_bootloader(device: DetectedDevice, entry: IndexEntry) -> None:
+    """Open the control interface, send the entry command, close it.
+
+    Deliberately a *function*, not a driver handed around: the node this opens
+    stops existing seconds later when the device re-enumerates, and the
+    bootloader-side driver is opened fresh by `recover` against the new node.
+    Holding one open across the transition would be holding a stale fd over the
+    riskiest ten seconds in the program.
+
+    It takes no mode argument and passes none. See `_BOOTLOADER_MODE` in
+    `drivers/ornata.py`.
+    """
+    from razerfw.transport.hidraw import HidrawTransport
+
+    with HidrawTransport(device.hidraw_path) as transport:
+        driver = driver_for(entry.driver)(transport, transaction_id=entry.transaction_id)
+        driver.enter_bootloader()
+
+
+def _supports_bootloader_entry(entry: IndexEntry) -> bool:
+    """Has this family's flash protocol actually been reversed?
+
+    `RazerDriver.enter_bootloader` raises `NotImplementedError`; a family that
+    has not overridden it has no flash path, and this is what keeps `update`
+    away from the BlackShark (Airoha protocol unreversed, daily driver) and the
+    DeathAdder (its mouse bootloader is BLE Nordic DFU, a transport razerfw does
+    not have) without putting a safety flag in index data.
+    """
+    try:
+        driver_class = driver_for(entry.driver)
+    except UnknownDriverError:
+        return False
+    return driver_class.enter_bootloader is not RazerDriver.enter_bootloader
+
+
+def run_update(
+    index: Index,
+    device: DetectedDevice,
+    entry: IndexEntry,
+    *,
+    allow_untested: bool,
+    confirm: bool,
+    battery_percent: int | None = None,
+    cache_dir: Path = DEFAULT_CACHE,
+    detect: Callable[[], list[DetectedDevice]] | None = None,
+    read_version: Callable[[DetectedDevice, IndexEntry], Version] | None = None,
+    enter: Callable[[DetectedDevice, IndexEntry], None] = _enter_bootloader,
+    wait_bootloader=wait_for_bootloader,
+    recover=run_recover,
+    download=download_firmware,
+    extract=extract_firmware,
+    stop=stop_daemon,
+    start=start_daemon,
+    progress: Callable[[int, int], None] | None = None,
+) -> UpdateResult:
+    """Flash `device`. With `confirm=False` nothing is written and no mode is entered.
+
+    A dry run is the default and it is worth something: it runs every gate,
+    reads the version off the device, downloads and checksums the image, and
+    stops at the last instruction before the irreversible one.
+    """
+    if read_version is None:
+        # Imported here rather than at module scope only to keep the import
+        # graph acyclic; `session` is the read pipeline and knows about drivers.
+        from razerfw.core.session import read_version_over_hidraw
+
+        read_version = read_version_over_hidraw
+
+    if detect is None:  # pragma: no cover - the real detector needs a bus
+        from razerfw.core.detect import detect_devices
+
+        detect = detect_devices
+
+    # 1. Invariant 6. Entering the bootloader from the bootloader is undefined,
+    #    and the device cannot answer the version query this path depends on.
+    if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
+        raise UpdateError(
+            f"{device.usb_id}: this device is already in bootloader mode. "
+            "`update` cannot enter a bootloader from a bootloader -- run "
+            "`razerfw recover` instead, which re-drives a flash from there."
+        )
+
+    # 2. Invariant 3. A guessed interface is never a write target.
+    if not device.control_verified:
+        raise UpdateError(
+            f"{device.usb_id}: the control interface was guessed, not identified "
+            "from its report descriptor; refusing to write to it"
+        )
+
+    # 3. No reversed protocol, no flash. This is what keeps `update` off the
+    #    BlackShark and the DeathAdder without an index flag deciding safety.
+    if not _supports_bootloader_entry(entry):
+        raise UpdateError(
+            f"{entry.usb_id}: razerfw has no flash protocol for the {entry.driver!r} "
+            "device family -- only the version read is implemented. Flashing this "
+            "device would mean guessing at its bootloader."
+        )
+
+    # 4. The protocol-independent gates: battery, trust, USB cable.
+    blocks = gather_blocks(entry, device, battery_percent, allow_untested)
+    if blocks:
+        return UpdateResult(
+            device, entry, None, None, flashed=False,
+            message="preflight gates blocked the update", blocks=blocks,
+        )
+
+    release = entry.latest
+    if release is None:
+        raise UpdateError(f"{entry.usb_id}: the index lists no firmware for this device")
+
+    # 5. Invariant 5. The direct read, never the cascade: on this family D-Bus
+    #    and sysfs both return a bogus v0.0 about 30% of the time and *succeed*
+    #    doing it, so gating on them means reflashing an already-current device
+    #    one run in three. See read_version_layered's warning.
+    try:
+        current = read_version(device, entry)
+    except (DriverError, TransportError, UnknownDriverError) as exc:
+        raise UpdateError(
+            f"{entry.usb_id}: could not read the running firmware version directly "
+            f"({exc}); refusing to flash a device whose current version is unknown. "
+            "The direct read needs write access to the hidraw node -- try sudo."
+        ) from exc
+
+    if not current < release.version:
+        return UpdateResult(
+            device, entry, current, release.version, flashed=False,
+            message=(
+                f"{entry.name} is already on {current} (index has "
+                f"{release.version}); nothing to flash."
+            ),
+        )
+
+    # 6. Invariant 4. Both of these happen before the irreversible command, on
+    #    purpose -- see the module docstring.
+    try:
+        blob = select_usb_blob(entry, release.blobs)
+        image = fetch_verified_image(
+            entry, release, blob, cache_dir, download=download, extract=extract
+        )
+    except PayloadError as exc:
+        raise UpdateError(str(exc)) from exc
+
+    if not confirm:
+        return UpdateResult(
+            device, entry, current, release.version, flashed=False,
+            message=(
+                f"dry run: would enter the bootloader and write {len(image)} bytes "
+                f"to {entry.usb_id} at {blob.start_address:#010x}, taking it from "
+                f"{current} to {release.version}. Re-run with --confirm to write."
+            ),
+        )
+
+    # The daemon is stopped for the whole transition, not just the write: a poll
+    # landing on the entry command is as bad as one landing mid-flash, and the
+    # restart is in a `finally` so a crash can never leave a machine with
+    # OpenRazer down (invariant 7).
+    stop()
+    try:
+        enter(device, entry)
+        bootloader = wait_bootloader(
+            detect=detect, expected_usb_id=entry.bootloader_usb_id
+        )
+        # From here it is exactly `recover`, which re-finds the device, asks it
+        # which application PID it is, re-verifies the image against the index
+        # and drives erase -> program -> verify -> exit. The daemon callbacks
+        # are neutered because this function already owns that lifecycle.
+        result = recover(
+            index=index,
+            allow_untested=allow_untested,
+            confirm=True,
+            cache_dir=cache_dir,
+            detect=detect,
+            download=download,
+            extract=extract,
+            stop=lambda: None,
+            start=lambda: None,
+            progress=progress,
+        )
+    finally:
+        start()
+
+    return UpdateResult(
+        device, entry, current, release.version, flashed=result.flashed,
+        message=(
+            f"entered the bootloader as {bootloader.usb_id}; {result.message}. "
+            f"{entry.name} should now be on {release.version}."
+        ),
+    )

@@ -5,10 +5,21 @@ Linux firmware tooling for Razer peripherals.
 Razer ships Windows-only firmware updaters, is absent from LVFS/fwupd, and
 OpenRazer has no firmware write path. `razerfw` aims to close that gap.
 
-**Status: phase 1.** `razerfw check` works — it detects Razer devices, reads the
-running firmware version, and reports whether it's outdated against a bundled
-device index. It also flags a device stranded in bootloader mode. It is strictly
-read-only and makes no network requests. **Flashing is not implemented yet.**
+**Status: `check` is usable; flashing is written but not usable.**
+
+`razerfw check` works — it detects Razer devices, reads the running firmware
+version, and reports whether it's outdated against a bundled device index. It
+also flags a device stranded in bootloader mode. It is strictly read-only and
+makes no network requests.
+
+**Do not attempt to flash anything with this yet.** `razerfw update` and
+`razerfw recover` are implemented, tested against a simulated device, and
+deliberately unproven: every byte they send was reverse-engineered from Razer's
+Windows updater and **none of it has ever been observed on a real wire**. They
+have not been run against hardware even once, and a failed flash on a Razer
+peripheral is not obviously recoverable. They are dry runs by default and write
+only behind `--confirm`; that flag guards against a slip, not against the risk.
+Treat them as unreleased.
 
 ## Install
 

@@ -236,21 +236,175 @@ def test_exit_tolerates_a_garbage_reply():
     driver(transport).exit_bootloader()  # must not raise
 
 
+# --- EnterDeviceMode: class 0x00 / id 0x04 / data_size 2 / [mode, 0x00] ---
+#
+# The irreversible command. Every assertion here is against the table in
+# docs/re/ornata-v3-x-updater.md, "EnterDeviceMode -- the constraint-7 function",
+# which was read instruction by instruction out of both the 2022 and 2025 builds.
+
+
+def entry_reply(status=0x02):
+    return reply(0x04, command_class=0x00, data_size=2, status=status)
+
+
+def test_enter_bootloader_sends_the_documented_command():
+    transport = FakeTransport(responses=[entry_reply()])
+    driver(transport).enter_bootloader()
+    sent = only_sent(transport)
+    assert (sent.command_class, sent.command_id, sent.data_size) == (0x00, 0x04, 2)
+
+
+def test_enter_bootloader_sends_mode_one_then_a_zero():
+    """`EnterBLMode()` calls `EnterDevMode(handle, 1)`; the second argument byte
+    is the memset zero. `ForceEnterUSBMode()` passes 7 -- a mode we never send."""
+    transport = FakeTransport(responses=[entry_reply()])
+    driver(transport).enter_bootloader()
+    assert only_sent(transport).arguments[:2] == bytes([0x01, 0x00])
+
+
+def test_enter_bootloader_is_an_application_class_command_not_a_dfu_one():
+    """It is sent to a device that is still running its firmware, so it carries
+    class 0x00. Sending it as 0x10 would address a bootloader that is not there
+    yet. It is also byte-for-byte OpenRazer's set_device_mode with an unclamped
+    mode -- which is the whole of CLAUDE.md constraint 7."""
+    transport = FakeTransport(responses=[entry_reply()])
+    driver(transport).enter_bootloader()
+    assert only_sent(transport).command_class != DFU
+
+
+def test_enter_bootloader_uses_transaction_id_zero_even_on_a_driver_built_with_ff():
+    """The index carries 0xff for this device because that is the *read*
+    transaction id. The entry command goes out at 0x00 like every other command
+    in the DLL. Conflating them would put the wrong byte on the wire on the one
+    command that cannot be retried."""
+    transport = FakeTransport(responses=[entry_reply()])
+    OrnataDriver(transport, transaction_id=0xFF, sleep=lambda _s: None).enter_bootloader()
+    assert only_sent(transport).transaction_id == 0x00
+
+
+def test_enter_bootloader_sends_a_full_length_report_with_a_computed_crc():
+    """Razer's 2025 build reads an undeclared third argument off uninitialised
+    stack and may send a 64-byte, CRC-less report instead. Do not reproduce that
+    bug -- target what the device accepts. See the RE doc, 'The ABI bug is worse
+    than previously recorded'."""
+    from razerfw.transport.report import REPORT_SIZE, checksum
+
+    transport = FakeTransport(responses=[entry_reply()])
+    driver(transport).enter_bootloader()
+    raw = transport.sent[0]
+    assert len(raw) == REPORT_SIZE
+    assert raw[88] == checksum(raw)
+
+
+def test_enter_bootloader_takes_no_mode_parameter():
+    """Safety invariant 1. The mode byte is a module constant and must never
+    become an argument, because a caller that can pass a mode can pass 0x01 by
+    accident. `_BOOTLOADER_MODE` is the only place the value exists."""
+    import inspect
+
+    from razerfw.drivers.ornata import _BOOTLOADER_MODE
+
+    parameters = inspect.signature(OrnataDriver.enter_bootloader).parameters
+    assert list(parameters) == ["self"]
+    assert _BOOTLOADER_MODE == 0x01
+
+
+def test_enter_bootloader_tolerates_no_reply_at_all():
+    """A device that entered the bootloader has already rebooted and cannot
+    answer. Silence is the expected outcome of success, not a failure -- Razer's
+    own EnterBLMode() discards the return value and waits on a 50 s arrival
+    timer. Raising here would report a successful entry as failed."""
+    transport = FakeTransport(responses=[])
+    assert driver(transport).enter_bootloader() is None
+
+
+def test_enter_bootloader_returns_the_reply_when_one_arrives():
+    """Returned only so stage 4 can record whether the device answered -- one of
+    the four questions the round-trip exists to settle. It is never a gate."""
+    transport = FakeTransport(responses=[entry_reply()])
+    response = driver(transport).enter_bootloader()
+    assert response is not None and response.status == 0x02
+
+
+def test_enter_bootloader_polls_past_busy_replies():
+    """The vendor helper treats status 0x00/0x01 as 'ask again', not as an
+    answer. This keyboard is already known to answer BUSY to a too-short wait
+    (docs/known-issues.md), so this is not hypothetical."""
+    transport = FakeTransport(responses=[entry_reply(status=0x01),
+                                         entry_reply(status=0x00),
+                                         entry_reply(status=0x02)])
+    response = driver(transport).enter_bootloader()
+    assert response is not None and response.status == 0x02
+
+
+def test_enter_bootloader_gives_up_politely_after_the_vendor_retry_budget():
+    from razerfw.drivers.ornata import _ENTER_POLL_ATTEMPTS
+
+    transport = FakeTransport(responses=[entry_reply(status=0x01)] * 50)
+    assert driver(transport).enter_bootloader() is None
+    # one send plus getrepretry polls, and no more
+    assert len(transport.sent) == 1
+    assert _ENTER_POLL_ATTEMPTS == 5
+
+
+def test_enter_bootloader_ignores_a_reply_for_a_different_command():
+    """The vendor helper skips a non-echoing reply and polls again rather than
+    failing -- that is how it resynchronises when other traffic is in flight."""
+    transport = FakeTransport(responses=[reply(0x81, command_class=0x00), entry_reply()])
+    response = driver(transport).enter_bootloader()
+    assert response is not None and response.command_id == 0x04
+
+
+def test_enter_bootloader_raises_when_the_command_cannot_be_sent():
+    """A failed SET_FEATURE means nothing reached the device, so there is no
+    transition to wait 50 seconds for. That is a real error, unlike silence
+    afterwards."""
+    from razerfw.transport.base import TransportError
+
+    class Deaf(FakeTransport):
+        def send_feature_report(self, payload):
+            raise TransportError("permission denied")
+
+    with pytest.raises(DriverError, match="bootloader-entry"):
+        driver(Deaf()).enter_bootloader()
+
+
 # --- Safety pins ---
 
 
-def test_entering_the_bootloader_is_not_implemented():
-    """Phase 3b stage 1 ships recovery only. Until stage 2, no code path in
-    razerfw can send command_class 0x00 / command_id 0x04 -- the irreversible
-    one. CLAUDE.md constraint 7."""
-    with pytest.raises(NotImplementedError):
-        driver(FakeTransport()).enter_bootloader()
+def test_only_the_ornata_driver_can_enter_the_bootloader():
+    """The base class still refuses. A device family whose flash protocol has
+    not been reversed -- the BlackShark's Airoha path, the DeathAdder's BLE
+    one -- must not acquire bootloader entry by inheriting it."""
+    from razerfw.drivers.kraken import KrakenDriver
+    from razerfw.drivers.standard import StandardDriver
+
+    for driver_class in (KrakenDriver, StandardDriver):
+        with pytest.raises(NotImplementedError):
+            driver_class(FakeTransport(), sleep=lambda _s: None).enter_bootloader()
 
 
-def test_the_module_defines_no_bootloader_entry_command_id():
-    """A stronger claim than the test above: the constant does not exist here at
-    all, so it cannot be reached by accident or by a partial refactor."""
-    from razerfw.drivers import ornata
+def test_no_call_site_passes_a_mode_to_enter_bootloader():
+    """Safety invariant 1, enforced across the whole package rather than at the
+    signature. A call with any argument at all is a bug worth failing the build
+    over: the mode byte is what separates OpenRazer's routine set_device_mode
+    from the irreversible command."""
+    import ast
+    from pathlib import Path
 
-    assert not any("0x04" in repr(getattr(ornata, n)) for n in dir(ornata)
-                   if n.startswith("COMMAND_ID"))
+    def called_name(node):
+        function = node.func
+        if isinstance(function, ast.Attribute):
+            return function.attr
+        return getattr(function, "id", None)
+
+    source_root = Path(__file__).resolve().parents[2] / "src" / "razerfw"
+    offenders = [
+        (path.name, node.lineno)
+        for path in source_root.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call)
+        and called_name(node) in ("enter_bootloader", "_enter_bootloader")
+        and (node.args or node.keywords)
+    ]
+    assert offenders == []
