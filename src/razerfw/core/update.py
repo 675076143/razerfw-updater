@@ -29,12 +29,14 @@ against accident, not a substitute for the decision.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from razerfw.core.bootloader import wait_for_bootloader
 from razerfw.core.device import DetectedDevice
+from razerfw.core.lock import process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.core.preflight import gather_blocks
 from razerfw.core.recover import run_recover
@@ -117,6 +119,7 @@ def run_update(
     extract=extract_firmware,
     stop=stop_daemon,
     start=start_daemon,
+    lock=process_lock,
     progress: Callable[[int, int], None] | None = None,
 ) -> UpdateResult:
     """Flash `device`. With `confirm=False` nothing is written and no mode is entered.
@@ -125,6 +128,39 @@ def run_update(
     reads the version off the device, downloads and checksums the image, and
     stops at the last instruction before the irreversible one.
     """
+    with lock():
+        return _update_locked(
+            index, device, entry,
+            allow_untested=allow_untested, confirm=confirm,
+            battery_percent=battery_percent, cache_dir=cache_dir, detect=detect,
+            read_version=read_version, enter=enter,
+            wait_bootloader=wait_bootloader, recover=recover,
+            download=download, extract=extract, stop=stop, start=start,
+            progress=progress,
+        )
+
+
+def _update_locked(
+    index: Index,
+    device: DetectedDevice,
+    entry: IndexEntry,
+    *,
+    allow_untested: bool,
+    confirm: bool,
+    battery_percent: int | None,
+    cache_dir: Path,
+    detect,
+    read_version,
+    enter,
+    wait_bootloader,
+    recover,
+    download,
+    extract,
+    stop,
+    start,
+    progress,
+) -> UpdateResult:
+    """The body of `run_update`, with the lock already held."""
     if read_version is None:
         # Imported here rather than at module scope only to keep the import
         # graph acyclic; `session` is the read pipeline and knows about drivers.
@@ -229,7 +265,9 @@ def run_update(
         # From here it is exactly `recover`, which re-finds the device, asks it
         # which application PID it is, re-verifies the image against the index
         # and drives erase -> program -> verify -> exit. The daemon callbacks
-        # are neutered because this function already owns that lifecycle.
+        # and the lock are neutered because this function already owns both --
+        # and flock does not nest: a second acquire on a fresh descriptor from
+        # this same process would fail exactly as another process's would.
         result = recover(
             index=index,
             allow_untested=allow_untested,
@@ -240,6 +278,7 @@ def run_update(
             extract=extract,
             stop=lambda: None,
             start=lambda: None,
+            lock=contextlib.nullcontext,
             progress=progress,
         )
     finally:

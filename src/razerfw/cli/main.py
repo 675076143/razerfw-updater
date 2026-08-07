@@ -18,6 +18,7 @@ import sys
 from importlib.resources import files
 
 from razerfw.core.detect import detect_devices
+from razerfw.core.lock import LockError
 from razerfw.core.session import CheckResult, Status, run_check
 from razerfw.index.schema import Index, IndexError_
 
@@ -181,7 +182,7 @@ def _update(args) -> int:
             battery_percent=battery_from_sysfs(device),
             progress=_progress_printer() if args.confirm else None,
         )
-    except update_module.UpdateError as exc:
+    except (update_module.UpdateError, LockError) as exc:
         print(f"update: {exc}", file=sys.stderr)
         return EXIT_ATTENTION
 
@@ -212,7 +213,7 @@ def _recover(args) -> int:
             confirm=args.confirm,
             progress=_progress_printer() if args.confirm else None,
         )
-    except recover_module.RecoverError as exc:
+    except (recover_module.RecoverError, LockError) as exc:
         print(f"recover: {exc}", file=sys.stderr)
         return EXIT_ATTENTION
 

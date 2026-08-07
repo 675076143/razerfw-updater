@@ -98,8 +98,15 @@ see the delay-tier note below.
     where `recover` can reach it rather than jumping to a half-written image.
   - The flash path uses transaction id `0x00`, *not* the index's
     `transaction_id`, which describes the version read.
-  - ⚠ **Neither command holds `core/lock.py`'s flock yet.** Stage 4's
-    preconditions require it; it should land before D2.
+  - **Both commands hold `core/lock.py`'s flock for the whole operation**,
+    dry runs included — a dry run sends a real feature report, and one landing
+    mid-DFU-sequence is the hazard we stop the OpenRazer daemon for. The lock
+    is **`/run/lock/razerfw.lock`, not per-user**: it used to live under
+    `~/.local/state`, which failed to exclude the two processes most likely to
+    collide here, since the keyboard needs `sudo` while `check` does not. It
+    **fails closed**, so an unprivileged run says so and stops rather than
+    proceeding unlocked. `update` hands the inner `recover` a null lock — flock
+    does not nest, even within one process.
   - `tests/fakes/fake_bootloader.py` is the DFU state machine as a `Transport`,
     so the real driver, sequence and orchestration run end to end in CI. **Read
     its docstring before trusting it** — it was built from the same RE as the
@@ -155,8 +162,8 @@ keep. See `docs/re/blackshark-v3-usb-capture.md` and the phase-3a′ spec,
 
 Not implemented: `ReplayTransport`; reproducing the resource
 extraction inside razerfw's Python path (the C# `tools/extract-resources` does it
-for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read; the
-flock around the write commands. Not *run*: everything in the write path. The
+for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read.
+Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from razerfw.core.device import DetectedDevice
+from razerfw.core.lock import LockHeld, process_lock
 from razerfw.core.update import UpdateError, run_update
 from razerfw.core.version import Version
 from razerfw.index.schema import Index
@@ -114,6 +115,8 @@ def harness(tmp_path, *, index=None, target=None, entry_usb_id="1532:02a2",
         extract=lambda _exe, _dest, blobs: [(blobs[0], blob_path)],
         stop=lambda: events.__setitem__("stopped", events["stopped"] + 1),
         start=lambda: events.__setitem__("started", events["started"] + 1),
+        # A real flock on a path the test owns; the default is /run/lock.
+        lock=lambda: process_lock(tmp_path / "razerfw.lock"),
     )
     kwargs.update(overrides)
     return kwargs, events
@@ -275,6 +278,31 @@ def test_never_writes_a_ble_blob_over_usb(tmp_path):
     with pytest.raises(UpdateError, match="usb"):
         run_update(**kwargs)
     assert events["entered"] == []
+
+
+def test_refuses_while_another_razerfw_holds_the_lock(tmp_path):
+    """Two processes driving one device is a brick scenario. The lock is taken
+    before anything, including the version read -- a stray feature report landing
+    mid-DFU-sequence is the hazard we stop the OpenRazer daemon for."""
+    kwargs, events = harness(tmp_path)
+    with process_lock(tmp_path / "razerfw.lock"):
+        with pytest.raises(LockHeld):
+            run_update(**kwargs)
+    assert events["entered"] == []
+
+
+def test_the_inner_recover_does_not_try_to_take_the_lock_again(tmp_path):
+    """flock does not nest: a second acquire on a fresh descriptor from this
+    same process fails exactly as another process's would. `update` holds the
+    lock for the whole transition and hands `recover` a null one."""
+    seen = {}
+    kwargs, _events = harness(
+        tmp_path, recover=lambda **kw: seen.update(kw) or Recovered()
+    )
+    run_update(**kwargs)
+    with seen["lock"]():  # must be a no-op context, not a real flock
+        pass
+    assert seen["lock"] is not process_lock
 
 
 # --- Invariant 5: the version gate never trusts OpenRazer ---

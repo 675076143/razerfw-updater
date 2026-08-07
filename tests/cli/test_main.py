@@ -196,6 +196,22 @@ def test_update_points_a_bootloader_mode_device_at_recover(monkeypatch, capsys):
     assert "recover" in out and "no firmware known" not in out
 
 
+def test_a_lock_it_cannot_take_is_reported_not_raised(monkeypatch, capsys):
+    """`/run/lock` is root-owned, so an unprivileged run that gets this far
+    fails to create the lockfile. That must read as a refusal with a reason,
+    not as a traceback -- and it must never fall through into a device."""
+    from razerfw.cli import main as cli
+    from razerfw.core import lock
+
+    _one_device(monkeypatch)
+    monkeypatch.setattr(lock, "DEFAULT_LOCK",
+                        Path("/proc/definitely-not-writable/razerfw.lock"))
+    code = cli.main(["update"])
+    out = "".join(capsys.readouterr())
+    assert code == cli.EXIT_ATTENTION
+    assert "lock" in out and "Traceback" not in out
+
+
 def test_update_reports_a_refusal_without_a_traceback(monkeypatch, capsys):
     from razerfw.cli.main import main
     from razerfw.core.update import UpdateError

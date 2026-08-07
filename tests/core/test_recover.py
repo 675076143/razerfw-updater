@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from razerfw.core.device import DetectedDevice
+from razerfw.core.lock import LockHeld, process_lock
 from razerfw.core.recover import RecoverError, run_recover
 from razerfw.index.schema import Index
 
@@ -98,6 +99,10 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         stop=lambda: calls.__setitem__("stopped", calls["stopped"] + 1),
         start=lambda: calls.__setitem__("started", calls["started"] + 1),
         wait=lambda usb_id, **_: device(0x02A2),
+        # A real flock, on a path the test owns. The default is /run/lock, which
+        # a test must not touch -- and which failing here proves is actually
+        # taken rather than defaulted past.
+        lock=lambda: process_lock(tmp_path / "razerfw.lock"),
         cache_dir=tmp_path,
         allow_untested=True,
         confirm=True,
@@ -194,6 +199,17 @@ def test_never_writes_a_ble_blob_over_usb(tmp_path):
     kwargs["index"] = index_for(tmp_path, yaml)
     with pytest.raises(RecoverError, match="usb"):
         run_recover(**kwargs)
+
+
+def test_refuses_while_another_razerfw_holds_the_lock(tmp_path):
+    """Two processes driving one device is a brick scenario, and the lock is
+    taken for the dry run too: a dry run sends a real feature report, and one
+    landing mid-DFU-sequence is the hazard we stop the OpenRazer daemon for."""
+    kwargs, driver, _calls = harness(tmp_path)
+    with process_lock(tmp_path / "razerfw.lock"):
+        with pytest.raises(LockHeld):
+            run_recover(**kwargs)
+    assert driver.memory == {}
 
 
 # --- Dry run ---

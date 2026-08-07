@@ -317,11 +317,17 @@ things worth knowing that this section did not say:
   DeathAdder without answering the open question about an `expendable` index
   field — the guard is structural, and no safety-relevant flag moved into data.
 
-Deferred deliberately, and flagged for Stage 3's review: **neither `update` nor
-`recover` takes `core/lock.py`'s flock.** Stage 4's preconditions list "lockfile
-held", this section did not, and adding it to one command and not the other
-would be worse than adding it to neither. It should land as its own change
-before D2.
+Deferred from stage 2 and **landed as the first item of stage 3**: the flock.
+Both commands now hold it for the whole operation, dry runs included. Doing it
+surfaced a defect in the existing scaffolding that is worth recording, because
+it had been sitting there since phase 2: `DEFAULT_LOCK` was
+`~/.local/state/razerfw/razerfw.lock`, and a **per-user** lock does not exclude
+the two processes most likely to collide on this hardware — the keyboard's
+hidraw node is root-only, so a flash runs under `sudo` while a `check` or a dry
+run runs as the user. Two `Path.home()`s, two lockfiles, no exclusion. It is now
+`/run/lock/razerfw.lock`, created `0666` so a root-created lock still excludes a
+later unprivileged run, and it **fails closed**: if the lock cannot be taken the
+command refuses rather than proceeding unlocked.
 
 `update` is `recover` with `enter_bootloader()` and a re-enumeration wait in
 front. That is the whole difference, and if it turns out to be more, Stage 1's
@@ -402,6 +408,9 @@ Cases the fake must cover, because they are the ones that brick devices:
 
 Before any hardware step, and this is the gate D2 hangs on:
 
+- ✅ **The flock** (2026-08-07). Held by both write commands for the whole
+  operation; machine-wide rather than per-user; fails closed. See the stage 2
+  note above for the defect this uncovered.
 - Full test suite green, including the fake-bootloader end-to-end path.
 - A **line-by-line review against `docs/re/ornata-v3-x-updater.md`**, checking
   every emitted byte against the RE table — not a code review for style, a

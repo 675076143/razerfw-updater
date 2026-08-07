@@ -23,6 +23,7 @@ from pathlib import Path
 from razerfw.core.bootloader import find_bootloader, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
 from razerfw.core.flash import write_image
+from razerfw.core.lock import process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
@@ -66,6 +67,7 @@ def run_recover(
     stop=stop_daemon,
     start=start_daemon,
     wait=wait_for_usb_id,
+    lock=process_lock,
     progress: Callable[[int, int], None] | None = None,
 ) -> RecoverResult:
     """Find a bootloader-mode device, confirm what it is, and re-flash it.
@@ -79,6 +81,35 @@ def run_recover(
 
         detect = detect_devices
 
+    # The lock covers the dry run too, not just the write. A dry run sends a
+    # real feature report to a real device; one landing in the middle of another
+    # process's DFU sequence is the same hazard we stop the OpenRazer daemon to
+    # avoid. `update` passes a null lock because it already holds this one.
+    with lock():
+        return _recover_locked(
+            index, allow_untested=allow_untested, confirm=confirm,
+            cache_dir=cache_dir, detect=detect, open_driver=open_driver,
+            download=download, extract=extract, stop=stop, start=start,
+            wait=wait, progress=progress,
+        )
+
+
+def _recover_locked(
+    index: Index,
+    *,
+    allow_untested: bool,
+    confirm: bool,
+    cache_dir: Path,
+    detect: Callable[[], list[DetectedDevice]],
+    open_driver: Callable[[DetectedDevice, IndexEntry], object],
+    download,
+    extract,
+    stop,
+    start,
+    wait,
+    progress: Callable[[int, int], None] | None,
+) -> RecoverResult:
+    """The body of `run_recover`, with the lock already held."""
     device = find_bootloader(detect())
     if device is None:
         raise RecoverError(
