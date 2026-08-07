@@ -5,10 +5,24 @@ not go as expected. Written **before** any of it is attempted, because the whole
 point is to have decided in advance rather than improvise while a keyboard is
 not a keyboard.
 
-**Status: nothing here has ever been executed.** Neither has the code it
-describes. Phase 3b decision D2 (the round-trip) has not been taken and D3 (a
-flash) has not been taken. This document does not authorise either; it is a
-precondition for the maintainer being able to.
+**Status: partially exercised by the executed D2 round-trip (2026-08-07).**
+Case B occurred for real and two of this plan's assumptions broke — carry
+these corrections into any future incident:
+
+- **Section C assumed `recover` can reach a device at `1532:110e`. It
+  cannot, over hidraw, ever:** the bootloader is EP0-only, Linux `usbhid`
+  refuses to bind it, and no hidraw node exists. Until razerfw grows a
+  usbfs/EP0 transport, "the device is at `1532:110e`" has no razerfw-driven
+  way back.
+- **The compensating discovery: an idle bootloader self-heals.** With an
+  intact application image it exited on its own at ~t+299 s (n=1). So the
+  first move when stranded *after a clean entry* is now: **wait five
+  minutes, hands off**, before anything else. (Whether this holds with a
+  half-written image is unknown — do not rely on it after a failed
+  program.)
+
+D3 (a flash) has still not been taken. This document authorises nothing; it
+is a precondition for the maintainer being able to.
 
 ---
 

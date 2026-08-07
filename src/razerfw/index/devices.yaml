@@ -149,7 +149,9 @@ devices:
     driver: ornata
     transaction_id: "0xff"     # see notes -- a family-wide constant, not a per-model quirk
     trust: untested
-    bootloader_usb_id: null    # vendor declares 1532:110E; never observed, so not claimed here
+    bootloader_usb_id: "1532:110e"  # OBSERVED 2026-08-07, D2 round-trip: enumerated ~1 s after
+                                    # EnterDeviceMode, bcdDevice 0x02a2, one endpoint-less HID
+                                    # interface that Linux usbhid refuses to bind (no hidraw!)
     flash_usb_id: "1532:02a2"  # single wired PID, flashed over USB HID in one stage
     notes: >-
       Wired membrane keyboard, the first razerkbd-family device indexed. OpenRazer

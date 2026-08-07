@@ -397,16 +397,20 @@ is **not** reversed, and the DeathAdder's is not transferable (different, newer
 ### Bootloader
 
 The updater declares `BLPID1`/`BLPID2` = **`1532:110E`** — the same value the
-DeathAdder receiver's updater declares. Never observed on a bus, so
-`bootloader_usb_id` stays `null` in the index. Constraint 7 applies here as
-everywhere.
+DeathAdder receiver's updater declares. **Observed on a bus 2026-08-07** during
+the D2 round-trip (see the section at the end of this file): it enumerates
+~1 s after `EnterDeviceMode`, carries the application PID in `bcdDevice`
+(`0x02a2`), and presents **one endpoint-less HID interface that Linux `usbhid`
+refuses to bind** — so no hidraw node ever exists for it, and every
+hidraw-based razerfw path (detection, `recover`, the flash) is unreachable on
+Linux as written. `bootloader_usb_id` is now `"1532:110e"` in the index.
 
-⚠ Updated 2026-08-07: a recovery path for this keyboard is now **specified** —
-Razer's updater probes the bootloader PID before the application PID and
-re-flashes whatever it finds, over stock HID with no Windows-specific dependency
-(`docs/re/ornata-v3-x-updater.md`). It has never been executed and `1532:110E`
-has never been seen on a bus, so this changes the risk profile without creating a
-tested escape hatch.
+⚠ Updated 2026-08-07 (pre-run): a recovery path for this keyboard is
+**specified** — Razer's updater probes the bootloader PID before the
+application PID and re-flashes whatever it finds, over stock HID
+(`docs/re/ornata-v3-x-updater.md`). Post-run rider: on Linux that path needs a
+**usbfs/EP0 transport razerfw does not yet have**; over hidraw it is
+impossible for this device.
 
 ### Version-command probe (2026-08-07, read-only, maintainer-authorised)
 
@@ -452,3 +456,59 @@ sent", and the managed layer's rendering were all predicted from the
 disassembly and all observed exactly. It proves nothing about the DFU rows
 directly. It is the first evidence that the method which produced them yields
 correct rows.
+
+### The D2 round-trip (2026-08-07, maintainer-authorised, executed)
+
+`razerfw roundtrip --confirm-bootloader-entry`, the first bootloader entry in
+the project's history. Full line-by-line record:
+`~/.cache/razerfw/roundtrip-20260807-215943.md` (plus two rehearsal records
+alongside it). Outcome: **the device entered, sat in the bootloader for
+~5 minutes, exited on its own, and came back on `2.0` unharmed.** `DFUExit`
+was never sent. Timeline (kernel log, `usb 1-8`):
+
+| time | event |
+|---|---|
+| 21:59:44.0 | `EnterDeviceMode(mode=1)` sent — and **acknowledged, `status 0x02`**, ~2 ms later |
+| 21:59:44 | application (`02a2`, device 14) disconnects; **`1532:110e` enumerates as device 15** — entry-to-bootloader is ~1 s |
+| 21:59:44 | `usbhid 1-8:1.0: couldn't find an input interrupt endpoint` — no driver binds, no hidraw node appears |
+| 22:00:34 | razerfw's 50 s `wait_for_bootloader` times out (it watches hidraw, where nothing can appear) and fails out, declining to do anything further |
+| 22:04:43 | **the bootloader exits by itself** (t+299 s): device 15 disconnects |
+| 22:04:44 | `1532:02a2` re-enumerates as device 16, `bcdDevice 2.00`, all three interfaces, `razerkbd` binds — the keyboard is a keyboard again |
+
+What it settled, in order of importance:
+
+1. **`EnterDeviceMode` sets no sticky "update pending" state.** The single
+   assumption the round-trip's safety case rested on, and it held: the
+   application image survived entry and the bootloader returned to it
+   unprompted. An idle bootloader **self-heals**.
+2. **The bootloader is a control-endpoint-only HID device.** Descriptor set
+   (captured in the observation record): one interface, class 03, **zero
+   endpoints**, HID descriptor advertising a 22-byte report descriptor
+   (contents unread — that needs an EP0 `GET_DESCRIPTOR`, which needs the
+   usbfs transport). Windows HID drives EP0-only devices; Linux `usbhid`
+   refuses them. **Consequence: razerfw cannot speak to this bootloader at
+   all today.** Detection, `recover` and the flash path all assume hidraw.
+   Stage 5 needs a usbfs/EP0 transport (`/dev/bus/usb/...`, SET_REPORT/
+   GET_REPORT control transfers; the node was owner-`buga` here, so possibly
+   not even root-only).
+3. **`1532:110e` is real** — first observation; now in the index. `bcdDevice`
+   is `0x02a2`, the application PID, i.e. the 2022 updater's `GetBCDPID`
+   identity answer is carried passively in the device descriptor.
+4. **Entry is acknowledged before the reboot** (`status 0x02`, ~2 ms), where
+   the vendor's own code expects no answer. razerfw treats either as fine.
+5. **Exit trigger is unestablished (n=1):** the operator pressed keys around
+   the exit, but t+299 s is suspiciously close to a 5-minute inactivity
+   watchdog, and keys cannot reach the host (no endpoints) though the MCU
+   scans its matrix internally. Either way the exit exists and is benign.
+
+What it did **not** settle: whether the bootloader answers `0x10`/`0x80`
+(identify) or `DFUExit` — no transport, so no DFU-mode command has still ever
+been sent. R2 (retry budget) and R4 (bootloader tid validation) stand.
+
+Operational riders from the same run: the OpenRazer daemon-stop path was
+rewritten first (it failed closed under sudo — `systemctl --user` as root,
+plus a daemon started outside systemd via `sg input`; the process table is
+now the judge), and the kernel-log window needed
+`journalctl -kf --grep 'usb|hid'` because an unrelated NVMe AER flood
+(`0000:02:00.0`, correctable, thousands/min) drowns everything on this
+machine.

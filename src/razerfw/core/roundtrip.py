@@ -292,7 +292,12 @@ def _roundtrip_locked(
             record_path=record.path, notes=record.notes,
         )
 
-    stop()
+    stopped_daemon = stop()
+    record.note(
+        "openrazer-daemon stopped for the duration"
+        if stopped_daemon
+        else "openrazer-daemon was not running; nothing stopped, nothing to restart"
+    )
     entered = returned = False
     bootloader_usb_id: str | None = None
     reported_pid: int | None = None
@@ -347,7 +352,14 @@ def _roundtrip_locked(
             )
         raise
     finally:
-        start()
+        # A restart failure must never change the recorded outcome of the
+        # round-trip itself -- misreporting success as failure invites a
+        # destructive retry. Note it and move on.
+        if stopped_daemon:
+            try:
+                start()
+            except Exception as exc:  # noqa: BLE001 - record, never mask the outcome
+                record.note(f"WARNING: could not restart openrazer-daemon: {exc}")
         record.note(f"observations written to {record.path}")
 
     return RoundTripResult(

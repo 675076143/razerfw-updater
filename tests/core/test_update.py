@@ -113,7 +113,7 @@ def harness(tmp_path, *, index=None, target=None, entry_usb_id="1532:02a2",
         recover=recover,
         download=lambda _url, _sha, _cache: tmp_path / "u.exe",
         extract=lambda _exe, _dest, blobs: [(blobs[0], blob_path)],
-        stop=lambda: events.__setitem__("stopped", events["stopped"] + 1),
+        stop=lambda: events.__setitem__("stopped", events["stopped"] + 1) or True,
         start=lambda: events.__setitem__("started", events["started"] + 1),
         # A real flock on a path the test owns; the default is /run/lock.
         lock=lambda: process_lock(tmp_path / "razerfw.lock"),
@@ -143,7 +143,7 @@ def test_stops_the_daemon_before_entry_and_restarts_it_after(tmp_path):
     order = []
     kwargs, _events = harness(
         tmp_path,
-        stop=lambda: order.append("stop"),
+        stop=lambda: order.append("stop") or True,
         start=lambda: order.append("start"),
     )
     kwargs["enter"] = lambda _d, _e: order.append("enter")

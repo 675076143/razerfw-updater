@@ -1,5 +1,12 @@
 # D2 runbook — the Ornata V3 X round-trip
 
+**EXECUTED 2026-08-07.** Outcome: `docs/hardware-notes.md`, "The D2
+round-trip". The keyboard entered, the bootloader proved EP0-only (no hidraw
+node — `wait_for_bootloader` cannot see it, `recover` cannot reach it), and
+the device self-exited to the intact application after ~5 minutes. Kept for
+any authorised re-run; the detection gap must be fixed (usbfs transport)
+before one makes sense.
+
 **Operator procedure for the one command decision D2 authorises.** Read
 `docs/ornata-abort-plan.md` first; this document is the happy path and defers to
 that one the moment anything is not as described.
@@ -64,7 +71,22 @@ Then the software:
    Expect `abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a`.
    The cache resolves through `SUDO_USER`, so the copy you verify here is the
    copy the root-level run uses — that was not true before 2026-08-07.
-6. **Rehearse.** The same command with no flag enters nothing:
+6. **Check how the OpenRazer daemon is running, if at all:**
+   ```
+   pgrep -af openrazer-daemon
+   systemctl --user is-active openrazer-daemon
+   ```
+   razerfw stops the daemon itself when it is a systemd unit, and treats "not
+   running at all" as fine. But a daemon started *outside* systemd (the
+   `sg input -c openrazer-daemon` workaround from `docs/hardware-notes.md`)
+   is one systemctl cannot stop — razerfw will refuse **before entry** rather
+   than let it poll mid-operation. If pgrep finds one while the unit is
+   inactive, stop it yourself first:
+   ```
+   pkill -ef openrazer-daemon
+   ```
+   and restart it the same way you started it once everything is over.
+7. **Rehearse.** The same command with no flag enters nothing:
    ```
    sudo ./.venv/bin/razerfw roundtrip
    ```
@@ -72,7 +94,7 @@ Then the software:
    dumps the current report descriptors. **If this is not clean, stop.** The
    real run has nothing extra to offer, and this rehearsal has already found two
    defects that the whole test suite missed.
-7. **Record the starting state:**
+8. **Record the starting state:**
    ```
    lsusb -d 1532:
    .venv/bin/razerfw check
@@ -99,6 +121,7 @@ a second run cannot overwrite the first.
 | `image 19736 bytes, sha256 abb2f88b… verified on disk` | the way out exists if it is needed | it refuses |
 | `application-mode version read: 2.0` | the device is answering normally | see abort plan **A** |
 | `application-mode report descriptors` + 10 lines | the baseline the bootloader's get compared against | — |
+| `openrazer-daemon stopped for the duration` *or* `…was not running; nothing stopped` | either is fine; the property is that no daemon is polling | a refusal naming a pid means a daemon is running outside systemd — stop it (preflight step 6) and re-run; nothing was sent |
 | `sending EnterDeviceMode(mode=1) -- THE IRREVERSIBLE COMMAND` | **the point of no easy return** | — |
 | `entry was not acknowledged (expected…)` | normal — the device reboots and cannot answer | an acknowledgement is *also* fine, and is new information |
 | `re-enumerated as 1532:110e on /dev/hidrawN` | **the vendor-declared PID, observed for the first time** | any other PID: record it and stop, the index should learn it |
@@ -143,11 +166,12 @@ advance.
 
 ## Afterwards, whatever happened
 
-1. **Check the daemon came back:**
-   ```
-   systemctl --user is-active openrazer-daemon
-   ```
-   razerfw restarts it in a `finally`, so this should already be true.
+1. **Put the daemon back the way you found it.** razerfw restarts in a
+   `finally` only what it stopped: if the log said `stopped for the duration`,
+   check it came back (`systemctl --user is-active openrazer-daemon`); if it
+   said `was not running`, or you stopped an `sg input`-started one yourself
+   in preflight step 6, restart it the way it was started
+   (`sg input -c 'openrazer-daemon'`) — razerfw deliberately does not.
 2. **Copy the observations into `docs/hardware-notes.md`.** This is the
    deliverable. It is the project's **first sustained on-the-wire observation**
    of the flash protocol, and every claim it touches either graduates from

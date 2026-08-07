@@ -174,15 +174,22 @@ anything else.
 
 ## Residual risks — only hardware settles these
 
-**R1 — the bootloader's report descriptor has never been read.** `recover`
-refuses any device with `control_verified=False`, and that flag comes from the
-descriptor. If `1532:110E` declares its 91-byte feature report on a non-vendor
-usage page, or under a report ID, `recover` will refuse **the exact device it
-exists to rescue**. The failure is safe (a refusal, not a bad write) and there
-is positive evidence against it — the DLL opens the bootloader with
-`featurelen 91`, so a 91-byte feature report is certainly there — but the usage
-page is an assumption. If `recover` ever says "the control interface was
-guessed", this is why, and it is a finding rather than a device fault.
+**R1 — ⚠ SUPERSEDED 2026-08-07 by the D2 round-trip, and reality was one
+level worse than the risk as written.** The question was whether the
+bootloader's report descriptor would let `recover` verify the control
+interface. The answer: **no hidraw node exists to verify.** `1532:110E`
+presents one HID interface with **zero endpoints**, and Linux `usbhid`
+refuses to bind an interface without an interrupt-IN endpoint
+(`couldn't find an input interrupt endpoint`), so no hid device and no
+hidraw node are ever created. `recover` did not refuse the device it exists
+to rescue — it could not *see* it, and neither can any other hidraw-based
+path. The failure mode observed was still safe (razerfw timed out watching
+hidraw and declined to act), and the device later exited the bootloader on
+its own. The fix is not a descriptor check: it is a **usbfs/EP0 transport**
+(HID SET_REPORT/GET_REPORT as control transfers), which is how Windows'
+HID stack drives this device. The 22-byte report descriptor the HID header
+advertises remains unread until that transport exists. See
+`docs/hardware-notes.md`, "The D2 round-trip".
 
 **R2 — the retry budget is bounded at ~36 ms per command.** Three sends ×
 (2 ms + 5 polls × 2 ms). If the device needs longer than that to answer an
@@ -241,10 +248,12 @@ yields correct rows, which is the first evidence of that kind this project has.
 `0x00`; a `devtype 12` branch in the same DLL proves at least one Razer product
 wants `0xE0`.
 
-**R5 — `1532:110E` has never been seen on a bus.** It is vendor-declared. If the
-device enumerates as anything else, `wait_for_bootloader` falls back to the
-generic Razer bootloader set and would still find it, but the index should learn
-the real value.
+**R5 — ✅ SETTLED 2026-08-07: `1532:110e` observed on a bus.** It enumerated
+~1 s after `EnterDeviceMode`, exactly as vendor-declared, with `bcdDevice`
+carrying the application PID (`0x02a2` — the `GetBCDPID` identity, answered
+passively by the device descriptor). The index now records it. Rider:
+`wait_for_bootloader` still never *found* it — not because of the PID, which
+was right, but because it watches hidraw and no node appears (see R1).
 
 ---
 
@@ -265,9 +274,13 @@ going on to flash.
 and the device is genuinely on `2.00.02` against an index target of `2.01.00`.
 The flash decision is correct on the merits, not merely in the safe direction.
 
-**Remaining recommendation:** the residual risks are now R1, R2, R4 and R5, and
-**none of them can be reduced further without hardware.** R1 (the bootloader's
-report descriptor, and whether `recover` would refuse the device it exists to
-rescue) is the one with the worst consequence, and it is only observable by
-putting a device into the bootloader — which is D2. There is no cheaper probe
-left to run.
+**Remaining recommendation (updated 2026-08-07, post-D2):** R1 was superseded
+and R5 settled by the round-trip; **R2 and R4 stand**, untouched — no DFU-mode
+command has still ever been sent, because the bootloader turned out to be
+unreachable over hidraw. The new dominant risk is not on this list at all:
+**razerfw has no transport that can speak to this bootloader.** Stage 5's
+design must start there (usbfs/EP0), and the DFU-row conformance this review
+established byte-by-byte remains unexercised until it does. The compensating
+discovery is that an idle bootloader exits to the intact application on its
+own (~5 min, n=1), so a failed *entry* self-heals; what a failed *program*
+does remains the highest-value unknown, unchanged.

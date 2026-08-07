@@ -115,7 +115,7 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         wait_application=wait_application,
         download=lambda _url, _sha, _cache: tmp_path / "u.exe",
         extract=lambda _exe, _dest, blobs: [(blobs[0], blob_path)],
-        stop=lambda: state.__setitem__("stopped", state["stopped"] + 1),
+        stop=lambda: state.__setitem__("stopped", state["stopped"] + 1) or True,
         start=lambda: state.__setitem__("started", state["started"] + 1),
         lock=lambda: process_lock(tmp_path / "razerfw.lock"),
         hidraw_root=tmp_path / "sys",
@@ -276,6 +276,40 @@ def test_an_unexpected_identify_reply_is_recorded_loudly(tmp_path):
     result = run_roundtrip(**kwargs)
     assert result.reported_pid == 0x1234
     assert "UNEXPECTED" in (tmp_path / "obs.md").read_text()
+
+
+def test_a_daemon_that_was_not_running_is_not_restarted(tmp_path):
+    """stop_daemon returning False means nothing was stopped -- the machine
+    was found without a daemon and must be left that way. Starting one here
+    could crash it into the input-group bug and confuse the operator."""
+    kwargs, state = harness(
+        tmp_path, stop=lambda: state_stop(state), start=lambda: state_start(state)
+    )
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    assert state["started"] == 0
+    assert "was not running" in (tmp_path / "obs.md").read_text()
+
+
+def state_stop(state):
+    state["stopped"] += 1
+    return False
+
+
+def state_start(state):
+    state["started"] += 1
+
+
+def test_a_restart_failure_never_changes_the_roundtrip_outcome(tmp_path):
+    """Misreporting a successful round-trip as failed invites a destructive
+    retry. The restart failure is recorded, not raised."""
+    def broken_start():
+        raise RuntimeError("Failed to connect to bus")
+
+    kwargs, _state = harness(tmp_path, start=broken_start)
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    assert "could not restart openrazer-daemon" in (tmp_path / "obs.md").read_text()
 
 
 def test_a_bootloader_with_a_guessed_interface_is_flagged_as_the_r1_case(tmp_path):

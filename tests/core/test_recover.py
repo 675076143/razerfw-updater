@@ -96,7 +96,7 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         open_driver=lambda _dev, _entry: driver,
         download=lambda _url, _sha, _cache: tmp_path / "u.exe",
         extract=lambda _exe, _dest, blobs: [(blobs[0], blob_path)],
-        stop=lambda: calls.__setitem__("stopped", calls["stopped"] + 1),
+        stop=lambda: calls.__setitem__("stopped", calls["stopped"] + 1) or True,
         start=lambda: calls.__setitem__("started", calls["started"] + 1),
         wait=lambda usb_id, **_: device(0x02A2),
         # A real flock, on a path the test owns. The default is /run/lock, which

@@ -256,7 +256,8 @@ def _update_locked(
     # landing on the entry command is as bad as one landing mid-flash, and the
     # restart is in a `finally` so a crash can never leave a machine with
     # OpenRazer down (invariant 7).
-    stop()
+    stopped_daemon = stop()
+    restart_warning = ""
     try:
         enter(device, entry)
         bootloader = wait_bootloader(
@@ -282,12 +283,21 @@ def _update_locked(
             progress=progress,
         )
     finally:
-        start()
+        # Restart only what was stopped. A restart failure must never
+        # propagate from here: after a successful flash it would misreport
+        # the flash as failed, which invites a destructive retry.
+        if stopped_daemon:
+            try:
+                start()
+            except Exception as exc:  # noqa: BLE001 - report, never mask the flash outcome
+                restart_warning = (
+                    f" WARNING: could not restart openrazer-daemon: {exc}."
+                )
 
     return UpdateResult(
         device, entry, current, release.version, flashed=result.flashed,
         message=(
             f"entered the bootloader as {bootloader.usb_id}; {result.message}. "
-            f"{entry.name} should now be on {release.version}."
+            f"{entry.name} should now be on {release.version}.{restart_warning}"
         ),
     )

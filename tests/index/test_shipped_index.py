@@ -151,7 +151,9 @@ def test_ornata_v3_x_is_indexed():
     assert entry.driver == "ornata"
     assert entry.transaction_id == 0xFF
     assert entry.trust is Trust.UNTESTED
-    assert entry.bootloader_usb_id is None
+    # Observed on a bus 2026-08-07 (D2 round-trip) -- the only bootloader PID in
+    # the index that is a fact rather than a vendor declaration.
+    assert entry.bootloader_usb_id == "1532:110e"
     assert entry.flash_usb_id == "1532:02a2"
 
 

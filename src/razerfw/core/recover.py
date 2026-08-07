@@ -161,18 +161,31 @@ def _recover_locked(
             ),
         )
 
-    stop()
+    stopped_daemon = stop()
+    restart_warning = ""
     try:
         write_image(driver, image, blob.start_address, progress=progress)
     finally:
-        # Always, including on failure: a machine left with OpenRazer stopped is
-        # a bad outcome, and the flash is over either way by this point.
-        start()
+        # Restart only what was stopped, including on failure: a machine left
+        # with OpenRazer stopped is a bad outcome, and the flash is over either
+        # way by this point. A restart *failure* must never propagate from
+        # here -- after a successful flash it would misreport the flash as
+        # failed, which invites a destructive retry.
+        if stopped_daemon:
+            try:
+                start()
+            except Exception as exc:  # noqa: BLE001 - report, never mask the flash outcome
+                restart_warning = (
+                    f"; WARNING: could not restart openrazer-daemon: {exc}"
+                )
 
     returned = wait(entry.usb_id, detect=detect)
     return RecoverResult(
         device, entry, reported_usb_id, flashed=True,
-        message=f"wrote {len(image)} bytes; device returned as {returned.usb_id}",
+        message=(
+            f"wrote {len(image)} bytes; device returned as {returned.usb_id}"
+            f"{restart_warning}"
+        ),
     )
 
 

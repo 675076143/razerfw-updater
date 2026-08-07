@@ -16,9 +16,33 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-Phase 3b stages 0–3 complete, and stage 4's command is written — the flasher and
-the round-trip both exist, are reviewed, and have never been run against
-hardware.** **481 tests, all passing with no device attached.**
+Phase 3b stages 0–4 done: the D2 round-trip was EXECUTED on 2026-08-07** — the
+project's first bootloader entry. Outcome: entry worked (and was
+**acknowledged**, `status 0x02`, where the vendor expects silence);
+`1532:110e` enumerated ~1 s later exactly as declared, `bcdDevice` carrying
+the application PID; **the bootloader is a control-endpoint-only HID device
+that Linux `usbhid` refuses to bind, so no hidraw node ever appears** —
+razerfw timed out watching hidraw, declined to act, and the bootloader
+**exited to the intact application on its own ~5 minutes later** (trigger
+unestablished at n=1: inactivity watchdog vs internal key-scan). The keyboard
+is unharmed, on `2.0`, and `EnterDeviceMode` provably sets **no sticky
+"update pending" state** — the assumption D2's safety case rested on, now
+observed to hold. Full account: `docs/hardware-notes.md`, "The D2 round-trip";
+raw record `~/.cache/razerfw/roundtrip-20260807-215943.md`.
+**503 tests, all passing with no device attached.**
+
+⚠ **The structural consequence: razerfw currently has NO transport that can
+speak to a bootloader-mode Ornata.** Every bootloader-mode path — detection,
+`recover`, the stage-5 flash — assumes hidraw; this device needs HID feature
+reports sent as **usbfs/EP0 control transfers** (SET_REPORT/GET_REPORT on
+`/dev/bus/usb/...`, which is how Windows drives endpoint-less HID). The fake
+bootloader modelled the protocol plausibly and the *transport* wrongly, which
+is why 503 green tests said nothing about this. Stage 5's design must start
+with that transport, and a usbfs round-trip (identify + `DFUExit`, neither
+ever sent — no DFU-mode command has still ever reached a device) is the
+natural first use of it. Whether that re-run is covered by the D2 already
+taken or needs a fresh maintainer nod is the maintainer's call — ask, do not
+infer it.
 
 **There is no remaining task that does not require a maintainer decision.**
 ⚠ That sentence was written once already and was wrong: the write path could not
@@ -29,17 +53,15 @@ by running `razerfw roundtrip` — the no-flag rehearsal — and fixed on
 believing the sentence again, run the rehearsal.
 
 ⚠ **The distinction that matters: the code can now flash, and only the
-round-trip is authorised.** Phase 3b's decision D1 ("implement everything, no
-device I/O") was approved on 2026-08-07. **D2 (the bootloader round-trip on the
-Ornata only) was taken by the maintainer on 2026-08-07, in-session** — it
-authorises exactly one command, `roundtrip --confirm-bootloader-entry` on
-`1532:02a2`, run **by the operator at the keyboard** per
-`docs/ornata-d2-runbook.md`, never by an agent autonomously (a second keyboard
-must be physically present and tested first). Taking D2 includes accepting
-`recover --confirm --allow-untested` as the response to a stranded round-trip.
-**D3 (a deliberate full flash) has not been taken** and may not be inferred
-from D2, from the tests being green, or from the Ornata being expendable.
-Constraint 7 otherwise stands as written.
+round-trip is authorised.** D1 ("implement everything, no device I/O") was
+approved 2026-08-07. **D2 (the round-trip on the Ornata only) was taken by
+the maintainer 2026-08-07, in-session, and EXECUTED the same evening** by the
+operator per `docs/ornata-d2-runbook.md` — see Current state for the outcome.
+D2's authorisation was for the operator at the keyboard, never an agent
+autonomously, and that does not change for any re-run. **D3 (a deliberate
+full flash) has not been taken** and may not be inferred from D2, from its
+benign outcome, from the tests being green, or from the Ornata being
+expendable. Constraint 7 otherwise stands as written.
 
 **The "next standard-protocol device is an index entry with zero code changes"
 claim was tested and held** (2026-08-07, Ornata V3 X keyboard, a `razerkbd`
@@ -207,46 +229,37 @@ hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **D2 is taken; stage 4 is the operator executing
-`docs/ornata-d2-runbook.md` at the keyboard.** That is a human step: a second
-keyboard must be plugged in and tested first, and the observations watched
-live. **Agents still do not run `roundtrip --confirm-bootloader-entry` or
-either `--confirm` command** — an agent's next task exists only *after* the
-round-trip has been run, and it is recording the observations
-(`docs/hardware-notes.md`, the index's `bootloader_usb_id`, R1/R5 in the
-conformance review, the spec's four stage-4 questions, and this file). Do not
-start the flasher's stage 5 — its design waits on what stage 4 observes. Three
-documents carry what the decisions rest on and none should be re-derived:
+Next: **the usbfs/EP0 bootloader transport** — the one thing stage 4's outcome
+makes unambiguous. Design questions it must answer before code: where it slots
+under the `Transport` ABC, how `detect`/`wait_for_bootloader` learn to see a
+device with no hidraw node (scan `/sys/bus/usb/devices` for indexed
+`bootloader_usb_id`s), what `control_verified` even means for an EP0-only
+device, and how the fake bootloader is extended so the new transport is
+CI-tested the way hidraw is. Building and testing it needs **no device I/O
+and no decision** (D1 covers implementation). Running anything against the
+real bootloader again — even identify + `DFUExit`, which have still never
+been sent — **is the maintainer's call: ask whether the existing D2 covers a
+usbfs re-run, do not infer it.** D3 remains untaken and stage 5 unwritten;
+its design now visibly depends on the transport. The decision documents,
+updated post-run:
 
-- `docs/re/ornata-conformance-review.md` — the byte-level review, its two
-  findings (both fixed), the **eight deliberate divergences** from Razer's own
-  code, and its residual risks. **R3 is now settled** (see Answered) and came out
-  in razerfw's favour. What is left is **R1, R2, R4 and R5, none of which any
-  further static work or safe probe can reduce.** R1 has the worst consequence —
-  no bootloader's report descriptor has ever been read, and `recover` refuses any
-  device whose control interface was guessed, so it could refuse the very device
-  it exists to rescue — and it is observable only by putting a device into the
-  bootloader, which is D2. **There is no cheaper experiment left to run.**
-- `docs/ornata-abort-plan.md` — what to do when it goes wrong. Two things in it
-  are worth knowing even if you never read the rest: **the device being flashed
-  is the operator's keyboard**, and after entry it stops being one, so a second
-  keyboard must be plugged in first; and **if a round-trip strands the device,
-  getting it back means performing the flash D3 would have authorised**, because
-  `recover` is erase → program → verify → exit and there is no "just exit"
-  command.
-- `docs/superpowers/specs/2026-08-07-razerfw-phase3b-flasher-design.md`, stage 4
-  — what the round-trip does, and the four questions it exists to answer. Its
-  safety case rests on **one unverified assumption**: that `EnterDeviceMode`
-  does not set a sticky "update pending" state. If it does, entry is itself
-  irreversible and the round-trip's advantage over a flash disappears. That is
-  unanswerable statically, because Razer's updater never enters the bootloader
-  without going on to flash.
+- `docs/hardware-notes.md`, "The D2 round-trip" — what actually happened,
+  the timeline, and the five findings. Read this before the conformance
+  review's residual-risk list; it supersedes R1 and settles R5.
+- `docs/re/ornata-conformance-review.md` — the byte-level review. Still
+  standing: **R2** (retry budget) and **R4** (bootloader tid validation) —
+  no DFU-mode command has ever been sent, so the DFU rows remain
+  RE-only. The review's bytes are conformant but unexercised.
+- `docs/ornata-abort-plan.md` — still the incident doc for any future entry.
+  Post-run corrections to carry in your head: `recover` cannot reach this
+  bootloader over hidraw at all (section C assumed it could), and an idle
+  bootloader **self-heals in ~5 minutes** (n=1), so "stranded" is less
+  permanent than the plan assumed — wait before escalating.
 
-Everything still rests on **RE-only** ground truth: no byte razerfw sends has
-ever been observed on a wire, and no golden trace exists or will. The fake
-bootloader does not change that — it was built from the same reading. The
-highest-value thing stage 4 would buy is not a flashed keyboard, it is the
-project's **first on-the-wire observation**.
+The ground truth ledger after the run: `EnterDeviceMode` and the two
+version-read rows are **wire-confirmed**; every DFU-mode row (identify,
+erase, program, verify, exit) is still RE-only. The fake bootloader got the
+protocol plausibly right and the transport wrong — trust it accordingly.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
@@ -461,9 +474,35 @@ Keep this list current. Answering these changes the design.
 - **Does a device that failed *mid-program* still answer `0x10`/`0x80`?** This is
   now the highest-value unknown, and only a real failed flash can settle it. It
   decides whether the recovery path below is a genuine safety net or covers only
-  clean bootloader entry.
+  clean bootloader entry. Post-D2 rider: does the ~5-minute self-exit also
+  happen with a half-written image, and where does it jump? Probably not
+  answerable before it happens by accident.
+- **What triggers the Ornata bootloader's self-exit?** Observed once
+  (2026-08-07): idle bootloader exited to the application at t+299 s. An
+  inactivity watchdog (~5 min) and an internal key-scan trigger both fit; the
+  operator pressed keys near the exit, and keys cannot reach the host (no
+  endpoints) but the MCU scans its matrix regardless. A second entry with
+  hands off the keys would settle it — needs maintainer authorisation.
+- **Do the Ornata bootloader's identify/`DFUExit`/DFU rows work as reversed?**
+  Still unobserved — the round-trip could not send them (no transport). The
+  usbfs/EP0 transport is the prerequisite; a usbfs re-run is the experiment.
+- **Is the DeathAdder receiver's bootloader also EP0-only?** Its updater
+  declares the same `1532:110E` and the same framework; if its bootloader is
+  also endpoint-less, the usbfs transport is a family requirement, not an
+  Ornata quirk. Unknowable without entering it, which is not authorised.
 
 **Answered:**
+
+- **Does `EnterDeviceMode` set a sticky "update pending" state? NO** — settled
+  2026-08-07 by the executed D2 round-trip, the single assumption its safety
+  case rested on. The application image survived entry and the idle bootloader
+  returned to it on its own at t+299 s. Also observed: entry is *acknowledged*
+  (`status 0x02`, ~2 ms) before the reboot, where the vendor's code expects
+  silence; `1532:110e` is real and now indexed; `bcdDevice` carries the
+  application PID (`0x02a2`). And the run's biggest finding was structural:
+  **the bootloader has no interrupt endpoints, Linux `usbhid` refuses to bind
+  it, and razerfw's entire hidraw-based bootloader path cannot reach it** —
+  see Current state and `docs/hardware-notes.md`, "The D2 round-trip".
 
 - **Does razerfw's version gate read the same field Razer's updater compares
   against? Yes — and the Ornata is genuinely outdated.** Settled 2026-08-07 by a

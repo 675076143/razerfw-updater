@@ -1,10 +1,14 @@
 # razerfw Phase 3b — The Flasher, Recovery First
 
 **Date:** 2026-08-07
-**Status:** **D1 approved** (2026-08-07); Stages 0–3 done. **D2 approved by the
-maintainer (2026-08-07)** — the round-trip only, operator-run per
-`docs/ornata-d2-runbook.md`; not yet executed. **D3 is not approved** and may
-not be inferred from D2 — see "The constraint-7 decision".
+**Status:** **D1 approved** (2026-08-07); Stages 0–3 done. **D2 approved and
+EXECUTED (2026-08-07)** — outcome in `docs/hardware-notes.md`, "The D2
+round-trip": entry worked and was acknowledged, `1532:110e` observed, no
+sticky entry state (the bootloader self-exited to the intact application at
+~t+299 s), **and the bootloader is EP0-only, which Linux usbhid will not
+bind — no DFU-mode command could be sent and Stage 5 is now blocked on a
+usbfs transport, not on protocol work.** **D3 is not approved** and may not
+be inferred from D2 or its benign outcome — see "The constraint-7 decision".
 **Parent spec:** `2026-07-24-razer-firmware-updater-design.md`
 **Predecessor:** `2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
 
@@ -446,9 +450,16 @@ which is the answer to whether the gate was worth the delay.
 
 ## Stage 4 — The round-trip (**requires D2**)
 
-**Status: the command is implemented and tested under D1 (2026-08-07); D2 was
-taken 2026-08-07 (`docs/ornata-d2-runbook.md` is the operator procedure) but
-the command has not yet been run against hardware.** Writing it needed
+**Status: EXECUTED 2026-08-07** (operator-run per `docs/ornata-d2-runbook.md`;
+full account in `docs/hardware-notes.md`, "The D2 round-trip"). Of the four
+questions below: `1532:110E` enumerates — **yes, observed**; re-enumeration
+timing — **~1 s in, self-exit at ~t+299 s back**; can we get out — **yes,
+observed once, via the bootloader's own idle exit** (`DFUExit` was never
+sent); does the bootloader answer `0x10`/`0x80` at tid `0x00` — **still
+unanswered**, because the bootloader is EP0-only, `usbhid` never bound it,
+no hidraw node existed, and the command could not be issued. The sequence
+below therefore executed only through its entry leg; identify and exit await
+the usbfs transport. Writing it needed
 no decision — D1 covers implementation — and having it written *before* the
 decision is the same ordering that put `recover` before the flasher and the
 abort plan before the incident: the choice is made with the code in front of
