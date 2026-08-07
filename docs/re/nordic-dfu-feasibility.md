@@ -1,7 +1,10 @@
 # Feasibility: flashing the DeathAdder V2 X HyperSpeed mouse over Nordic Secure DFU from Linux
 
-Desk research only. **No device I/O was performed** — no Bluetooth scan, no
-connect, no pairing, no writes. This document decides whether the BLE half of
+Desk research. **The body below performed no device I/O** — no Bluetooth scan, no
+connect, no pairing, no writes. Two dated **addenda at the end** do report
+hardware results (a read-only GATT session, and an offline package build); read
+them for what has since been confirmed on the device. This document decides
+whether the BLE half of
 `docs/re/deathadder-v2-x-updater.md` is a safer first flash target than the USB
 receiver half documented in `docs/re/razer-mouse-flash-protocol.md`.
 
@@ -18,10 +21,13 @@ Same convention as the sibling RE docs:
 - **inferred** — a reasonable reading that the cited sources do not prove.
 - **unknown** — not established. Listed under **Open questions**.
 
-⚠ **Nothing here has been observed on this hardware.** Every claim about the
-*generic* Nordic bootloader is confirmable; every claim about **Razer's build of
-that bootloader** is at best inferred, because Razer's `sdk_config.h` is not
-something static RE of the Windows updater can reach.
+⚠ **Nothing in the body below has been observed on this hardware** (the addenda
+are the exception — see the header). Every claim about the *generic* Nordic
+bootloader is confirmable; every claim about **Razer's build of that bootloader**
+is at best inferred, because Razer's `sdk_config.h` is not something static RE of
+the Windows updater can reach. In particular, nothing about the **bootloader**
+has been observed: the addendum's GATT session reached the *application*, which
+is a different program.
 
 ## Which bootloader are we talking about? — narrowed
 
