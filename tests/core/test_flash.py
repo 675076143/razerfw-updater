@@ -183,3 +183,18 @@ def test_the_observer_is_optional():
     driver = RecordingDriver()
     write_image(driver, IMAGE, START)
     assert "exit" in driver.kinds()
+
+
+def test_every_retry_is_recorded_individually():
+    """A flash that completes after 40 retries and one that completes after none
+    are different outcomes. Summaries hide that; the retry line is the signal R2
+    is actually about."""
+    driver = RecordingDriver()
+    driver.program_failures = 3  # the existing counter on the double
+    lines = []
+
+    write_image(driver, IMAGE, START, observe=lines.append)
+
+    retry_lines = [line for line in lines if "retry" in line.lower()]
+    assert len(retry_lines) == 3, f"expected 3 retry lines, got {retry_lines}"
+    assert "0x00002000" in retry_lines[0]

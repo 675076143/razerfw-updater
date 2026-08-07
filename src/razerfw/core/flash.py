@@ -87,14 +87,15 @@ def write_image(
     )
 
     for index, (address, payload) in enumerate(chunks, start=1):
-        _program_with_retries(driver, address, payload)
+        _program_with_retries(driver, address, payload, observe)
         if progress is not None:
             progress(index, total)
 
     for address, payload in chunks:
-        read_back = _with_retries(
+        read_back, _retries = _with_retries(
             lambda: driver.verify_region(address, len(payload)),  # noqa: B023
             f"reading back {address:#010x}",
+            observe,
         )
         # A *mismatch* is not retried, unlike a failed read-back. The vendor
         # draws the same line: it retries `VerifyFW` on a bad status, then does
@@ -111,16 +112,26 @@ def write_image(
     observe(f"DFUExit -> returned in {exit_ms:.0f} ms (status is never a gate)")
 
 
-def _program_with_retries(driver, address: int, payload: bytes) -> None:
-    _with_retries(lambda: driver.program(address, payload), f"programming {address:#010x}")
+def _program_with_retries(driver, address: int, payload: bytes, observe=_noop) -> int:
+    _, retries = _with_retries(
+        lambda: driver.program(address, payload), f"programming {address:#010x}", observe
+    )
+    return retries
 
 
-def _with_retries(action, description: str):
-    """Run `action` up to `MAX_CHUNK_ATTEMPTS` times, or fail with the last reason."""
+def _with_retries(action, description: str, observe=_noop) -> tuple:
+    """Run `action` up to `MAX_CHUNK_ATTEMPTS` times. Returns (result, retries).
+
+    Every failed attempt is reported through `observe` as it happens, not
+    summarised afterwards. R2 is a question about how long these commands take
+    and how often they need asking twice; a count at the end cannot say which
+    chunk struggled or what the device said.
+    """
     last: Exception | None = None
-    for _attempt in range(MAX_CHUNK_ATTEMPTS):
+    for attempt in range(MAX_CHUNK_ATTEMPTS):
         try:
-            return action()
+            return action(), attempt
         except DriverError as exc:
             last = exc
+            observe(f"retry {attempt + 1}/{MAX_CHUNK_ATTEMPTS} {description}: {exc}")
     raise _fail(f"{description} failed after {MAX_CHUNK_ATTEMPTS} attempts: {last}")
