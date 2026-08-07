@@ -102,6 +102,15 @@ def _transaction_id(raw: dict, path: Path, usb_id: str, driver: str) -> int | No
 
     Hence also no _optional_str: it would stringify int 31 to "31" and re-parse
     it as hex 0x31 — a wrong byte, on the wire, with no error.
+
+    ⚠ **This is the transaction id for the version *read*, and nothing else.**
+    It is whatever OpenRazer's driver sends for this family (`0xff` for
+    keyboards, `0x1f` for the mouse receiver), because that is the exchange it
+    describes. The **flash** path uses a different value: every DFU command in
+    Razer's `FWUpdaterDLL.dll` goes out at transaction id `0x00`, left there by
+    the vendor's `memset` (`docs/re/razer-mouse-flash-protocol.md`). A flasher
+    must therefore carry its own constant and must not reach for this field —
+    they are two different protocol parameters that happen to share a name.
     """
     value = raw.get("transaction_id")
     if value is None:

@@ -14,8 +14,20 @@ def resolve(index: Index, device: DetectedDevice) -> IndexEntry | None:
     return None
 
 
-#: Generic "Razer Bootloader" USB ID, used across several device families.
-GENERIC_BOOTLOADER_IDS = frozenset({"1532:110d"})
+#: Generic "Razer Bootloader" USB IDs, used across several device families.
+#:
+#: `110e` is the one that matters here: it is the `BLPID` both the Ornata V3 X
+#: and the DeathAdder receiver updaters declare in their resources
+#: (docs/re/ornata-v3-x-updater.md). `110d` was the master spec's *guess* for
+#: those devices before the RE, and the guess was wrong -- but it is a real
+#: Razer bootloader ID for other hardware, so it stays.
+#:
+#: This set carries more weight than it looks like it should. Neither of our
+#: devices has a `bootloader_usb_id` in the index, because the value is
+#: vendor-declared and has never been observed on a bus, so `resolve_bootloader`
+#: cannot match one. That makes this set the only thing standing between a
+#: stranded device and `check` reporting `unknown device`.
+GENERIC_BOOTLOADER_IDS = frozenset({"1532:110d", "1532:110e"})
 
 
 def is_bootloader_id(usb_id: str) -> bool:

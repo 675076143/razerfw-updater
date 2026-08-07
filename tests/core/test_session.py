@@ -187,6 +187,25 @@ def test_generic_razer_bootloader_id_detected_without_index_entry(tmp_path):
     assert results[0].status is Status.IN_BOOTLOADER
 
 
+def test_vendor_declared_bootloader_id_110e_detected_without_index_entry(tmp_path):
+    """A device stranded at `1532:110E` must report IN BOOTLOADER, not unknown.
+
+    This is the end-to-end consequence of the PID in `GENERIC_BOOTLOADER_IDS`.
+    `110E` is what Razer's own updaters declare for both of this project's
+    flashable devices, and neither carries a `bootloader_usb_id` in the index
+    (vendor-declared, never observed), so nothing else can identify it. Reporting
+    `unknown device` here would be the worst possible message at the worst
+    possible moment -- it is exactly the situation `recover` exists for.
+    """
+    results = run_check(
+        devices=[device(pid=0x110E)],
+        index=index_from(tmp_path, YAML_WITH_FIRMWARE),
+        read_version=reader_must_not_run,
+    )
+    assert results[0].status is Status.IN_BOOTLOADER
+    assert "bootloader" in results[0].detail
+
+
 def test_layered_reader_prefers_openrazer_over_hidraw(monkeypatch, tmp_path):
     """When OpenRazer can supply the version, the layered reader uses it and does
     NOT fall through to a direct hidraw read."""

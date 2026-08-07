@@ -190,9 +190,18 @@ brackets.
 | DFU delays | `delaytime = 2` ms for program and verify; erase/exit 2 ms |
 | Read wait | **≥ 2 ms** — this device answers `RAZER_CMD_BUSY` below that; `StandardDriver`'s 31 ms is fine [`docs/known-issues.md`] |
 
-## Stage 0 — Correct what is already wrong (no device I/O)
+## Stage 0 — Correct what is already wrong (no device I/O) — ✅ **DONE 2026-08-07**
 
 Three existing defects would each be most damaging at exactly the wrong moment.
+
+**Status:** implemented under D1. 0a is a real code fix with tests (the
+regression was verified by reverting the fix and watching the integration test
+report `unknown device`). 0b and 0c are documentation, because **neither can be
+enforced before the write path exists** — `run_update` currently has no version
+gate at all, so a `version_source_block` predicate would have no caller. Inventing
+one now would be speculative; the enforcement lands in Stage 1 alongside the code
+that needs it. The docstrings are written so that the person building Stage 1
+cannot miss the constraint.
 
 **0a. `GENERIC_BOOTLOADER_IDS` names the wrong PID.** `index/resolver.py` carries
 `{"1532:110d"}` — the master spec's *guess*. The RE says `1532:110E`. A device
@@ -212,7 +221,8 @@ the field, and give the flash path its own module-level constant.
 return `v0.0` about 30% of the time on this keyboard. A flasher that gates on a
 version read which is silently wrong a third of the time will decide to reflash
 an already-current device. The preflight version read must come from the
-**direct** driver read, not the cascade.
+**direct** driver read, not the cascade. Documented on `read_version_layered`;
+**Stage 1 must add the gate**, calling `read_version_over_hidraw` directly.
 
 ## Stage 1 — The bootloader transport and `recover` (no device I/O)
 

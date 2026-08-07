@@ -69,6 +69,16 @@ def read_version_layered(device: DetectedDevice, entry: IndexEntry) -> Version:
     source is best-effort; the direct read (KrakenDriver now speaks the real
     Kraken protocol) runs only when OpenRazer cannot help, so we never *require*
     OpenRazer to read a device we can talk to directly.
+
+    ⚠ **Do not gate a write on this.** On the Ornata V3 X both OpenRazer sources
+    return a bogus `v0.0` on roughly 30% of reads — the device answers
+    `RAZER_CMD_BUSY` to OpenRazer's too-short 600 us wait and OpenRazer counts
+    BUSY as success (docs/known-issues.md). D-Bus is first here and *succeeds*
+    with the wrong answer rather than failing, so this function inherits it and
+    never falls through to the clean direct read. For `check` that is cosmetic.
+    For a flasher it means deciding to reflash an already-current device, which
+    is silent and in the unsafe direction. The write path must call
+    `read_version_over_hidraw` directly.
     """
     version = firmware_from_dbus(device)
     if version is not None:
