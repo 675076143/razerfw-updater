@@ -49,9 +49,11 @@ see the delay-tier note below.
   have not been checked*. **No write path may treat a fallback node as a control
   interface.** First independent confirmation on 2026-08-07: on the Ornata V3 X's
   three interfaces it picked the one OpenRazer had separately chosen for its
-  sysfs attrs, from the descriptor alone. ⚠ OpenRazer nonetheless *sends* that
-  keyboard's control transfers to a **different** interface (`report_index` 0x01
-  vs our if2); both answer reads, but which one a flash needs is unknown.
+  sysfs attrs, from the descriptor alone — and it is also the interface Razer's
+  own updater must use (only if2 declares a 91-byte Feature report; see Answered
+  below). ⚠ OpenRazer nonetheless *sends* that keyboard's control transfers to a
+  **different** interface (`report_index` 0x01 vs our if2), which is a live
+  candidate cause of its `v0.0` reads.
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
@@ -91,6 +93,14 @@ see the delay-tier note below.
   `docs/re/ornata-v3-x-updater.md` — chiefly a new device-type branch in
   `EnterDeviceMode`, and a vendor ABI bug that makes Razer's own report-ID byte
   indeterminate. **Do not reimplement that bug**; target what the device accepts.
+  ⚠ The export-level diff was **incomplete**: the protocol lives in a shared
+  transact helper that is *not* an export, and it differs in two ways — a
+  `devtype == 12` branch forcing transaction id `0xE0` (dead here), and a reply
+  matcher that accepts `command_id 0x06` in answer to `DFUProgram`'s `0x02`. A
+  strict `command_id` match will hang. **The Ornata DFU sequence, the bootloader
+  protocol, `SetDevType` and the recovery path are now fully reversed** — see
+  "The flash protocol" in that doc; it is written as deltas against the mouse doc
+  and both must be read together.
 
 **The dynamic USB capture is blocked permanently, not deferred.** It requires
 bare-metal Windows (VM passthrough and Wine both failed); the maintainer has none
@@ -107,9 +117,15 @@ for indexing); any BLE/GATT path; a udev rule for the hidraw/sysfs read. The
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
 Next: **phase 3b** (the flasher) would be specced against **RE-only** ground
-truth — no golden trace, on devices with no recovery path. Whether it proceeds
-under that reduced confidence is a decision for its own spec; see "Known
-limitation" in the phase-3a′ spec.
+truth — no golden trace. Whether it proceeds under that reduced confidence is a
+decision for its own spec; see "Known limitation" in the phase-3a′ spec. Two
+things changed on 2026-08-07 that its spec must weigh: the Ornata flash protocol
+is now **fully reversed** (statically) rather than an orientation sketch, and the
+"no recovery path" premise turned out to be **wrong about the protocol** while
+staying true about the evidence — a recovery path is specified and portable, but
+has never been executed. The obvious sequencing consequence: **build and review
+the recovery path before the flasher**, since it is the same transport and the
+same 91-byte framing, and it is what makes a failed flash survivable.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
@@ -152,11 +168,20 @@ without the maintainer explicitly saying so in the conversation.
      require it merely to read a device we can talk to directly.
 7. **Never send a bootloader-entry, erase, write, or reset command to any device
    until a reviewed flasher exists** (added 2026-08-06). Not as a probe, not
-   "just to see what it answers". The reason is recovery: **Razer's Windows
-   updater is the only known tool that can drive a device in bootloader mode, and
-   there is no Windows machine here.** A device stranded in bootloader mode stays
-   stranded — permanently, not until the next release. That is why this is
-   absolute rather than a matter of care.
+   "just to see what it answers". The original reason was recovery: **Razer's
+   Windows updater is the only known tool that can drive a device in bootloader
+   mode, and there is no Windows machine here.** A device stranded in bootloader
+   mode stays stranded — permanently, not until the next release.
+
+   ⚠ **That premise weakened on 2026-08-07 and the constraint did not.** Static
+   RE showed the updater's recovery path is stock HID with no Windows-specific
+   dependency, so a Linux tool *could* in principle drive a bootloader-mode
+   device (see Answered, and `docs/re/ornata-v3-x-updater.md`). But it has never
+   been executed or observed; `1532:110E` has never been seen on a bus; and
+   whether a device that failed *mid-program* still answers at all is unknown.
+   "A recovery path that has never been run" is a different risk profile, not an
+   absent one. **This constraint stands as written until the maintainer says
+   otherwise** — an agent may not relax it on the strength of this finding.
    The margin is thinner than it looks, and it is thinnest on the **receiver**
    (`1532:009c`) — not the safe one. Everything below (the `0x00`/`0x04` command,
    the `device_mode` sysfs node, bootloader PID `1532:110E`) is the receiver's;
@@ -194,22 +219,29 @@ we have no path to).
 
 **Expendable does not weaken constraint 7.** It changes which device is worth
 risking; it does not authorise a write before a reviewed flasher exists, and it
-does not create a recovery path — there is still no Windows machine, so a
-bootloader-stranded keyboard is still stranded. It also does not license probe
-commands "to see what it answers".
+does not license probe commands "to see what it answers". As of 2026-08-07 a
+recovery path is at least *specified* for this keyboard (see Answered) — but it
+has never been run, so a bootloader-stranded keyboard is still, in practice,
+stranded.
 
 - Three HID interfaces; the control one is **interface 2** (typically
   `/dev/hidraw9`), found by report descriptor and `control_verified=True`.
 - **Its hidraw nodes are root-only** — keyboards get no uaccess ACL, unlike the
   mouse receiver. The direct read needs `sudo`; the sysfs read does not.
 - Reads **`2.0`** against an indexed **`2.01.00`**, so it is genuinely outdated.
-- ⚠ **OpenRazer's sysfs read returns `v0.0` on ~25–30% of reads** — a plausible
-  value that passes every validation, so it is silently wrong rather than an
-  error. razerfw's own direct read was 20/20 clean. See `docs/known-issues.md`;
-  a flasher must not gate a write on the sysfs value for this family.
+- ⚠ **OpenRazer returns `v0.0` on ~30% of reads, over *both* sysfs and D-Bus**
+  (same kernel node) — a plausible value that passes every validation, so it is
+  silently wrong rather than an error. razerfw's own direct read was 20/20 clean.
+  Because D-Bus is first in the cascade and succeeds with a wrong answer,
+  `razerfw check` inherits it ~1 run in 6. See `docs/known-issues.md`; a flasher
+  must not gate a write on *either* OpenRazer source for this family.
 - ⚠ **With this keyboard plugged in, the OpenRazer daemon dies outright** unless
-  the user is in the `input` group (it cannot open the keyboard's event file), so
-  D-Bus is unavailable for *every* device. Group changes need a re-login.
+  it has the `input` group (it cannot open the keyboard's event file), so D-Bus
+  is unavailable for *every* device. `usermod -aG input` is done, but a terminal
+  re-login is **not** enough — `user@1000.service` keeps the old supplementary
+  groups, so it needs `loginctl terminate-user buga` or a reboot. Until then the
+  working start is `sg input -c 'openrazer-daemon'`, verified stable and serving
+  D-Bus.
 - `0x0294` is a sibling SKU with **different firmware**; deliberately not indexed.
 
 ### Razer DeathAdder V2 X HyperSpeed — the **dedicated test unit** (since 2026-08-06)
@@ -226,8 +258,12 @@ The project's first non-daily-driver Razer hardware, and a second device family
   the driver bound and the daemon running.
 - `009D` is **not** a USB PID — it is the mouse's Bluetooth PnP PID. razerfw has
   no read path to the mouse's own firmware, only the receiver's.
-- Dedicated does **not** mean expendable: constraint 7 applies here too, because
-  there is no recovery path for either device.
+- Dedicated does **not** mean expendable: constraint 7 applies here too. The
+  bootloader-first recovery probe found for the Ornata is **also present in the
+  2022 `BLECustomerFWU`**, with a `GetBCDPID` identity check — so it is the
+  framework's design, not a 2025 addition, and it covers the **receiver**. (Not
+  the mouse: that is BLE Nordic DFU, a different transport entirely.) Still never
+  executed or observed on either.
 
 ### Razer BlackShark V3 Pro — the maintainer's **daily-driver** headset
 
@@ -289,19 +325,51 @@ Keep this list current. Answering these changes the design.
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
   completely different transport from the hidraw path razerfw has today.
-- **Why does OpenRazer's sysfs read of the Ornata V3 X return `v0.0` a quarter of
-  the time when our direct read never does?** Two candidates, not yet separated:
-  OpenRazer's 600 µs wait (vs our 31 ms) or its interface-1 addressing (vs our
-  if2). Both are settleable with read-only probes, and the answer is probably an
-  upstream OpenRazer fix worth reporting. See `docs/known-issues.md`.
-- **What do `DFUAbort` and `DeviceReset` do on the wire?** Both are new in the
-  2025 `FWUpdaterDLL.dll` and both are plausibly **recovery** primitives. This is
-  now the highest-value unknown in the project: if razerfw can drive a device in
-  bootloader mode, a failed flash stops being a permanent brick, which is the
-  single assumption constraint 7 rests on.
+- **Why does OpenRazer return `v0.0` a third of the time on the Ornata V3 X?**
+  Narrowed but not closed. It is **not** sysfs-specific — D-Bus shows it too
+  (same kernel node), so `razerfw check` reports `0.0` about 1 run in 6. A
+  decisive negative result: across 120 reads with 44 zeros the kernel logged
+  **nothing**, and `razer_send_payload` warns on every failure path — so the
+  device returns a *well-formed, correctly-echoing* reply with zeroed version
+  bytes and status `0x02` or `0x01`. That is a third candidate (OpenRazer accepts
+  `RAZER_CMD_BUSY` as success and never checks `data_size`) alongside the wait
+  and interface hypotheses. **`tools/ornata_zero_probe.py` settles it and has not
+  been run — it needs a password-sudo the agent cannot supply.** See
+  `docs/known-issues.md`.
+- **Does a device that failed *mid-program* still answer `0x10`/`0x80`?** This is
+  now the highest-value unknown, and only a real failed flash can settle it. It
+  decides whether the recovery path below is a genuine safety net or covers only
+  clean bootloader entry.
 
 **Answered:**
 
+- **What `DFUAbort` and `DeviceReset` do — and whether a bootloader-stranded
+  device can be recovered.** Settled 2026-08-07 by a full static pass over the
+  2025 DLL (`docs/re/ornata-v3-x-updater.md`, "The flash protocol"). Two parts:
+  - **Neither export is a recovery primitive.** `DeviceReset` is the 2022
+    `BackToDefult` renamed — identical wire command `class 0x00 / id 0x0b`, an
+    *application*-mode class, called only after a successful flash. `DFUAbort`
+    (`class 0x10 / id 0x04`) is genuinely new but is **dead code**: `AbortBL`
+    appears exactly once in the whole updater, its own definition, with no
+    caller. Its wire semantics are unknowable statically.
+  - ⚠ **But Razer's updater *does* recover a bootloader-stranded device**, via
+    the managed layer's startup probe order rather than any export: it opens the
+    **bootloader** PID before the application PID, and if that succeeds it skips
+    `EnterBLMode()` and goes straight to erase/program/verify/exit. Recovery is a
+    *restart of the tool*, not an in-process rollback — on failure the updater
+    does nothing at all. **The whole path is stock HID** (`blver 2.0` never
+    touches WinUSB), so nothing in it is Windows-specific. **This changes the
+    risk profile constraint 7 rests on** — from "no recovery tool can exist on
+    Linux" to "a specified recovery path exists that has never been executed or
+    observed". Constraint 7 stands as written; whether it should is the
+    maintainer's call and phase 3b's spec's.
+- **Which interface a flash must use on the Ornata: interface 2.** The updater
+  selects devices by `FeatureReportByteLength == 91` and nothing else — there is
+  no usage-page filter anywhere in the DLL. Reading all three report descriptors
+  shows **only if2 declares any Feature item at all** (`95 5a b1 01`, 90 bytes,
+  vendor page); if0 and if1 declare none. So Razer's updater necessarily uses
+  if2, which is where razerfw's detection already points. Inferred from host code
+  plus descriptors, not observed.
 - **DFU vs proprietary HID** — the former "highest-leverage unknown". It is
   **proprietary HID**, in both application and bootloader mode: a `blver` float
   selects the transport inside `FWUpdaterDLL.dll`, and this product is `2.0` → the
