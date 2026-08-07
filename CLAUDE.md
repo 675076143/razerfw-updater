@@ -16,8 +16,15 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-razerfw still writes nothing to hardware.** **306 tests, all passing with no
+razerfw still writes nothing to hardware.** **309 tests, all passing with no
 device attached.**
+
+**The "next standard-protocol device is an index entry with zero code changes"
+claim was tested and held** (2026-08-07, Ornata V3 X keyboard, a `razerkbd`
+family). `src/razerfw/` needed no change: detection found the control interface
+from the report descriptor unaided, and the index-supplied `transaction_id`
+reached `StandardDriver` untouched. What leaked was *documentation*, not code —
+see the delay-tier note below.
 
 - **Read path** — three-source cascade in constraint-6 order **D-Bus → OpenRazer
   sysfs → direct hidraw** (`read_version_layered`; D-Bus via `busctl --json=short`,
@@ -26,9 +33,12 @@ device attached.**
   report); `StandardDriver` speaks Razer's standard 90-byte report with the
   transaction id supplied by the **index**, not code — so the next
   standard-protocol device is an index entry with zero code changes *provided it
-  is on the same 31 ms inter-report delay tier*. OpenRazer defines four (600 µs /
-  31 ms / 59.9 ms Viper / 400 ms Atheris) and only 31 ms is implemented; another
-  tier also needs `_DELAY_S` to become per-device.
+  needs no more than the 31 ms inter-report delay*. OpenRazer defines four tiers
+  (600 µs / 31 ms / 59.9 ms Viper / 400 ms Atheris) and `_DELAY_S` is a flat
+  31 ms, which **covers the 600 µs tier too** — keyboards are on 600 µs and read
+  fine, because waiting past a device's minimum costs latency, not correctness.
+  Only a device needing *more* than 31 ms (Viper, Atheris) forces `_DELAY_S` to
+  become per-device.
 - **Detection** — `detect_devices` identifies the control interface from each
   hidraw node's **HID report descriptor** (a 90-byte vendor Feature item). The
   old lexicographic pick chose `hidraw10` on the five-interface mouse, an
@@ -37,7 +47,11 @@ device attached.**
   never match (37-byte output report, no such Feature item) and always take the
   fallback — *reasoned from the protocol; not observed, the headset's descriptors
   have not been checked*. **No write path may treat a fallback node as a control
-  interface.**
+  interface.** First independent confirmation on 2026-08-07: on the Ornata V3 X's
+  three interfaces it picked the one OpenRazer had separately chosen for its
+  sysfs attrs, from the descriptor alone. ⚠ OpenRazer nonetheless *sends* that
+  keyboard's control transfers to a **different** interface (`report_index` 0x01
+  vs our if2); both answer reads, but which one a flash needs is unknown.
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
@@ -47,9 +61,9 @@ device attached.**
   and hard-stop before the flash; every driver's
   `enter_bootloader/flash/verify/reset` raises `NotImplementedError`, pinned by
   tests.
-- **Index** — `1532:0576` (BlackShark, v1.3.3) and `1532:009c` (DeathAdder
-  receiver, v1.02.00), each with the vendor `.exe` sha256 and three
-  oracle-verified image blobs. Neither updater ships usable `.bin` files: the
+- **Index** — `1532:0576` (BlackShark, v1.3.3), `1532:009c` (DeathAdder
+  receiver, v1.02.00) and `1532:02a2` (Ornata V3 X keyboard, v2.01.00), each with
+  the vendor `.exe` sha256 and oracle-verified image blobs. No updater ships usable `.bin` files: the
   images are generated at runtime from a `.resources` file, so a resource-sourced
   blob carries a **`BlobEncoding`** (`concat_sectors` / `intel_hex_lines` / `raw`)
   saying how it is assembled, and a **`BlobTransport`** (`usb`, default / `ble`)
@@ -62,11 +76,21 @@ device attached.**
   and `"80"` mean different bytes.
 - **RE, all static** — `docs/re/blackshark-v3-updater.md` (Airoha headset,
   managed layer), `docs/re/deathadder-v2-x-updater.md` (mouse updater: managed
-  layer, both images, the Bluetooth stage) and
+  layer, both images, the Bluetooth stage),
   `docs/re/razer-mouse-flash-protocol.md` (the on-wire bytes, from
-  `FWUpdaterDLL.dll`). The two mouse docs were independently audited. **No byte in
+  `FWUpdaterDLL.dll`) and `docs/re/ornata-v3-x-updater.md` (keyboard updater,
+  managed layer only). The two mouse docs were independently audited. **No byte in
   them has been observed on a wire** — read their confidence labels before
-  implementing anything.
+  implementing anything. The Ornata updater ships a newer `FWUpdaterDLL.dll`
+  (1.9 MB, Oct 2025) than the mouse protocol doc was built from (6.6 MB, Mar
+  2022), but an export-by-export disassembly diff shows it is a **recompile of
+  the same source**: the flash core (`SendCmd`, `Set`/`GetFeatureRpt`, `OutData`,
+  `ReadData`, `DFUErase`/`Verify`/`Exit`, and `DFUProgram` bar one equivalent
+  encoding) is **byte-identical**. So the mouse protocol doc **does** largely
+  describe the keyboard. The exceptions are named in
+  `docs/re/ornata-v3-x-updater.md` — chiefly a new device-type branch in
+  `EnterDeviceMode`, and a vendor ABI bug that makes Razer's own report-ID byte
+  indeterminate. **Do not reimplement that bug**; target what the device accepts.
 
 **The dynamic USB capture is blocked permanently, not deferred.** It requires
 bare-metal Windows (VM passthrough and Wine both failed); the maintainer has none
@@ -153,8 +177,40 @@ without the maintainer explicitly saying so in the conversation.
 
 ## Hardware context
 
-Two Razer devices are available. Empirical detail for both is in
+Three Razer devices are available. Empirical detail for all three is in
 `docs/hardware-notes.md`; this is the orientation.
+
+### Razer Ornata V3 X — wired keyboard, `1532:02a2` (since 2026-08-07)
+
+Third device family, first `razerkbd` one. Wired, so no battery or sleep cases.
+
+**The maintainer has declared this keyboard expendable (2026-08-07)** — it is the
+designated first flash target, and the only Razer device here that is. That makes
+it the best write candidate the project has had: wired (no battery gate, no sleep
+states), **one** image, one stage over USB HID, no BLE leg, and a single PID that
+never switches. Contrast the BlackShark (three images, unreversed Airoha
+protocol, daily-driver audio) and the DeathAdder (two transports, one of them BLE
+we have no path to).
+
+**Expendable does not weaken constraint 7.** It changes which device is worth
+risking; it does not authorise a write before a reviewed flasher exists, and it
+does not create a recovery path — there is still no Windows machine, so a
+bootloader-stranded keyboard is still stranded. It also does not license probe
+commands "to see what it answers".
+
+- Three HID interfaces; the control one is **interface 2** (typically
+  `/dev/hidraw9`), found by report descriptor and `control_verified=True`.
+- **Its hidraw nodes are root-only** — keyboards get no uaccess ACL, unlike the
+  mouse receiver. The direct read needs `sudo`; the sysfs read does not.
+- Reads **`2.0`** against an indexed **`2.01.00`**, so it is genuinely outdated.
+- ⚠ **OpenRazer's sysfs read returns `v0.0` on ~25–30% of reads** — a plausible
+  value that passes every validation, so it is silently wrong rather than an
+  error. razerfw's own direct read was 20/20 clean. See `docs/known-issues.md`;
+  a flasher must not gate a write on the sysfs value for this family.
+- ⚠ **With this keyboard plugged in, the OpenRazer daemon dies outright** unless
+  the user is in the `input` group (it cannot open the keyboard's event file), so
+  D-Bus is unavailable for *every* device. Group changes need a re-login.
+- `0x0294` is a sibling SKU with **different firmware**; deliberately not indexed.
 
 ### Razer DeathAdder V2 X HyperSpeed — the **dedicated test unit** (since 2026-08-06)
 
@@ -233,6 +289,16 @@ Keep this list current. Answering these changes the design.
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
   completely different transport from the hidraw path razerfw has today.
+- **Why does OpenRazer's sysfs read of the Ornata V3 X return `v0.0` a quarter of
+  the time when our direct read never does?** Two candidates, not yet separated:
+  OpenRazer's 600 µs wait (vs our 31 ms) or its interface-1 addressing (vs our
+  if2). Both are settleable with read-only probes, and the answer is probably an
+  upstream OpenRazer fix worth reporting. See `docs/known-issues.md`.
+- **What do `DFUAbort` and `DeviceReset` do on the wire?** Both are new in the
+  2025 `FWUpdaterDLL.dll` and both are plausibly **recovery** primitives. This is
+  now the highest-value unknown in the project: if razerfw can drive a device in
+  bootloader mode, a failed flash stops being a permanent brick, which is the
+  single assumption constraint 7 rests on.
 
 **Answered:**
 
