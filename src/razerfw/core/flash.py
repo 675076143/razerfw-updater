@@ -92,6 +92,10 @@ def _summarise(label: str, durations_ms: list[float], retries: int) -> str:
     Individual retry lines (from `_with_retries`) say which chunk struggled;
     this says whether the walk as a whole was healthy -- the shape R2 actually
     needs, rather than 309 lines nobody reads.
+
+    `durations_ms` must be non-empty -- `min`/`max`/the mean division would
+    raise otherwise. `write_image` guarantees this by refusing an empty image
+    before either walk runs, so there is no caller that can pass an empty list.
     """
     return (
         f"{label}: {len(durations_ms)} commands, "

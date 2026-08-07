@@ -28,6 +28,33 @@ class _FakeClock:
         return self.now
 
 
+class _VariableClock:
+    """Like `_FakeClock`, but cycles through distinct durations instead of a
+    single fixed step.
+
+    `_timed` reads the clock exactly twice per command, back to back, with
+    nothing else calling it in between. So: the clock's *odd* calls (the
+    "start" reading of each `_timed`) advance by nothing, and its *even*
+    calls (the "end" reading) advance by the next value from `durations_ms`,
+    cycled. That makes the n-th `_timed` call's elapsed time exactly
+    `durations_ms[(n - 1) % len(durations_ms)]` ms -- deterministic and
+    traceable, unlike a fixed-step clock where every command is identical and
+    min/max/mean collapse to one number.
+    """
+
+    def __init__(self, durations_ms: list[float]) -> None:
+        self._durations_ms = durations_ms
+        self._reads = 0
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self._reads += 1
+        if self._reads % 2 == 0:
+            index = (self._reads // 2 - 1) % len(self._durations_ms)
+            self.now += self._durations_ms[index] / 1000.0
+        return self.now
+
+
 class RecordingDriver:
     """Accepts the whole sequence and remembers it. Programs are stored so
     verify can answer from them, which is what a working device would do."""
@@ -202,19 +229,32 @@ def test_every_retry_is_recorded_individually():
 
 def test_each_walk_ends_with_a_summary_of_command_durations():
     """618 individual lines is a record nobody reads. The summary is what turns
-    the run into an answer about R2 rather than a wall of hex."""
-    clock = _FakeClock(step=0.002)
+    the run into an answer about R2 rather than a wall of hex.
+
+    `_VariableClock([1, 2, 3])` cycles three distinct millisecond durations.
+    309 is an exact multiple of the cycle length (309 = 3 x 103), so *any*
+    309-long contiguous stretch of the cycle -- and the program and verify
+    walks are two such stretches, at different phases -- contains exactly 103
+    of each of 1, 2 and 3 ms, regardless of where the stretch starts. That
+    pins genuinely distinct min/max/mean (1, 3 and 2 ms) instead of the single
+    repeated value a fixed-step clock produces, so this test can actually
+    fail if `_summarise` computes the wrong statistic from the wrong list.
+    """
+    clock = _VariableClock([1, 2, 3])
     driver = RecordingDriver()
     lines = []
 
     write_image(driver, IMAGE, START, observe=lines.append, monotonic=clock)
 
     joined = "\n".join(lines)
-    assert "program walk:" in joined
-    assert "verify walk:" in joined
-    assert "309 commands" in joined
-    assert "min" in joined and "max" in joined and "mean" in joined
-    assert "0 retries" in joined
+    assert (
+        "program walk: 309 commands, min 1 ms, max 3 ms, mean 2 ms, 0 retries"
+        in joined
+    )
+    assert (
+        "verify walk: 309 commands, min 1 ms, max 3 ms, mean 2 ms, 0 retries"
+        in joined
+    )
 
 
 def test_a_broken_observer_cannot_abort_the_flash():
