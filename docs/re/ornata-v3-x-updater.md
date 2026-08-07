@@ -869,3 +869,35 @@ Two consequences:
    Kept as a worked example of a tempting inference: "this interface does not
    declare the report" is a statement about the *descriptor*, and descriptors
    constrain what a compliant host will do, not what the firmware will answer.
+
+### `GetFWVersion`'s two renderings, and which one this keyboard uses
+
+**confirmed** by reading `CustomerFWU2Point5`, and **observed on the wire**
+2026-08-07 (`docs/hardware-notes.md`, "Version-command probe").
+
+`DeviceInterface.GetDevFWVer(handle, nxp)` formats the 8 bytes `GetFWVersion`
+returns as one of two triples:
+
+```csharp
+if (nxp) return $"{array3[0]:D}.{array3[1]:D2}.{array3[2]:D2}";
+return      $"{array3[4]:D}.{array3[5]:D2}.{array3[6]:D2}";
+```
+
+So the single 8-byte reply carries **two independent version triples**, at
+`arguments[0..2]` and `arguments[4..6]` — the same structure the mouse doc
+records for `0x93`. `arguments[3]` and `arguments[7]` remain **unknown**.
+
+The selection is not a per-device constant. `FormFWUStep1` requests
+`nxp: false` first and **falls back to `nxp: true` when the result is exactly
+`""`, `"0"` or `"0.00.00"`**.
+
+On the Ornata V3 X that fallback fires: the observed reply is
+`02 00 02 00 00 00 00 00`, so `arguments[4..6]` is `00 00 00` → `"0.00.00"` →
+fall back → `arguments[0..2]` → **`2.00.02`**. Razer's updater therefore reads
+this keyboard as `2.00.02`, and compares it to the resource version with a
+`string.Compare` (`appContextDevice.cs:95`), which puts `"2.00.02"` below
+`"2.01.00"`.
+
+⚠ Consequence for any port: **a two-byte `0x81` read cannot see the patch
+byte.** razerfw reads `2.0` for a device Razer reads as `2.00.02`. That is the
+same field with the tail dropped, not a different one.

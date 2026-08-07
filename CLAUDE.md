@@ -172,11 +172,13 @@ needs and neither should be re-derived:
 
 - `docs/re/ornata-conformance-review.md` — the byte-level review, its two
   findings (both fixed), the **eight deliberate divergences** from Razer's own
-  code, and the **five residual risks** only hardware can settle. Its
-  recommendation: settle **R3** first — razerfw's version gate uses OpenRazer's
-  `0x00`/`0x81` read, not the `0x00`/`0x87` the vendor's updater uses for this
-  device type, and nobody has checked they agree. It is read-only, needs no
-  bootloader, and the equivalent probe already paid off once on the mouse.
+  code, and its residual risks. **R3 is now settled** (see Answered) and came out
+  in razerfw's favour. What is left is **R1, R2, R4 and R5, none of which any
+  further static work or safe probe can reduce.** R1 has the worst consequence —
+  no bootloader's report descriptor has ever been read, and `recover` refuses any
+  device whose control interface was guessed, so it could refuse the very device
+  it exists to rescue — and it is observable only by putting a device into the
+  bootloader, which is D2. **There is no cheaper experiment left to run.**
 - `docs/ornata-abort-plan.md` — what to do when it goes wrong. Two things in it
   are worth knowing even if you never read the rest: **the device being flashed
   is the operator's keyboard**, and after entry it stops being one, so a second
@@ -407,6 +409,28 @@ Keep this list current. Answering these changes the design.
   clean bootloader entry.
 
 **Answered:**
+
+- **Does razerfw's version gate read the same field Razer's updater compares
+  against? Yes — and the Ornata is genuinely outdated.** Settled 2026-08-07 by a
+  maintainer-authorised **read-only** probe (`tools/ornata_version_probe.py`,
+  n=20/condition, 60/60 deterministic, no BUSY even with the daemon running).
+  `0x87` (the updater's command for devtype 2) returns
+  `02 00 02 00 00 00 00 00`; `0x81` (ours and OpenRazer's) returns `02 00`. The
+  shared bytes are identical, so it is the same field. The updater renders
+  `arguments[0..2]` as `M.NN.PP`, so **this keyboard is on `2.00.02`** against an
+  index target of `2.01.00` — `check`'s "outdated" is right on the merits.
+  ⚠ Two riders. **`0x81` drops the patch byte**, so razerfw displays `2.0` where
+  Razer displays `2.00.02`; harmless now, and wrong only for a target sharing
+  major *and* minor with the device while differing in the patch, device ahead.
+  And **this firmware ignores the transaction id on reads** (`0x87` identical at
+  `0x00` and `0xff`), as the DeathAdder's `0x93` did.
+  ⚠ **Bigger than the question it answered:** this is the project's **first
+  on-the-wire confirmation of a row from the flash-protocol command table** —
+  class, id, `data_size`, "sends no arguments" and the managed rendering all
+  predicted from the disassembly and all observed exactly. It says nothing
+  directly about the DFU rows; it is the first evidence that the *method* that
+  produced them yields correct rows. `docs/hardware-notes.md`,
+  `docs/re/ornata-conformance-review.md` (R3).
 
 - **Why OpenRazer returns `v0.0` on the Ornata V3 X: the 600 µs wait, and BUSY
   swallowed as success.** Settled 2026-08-07 by a read-only 2×2 factorial

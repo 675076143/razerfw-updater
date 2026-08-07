@@ -190,14 +190,52 @@ erase, razerfw fails — but so would Razer's updater, which ships with the same
 budget and evidently works. That is the argument that the budget is sufficient,
 and it is an argument, not a measurement.
 
-**R3 — the version gate uses a command the vendor's updater does not.** razerfw
-reads `0x00`/`0x81`/`data_size 2` at tid `0xff` (OpenRazer's command); the
-updater reads `0x00`/`0x87`/`data_size 8` at tid `0x00` for this device type.
-On the *mouse*, a maintainer-authorised read-only probe established that the
-two schemes agree on their shared bytes. The equivalent has not been done here.
-**This is cheap and safe to settle:** `0x87` is a read, it needs no bootloader
-and no write, and it would confirm that the "2.0 < 2.01.00" comparison driving
-the whole decision to flash is comparing like with like.
+**R3 — ✅ SETTLED 2026-08-07, and the flash decision is correct.** Probed with
+`tools/ornata_version_probe.py`, n=20 per condition, maintainer-authorised and
+read-only. Results were deterministic — 60/60, no `RAZER_CMD_BUSY`, with the
+OpenRazer daemon running:
+
+| condition | reply |
+|---|---|
+| `0x81` `ds 2` tid `0xff` (razerfw, OpenRazer) | `ds=2  02 00 00 00 00 00 00 00` |
+| `0x87` `ds 8` tid `0x00` (Razer's updater) | `ds=8  02 00 02 00 00 00 00 00` |
+| `0x87` `ds 8` tid `0xff` | `ds=8  02 00 02 00 00 00 00 00` — identical |
+
+**Same field.** `0x87`'s first two argument bytes are `02 00`, exactly what
+`0x81` returns. razerfw is not reading something else.
+
+**The device is on `2.00.02`, and the index target `2.01.00` is genuinely
+newer.** `DeviceInterface.GetDevFWVer` renders `arguments[0..2]` as
+`{0:D}.{1:D2}.{2:D2}`, so `02 00 02` is `2.00.02`. `FormFWUStep1` asks for the
+`nxp: false` rendering first (`arguments[4..6]`, here `00 00 00` → `"0.00.00"`)
+and **falls back to `nxp: true` when it gets exactly that string**, so Razer's
+own updater reads this keyboard as `2.00.02` too. Its comparison is a
+`string.Compare` against the resource version, and `"2.00.02" < "2.01.00"` — the
+updater would flash, and so would razerfw. ✅
+
+⚠ **What remains: razerfw's version string is truncated, not wrong.** `0x81`
+returns two bytes, so razerfw sees `2.0` where Razer sees `2.00.02` — the patch
+byte is dropped. It does not affect this release, and it is safe in most
+directions, because a two-byte read pads to `(major, minor, 0)`, which is `<=`
+any real patch level. **The one case it gets wrong is an index target that
+shares major and minor with the device and differs only in the patch byte, with
+the device ahead** — e.g. device `2.00.02` against a target `2.00.01`, where
+razerfw would compare `(2,0,0) < (2,0,1)` and decide to flash a device that is
+already newer. No such entry exists today, and none can arise from the current
+index.
+
+Recorded as its own item rather than fixed here: switching the version gate to
+`0x87` is now well-evidenced (it answered 40/40 and is what the vendor uses),
+but it changes what `check` displays on every device and the `0x87`/`0x93`
+choice is keyed on a vendor `devtype` the index does not carry. That is a
+schema-and-display decision, not a conformance fix.
+
+**Bonus, and it is not a small one: this is the project's first on-the-wire
+confirmation of a row from the flash-protocol command table.** `0x00`/`0x87`,
+`data_size 8`, no arguments, 8 bytes back — predicted from the disassembly,
+observed exactly, including the managed layer's byte-for-byte rendering. It says
+nothing directly about the DFU rows. It says the method that produced them
+yields correct rows, which is the first evidence of that kind this project has.
 
 **R4 — whether the bootloader validates the transaction id.** The DLL sends
 `0x00`; a `devtype 12` branch in the same DLL proves at least one Razer product
@@ -223,7 +261,13 @@ on: whether `EnterDeviceMode` sets a sticky "update pending" state, which the
 vendor's code cannot tell us because it never enters the bootloader without
 going on to flash.
 
-**Recommendation:** settle R3 first. It is a read-only probe, it needs no
-bootloader, it is the kind of thing that has already paid off once on the mouse,
-and it removes a silent way for the flasher to decide to flash a device that did
-not need it.
+**R3 was settled on 2026-08-07** and came out in razerfw's favour: same field,
+and the device is genuinely on `2.00.02` against an index target of `2.01.00`.
+The flash decision is correct on the merits, not merely in the safe direction.
+
+**Remaining recommendation:** the residual risks are now R1, R2, R4 and R5, and
+**none of them can be reduced further without hardware.** R1 (the bootloader's
+report descriptor, and whether `recover` would refuse the device it exists to
+rescue) is the one with the worst consequence, and it is only observable by
+putting a device into the bootloader — which is D2. There is no cheaper probe
+left to run.

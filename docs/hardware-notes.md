@@ -407,3 +407,48 @@ re-flashes whatever it finds, over stock HID with no Windows-specific dependency
 (`docs/re/ornata-v3-x-updater.md`). It has never been executed and `1532:110E`
 has never been seen on a bus, so this changes the risk profile without creating a
 tested escape hatch.
+
+### Version-command probe (2026-08-07, read-only, maintainer-authorised)
+
+Settles **R3** in `docs/re/ornata-conformance-review.md`: does razerfw read the
+same firmware field Razer's own updater compares against?
+`tools/ornata_version_probe.py`, n=20 per condition on `/dev/hidraw9`, 31 ms
+wait, round-robin, **with the OpenRazer daemon running**.
+
+| condition | reply |
+|---|---|
+| `0x81` `ds 2` tid `0xff` — razerfw, OpenRazer | `ds=2  02 00 00 00 00 00 00 00` |
+| `0x87` `ds 8` tid `0x00` — Razer's updater (devtype 2) | `ds=8  02 00 02 00 00 00 00 00` |
+| `0x87` `ds 8` tid `0xff` | `ds=8  02 00 02 00 00 00 00 00` |
+
+**60/60 deterministic. No `RAZER_CMD_BUSY` at all**, with the daemon polling the
+same node — consistent with the earlier sweep putting this device's threshold
+between 1 ms and 2 ms.
+
+Four things it establishes:
+
+1. **Same field.** `0x87`'s `arguments[0..1]` is `02 00`, exactly what `0x81`
+   returns. razerfw's version gate is not reading something else.
+2. **This keyboard is on `2.00.02`.** `GetDevFWVer` renders `arguments[0..2]` as
+   `{0:D}.{1:D2}.{2:D2}`. `FormFWUStep1` asks for the `arguments[4..6]`
+   rendering first — here `00 00 00`, i.e. the literal string `"0.00.00"` — and
+   falls back to `arguments[0..2]` on exactly that string, so Razer's updater
+   reads `2.00.02` as well. Against the index's `2.01.00`, **`check`'s
+   "outdated" is correct on the merits**, not merely in the safe direction.
+3. **`0x81` drops the patch byte.** razerfw shows `2.0` where Razer shows
+   `2.00.02`. Harmless for this release and safe in almost every direction — a
+   two-byte read pads to `(major, minor, 0)`, which is `<=` any real patch level.
+   It is wrong only for a target sharing major *and* minor with the device and
+   differing in the patch byte with the device ahead. No such entry exists.
+4. **This firmware does not validate the transaction id on reads.** `0x87`
+   answered identically at `0x00` and `0xff`. Same as the DeathAdder receiver's
+   `0x93`. Weak evidence toward R4 — it is a read command, and says nothing
+   about whether the *bootloader* validates it.
+
+⚠ **And the part that reaches beyond this device:** this is the project's first
+on-the-wire confirmation of a row from the flash-protocol command table
+(`docs/re/razer-mouse-flash-protocol.md`). Class, id, `data_size`, "no arguments
+sent", and the managed layer's rendering were all predicted from the
+disassembly and all observed exactly. It proves nothing about the DFU rows
+directly. It is the first evidence that the method which produced them yields
+correct rows.
