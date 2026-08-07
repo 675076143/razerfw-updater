@@ -148,30 +148,32 @@ def test_a_not_ready_reply_is_polled_past_too():
 def test_the_command_is_resent_when_a_whole_poll_round_finds_nothing():
     """The vendor's outer loop. Five silent polls, then send it again.
 
-    Exercises `_dfu_transact` directly rather than through `erase`: erase is
-    now wall-clock budgeted (Task 2, R2), so `poll_attempts` no longer bounds
-    it and it can no longer demonstrate the vendor's attempt-count resend.
-    `0x01` stands in for a generic, unbudgeted DFU command here -- the same
-    command id the replies already use.
+    Routed through `program()` rather than `erase()`: erase is now wall-clock
+    budgeted (Task 2, R2), so `poll_attempts` no longer bounds it and it can no
+    longer demonstrate the vendor's attempt-count resend. `program` shares the
+    same `_dfu_transact` path and stays unbudgeted, so this is still a
+    public-method, black-box test of the resend behaviour -- just via a
+    different command id (0x02 in the replies, to match).
     """
     from razerfw.drivers.ornata import _POLL_ATTEMPTS
 
-    transport = FakeTransport(responses=[reply(0x01, status=0x01)] * _POLL_ATTEMPTS
-                              + [reply(0x01, status=0x02)])
-    driver(transport)._dfu_transact(0x01, data_size=8)
+    transport = FakeTransport(responses=[reply(0x02, status=0x01)] * _POLL_ATTEMPTS
+                              + [reply(0x02, status=0x02)])
+    driver(transport).program(0x2000, bytes(64))
     assert len(transport.sent) == 2
 
 
 def test_it_gives_up_after_the_vendor_send_budget():
-    """Same reason as above: with erase itself budgeted, this has to call
-    `_dfu_transact` directly to keep testing the vendor's attempt-count
-    give-up rather than the wall clock -- routing it through `erase` here
-    would busy-loop for a real 5 seconds instead of failing fast."""
+    """Same reason as above: with erase itself budgeted, this is routed
+    through `program()` to keep testing the vendor's attempt-count give-up
+    through a public method rather than the wall clock -- routing it through
+    `erase` here would busy-loop for a real 5 seconds instead of failing
+    fast."""
     from razerfw.drivers.ornata import _POLL_ATTEMPTS, _SEND_ATTEMPTS
 
     transport = FakeTransport(responses=[])  # every get raises
     with pytest.raises(DriverError, match="never answered"):
-        driver(transport)._dfu_transact(0x01, data_size=8)
+        driver(transport).program(0x2000, bytes(64))
     assert len(transport.sent) == _SEND_ATTEMPTS == 3
     assert _POLL_ATTEMPTS == 5
 
@@ -334,16 +336,21 @@ def test_program_does_not_accept_command_id_06_when_packets_remain():
 
 def test_the_06_alias_does_not_apply_to_other_commands():
     """The escape hatch is DFUProgram-specific -- guarded on the *request* being
-    0x02. An erase answered 0x06 is not an answer to the erase.
+    0x02. A command that is not DFUProgram, answered 0x06, is not answered.
 
-    Calls `_dfu_transact` directly with erase's own command id (0x01): erase
-    itself is now wall-clock budgeted (Task 2), and routing this through
-    `erase` would busy-loop for a real 5 seconds against the real clock
-    instead of failing fast once the 20 non-echoing replies run out.
+    `program()` is the wrong vehicle for this one: the whole point is that a
+    *different* request accepts no 0x06 alias, so sending the request as
+    `program`'s own command id (0x02) would make the alias apply and invert
+    what the test is checking. `identify_bootloader()` (command id 0x80) is
+    unbudgeted like `program`, shares the same `_dfu_transact` path, and is not
+    the aliased command -- so it keeps this a public-method, black-box test
+    without routing through `erase`, which is now wall-clock budgeted (Task 2)
+    and would busy-loop for a real 5 seconds against the real clock instead of
+    failing fast once the 20 non-echoing replies run out.
     """
     transport = FakeTransport(responses=[reply(0x06)] * 20)
     with pytest.raises(DriverError, match="never answered"):
-        driver(transport)._dfu_transact(0x01, data_size=8)
+        driver(transport).identify_bootloader()
 
 
 def test_program_refuses_a_chunk_larger_than_the_vendor_packet_length():
