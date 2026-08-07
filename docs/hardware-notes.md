@@ -163,6 +163,20 @@ fails two of the three, so the cascade had never been fully exercised before.
 | OpenRazer sysfs `firmware_version` | **`1.0`**, readable unprivileged |
 | Direct hidraw (`StandardDriver`, tid `0x1f`) | **`1.0`** |
 
+Re-confirmed **2026-08-07** with the completed index entry, giving the first
+end-to-end `check` on this family — control node descriptor-**verified**
+(`control_verified: True`), all three sources `1.0`:
+
+```
+DEVICE                                  USB ID     CURRENT  LATEST   STATUS
+Razer Razer DeathAdder V2 X HyperSpeed  1532:009c  1.0      1.02.00  outdated
+```
+
+Exit code `1` is `EXIT_OUTDATED`, the documented contract — not a failure.
+Whether `1.0` and `1.02.00` are the same version *field* is still unproven; see
+`docs/known-issues.md`. Between the two runs the mouse fell asleep and every
+source failed with status `0x04` — also in known-issues.
+
 The direct read succeeds **with the `razermouse` kernel driver bound and the
 daemon running**. This is the opposite of the BlackShark's behaviour, and the
 reason is the report type, not the device: the standard protocol is a
