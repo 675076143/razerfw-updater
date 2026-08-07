@@ -198,3 +198,21 @@ def test_every_retry_is_recorded_individually():
     retry_lines = [line for line in lines if "retry" in line.lower()]
     assert len(retry_lines) == 3, f"expected 3 retry lines, got {retry_lines}"
     assert "0x00002000" in retry_lines[0]
+
+
+def test_a_broken_observer_cannot_abort_the_flash():
+    """`Recorder.note` ends in `print(..., flush=True)`, and `Recorder` exists
+    precisely because a flash may lose the terminal it was started from --
+    which raises `BrokenPipeError` from that very print. An observer failing
+    must not be able to turn a flash that would have succeeded into one that
+    dies with a raw traceback instead of the recovery guidance."""
+
+    def _exploding_observer(_message: str) -> None:
+        raise BrokenPipeError("terminal is gone")
+
+    driver = RecordingDriver()
+    driver.program_failures = 3  # forces at least one retry-path observe call
+
+    write_image(driver, IMAGE, START, observe=_exploding_observer)
+
+    assert "exit" in driver.kinds()

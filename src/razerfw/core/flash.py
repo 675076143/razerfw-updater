@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from typing import Any
 
 from razerfw.core.bootloader import iter_chunks
 from razerfw.drivers.base import DriverError
@@ -50,6 +51,34 @@ def _noop(_message: str) -> None:
     """Default observer. `recover`'s dry run and the tests pass nothing."""
 
 
+def _observe_safely(observe: Callable[[str], None], message: str) -> None:
+    """Call `observe(message)`, swallowing anything it raises.
+
+    The observer is diagnostic; the flash is the operation. A diagnostic that
+    can abort the operation it is describing is backwards -- and this is not
+    hypothetical: `Recorder.note` (the real `observe` in production) ends in
+    `print(..., flush=True)`, and `Recorder` exists precisely because a flash
+    may lose the terminal it was started from. `print` to a closed terminal
+    raises `BrokenPipeError`. Without this guard, that exception would
+    propagate out of `_with_retries` from inside an `except DriverError`
+    handler for an attempt that might have gone on to succeed -- killing a
+    recoverable flash, and doing it without the `_fail`/`_RECOVERY_HINT`
+    wrapping, so the operator sees a raw traceback instead of "re-run
+    `razerfw recover`".
+
+    Deliberately `except Exception`, not narrower: there is no exception from
+    a logger that should be allowed to stop a flash mid-write. Deliberately
+    not `BaseException`: a `KeyboardInterrupt` must still stop things.
+    Deliberately silent on failure -- reporting the swallowed error would mean
+    logging or printing again, which is the very thing that may be broken.
+    Losing the record is the correct trade against losing the flash.
+    """
+    try:
+        observe(message)
+    except Exception:
+        pass
+
+
 def _timed(action, monotonic):
     """Run `action`, returning (result, elapsed_ms). The ms is the deliverable."""
     started = monotonic()
@@ -81,9 +110,10 @@ def write_image(
     _, erase_ms = _timed(
         lambda: driver.erase(start_address, start_address + len(image)), monotonic
     )
-    observe(
+    _observe_safely(
+        observe,
         f"DFUErase {start_address:#010x}..{start_address + len(image):#010x} "
-        f"-> ok in {erase_ms:.0f} ms"
+        f"-> ok in {erase_ms:.0f} ms",
     )
 
     for index, (address, payload) in enumerate(chunks, start=1):
@@ -109,7 +139,7 @@ def write_image(
             )
 
     _, exit_ms = _timed(driver.exit_bootloader, monotonic)
-    observe(f"DFUExit -> returned in {exit_ms:.0f} ms (status is never a gate)")
+    _observe_safely(observe, f"DFUExit -> returned in {exit_ms:.0f} ms (status is never a gate)")
 
 
 def _program_with_retries(driver, address: int, payload: bytes, observe=_noop) -> int:
@@ -119,7 +149,7 @@ def _program_with_retries(driver, address: int, payload: bytes, observe=_noop) -
     return retries
 
 
-def _with_retries(action, description: str, observe=_noop) -> tuple:
+def _with_retries(action, description: str, observe=_noop) -> tuple[Any, int]:
     """Run `action` up to `MAX_CHUNK_ATTEMPTS` times. Returns (result, retries).
 
     Every failed attempt is reported through `observe` as it happens, not
@@ -133,5 +163,7 @@ def _with_retries(action, description: str, observe=_noop) -> tuple:
             return action(), attempt
         except DriverError as exc:
             last = exc
-            observe(f"retry {attempt + 1}/{MAX_CHUNK_ATTEMPTS} {description}: {exc}")
+            _observe_safely(
+                observe, f"retry {attempt + 1}/{MAX_CHUNK_ATTEMPTS} {description}: {exc}"
+            )
     raise _fail(f"{description} failed after {MAX_CHUNK_ATTEMPTS} attempts: {last}")
