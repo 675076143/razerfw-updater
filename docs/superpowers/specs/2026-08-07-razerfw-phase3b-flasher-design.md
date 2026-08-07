@@ -291,6 +291,53 @@ for the next device.
 front. That is the whole difference, and if it turns out to be more, Stage 1's
 decomposition was wrong.
 
+### `enter_bootloader` — the command stage 1 deliberately did not write
+
+This is the irreversible one. It arrives here, and the bytes are restated in
+full rather than left as a cross-reference, because "I remembered the layout"
+is not an acceptable standard for this particular function.
+
+| offset | value | field |
+|---|---|---|
+| idx0 | `0x00` | HID report ID |
+| idx1 | `0x00` | status |
+| idx2 | `0x00` | transaction id — **not** the index's `0xff` |
+| idx3–4 | `0x0000` | remaining packets |
+| idx5 | `0x00` | protocol type |
+| idx6 | `0x02` | data_size |
+| idx7 | `0x00` | **command_class** |
+| idx8 | `0x04` | **command_id** |
+| idx9 | `0x01` | **mode** |
+| idx10 | `0x00` | argument 1 |
+
+91-byte feature report, CRC computed. `getrepretry` 5, delay 2 ms.
+
+Three things that are easy to get wrong, each of which has bitten someone:
+
+1. **The mode byte is a module-level constant** (`_BOOTLOADER_MODE = 0x01`) and
+   is never a parameter, never index data, never CLI input. CLAUDE.md
+   constraint 7 says this explicitly and gives the reason: OpenRazer's
+   `set_device_mode` is the *same* `0x00`/`0x04` command with a clamped mode, so
+   the mode byte is most of what separates a routine call from an irreversible
+   one. Add the test that no call site passes a variable.
+2. **Do not reproduce the vendor's ABI bug.** Razer's 2025 `EnterDeviceMode`
+   reads an undeclared third argument off uninitialised stack and uses it to
+   pick both the report-ID byte *and* whether to send a 91- or 64-byte report,
+   the latter with no CRC. Send report ID `0x00`, 91 bytes, CRC computed —
+   which is what our read path already does successfully on this device.
+3. **`update` must refuse if the device is already in bootloader mode.** That is
+   `recover`'s job, and entering the bootloader from the bootloader is
+   undefined. Safety invariant 6.
+
+### Also in scope for this stage
+
+- **Replace the phase-2 `run_update` stub** in `core/session.py`. It predates
+  all of this and hard-stops at a `pass` where the flash would go.
+- **Align the CLI.** `update` still takes `--dry-run`; `recover` now takes
+  `--confirm`, and for the reason given in stage 1 — a dry run is the default,
+  so writing is what you ask for. `update` should match, and the flag names
+  should not differ between two commands that do nearly the same thing.
+
 **Testing without hardware: a fake bootloader.** `tests/fakes/fake_bootloader.py`
 implements the documented DFU state machine as a `Transport` — accepting erase,
 accumulating programmed chunks, answering verify from what it stored, and
