@@ -31,18 +31,35 @@ observed to hold. Full account: `docs/hardware-notes.md`, "The D2 round-trip";
 raw record `~/.cache/razerfw/roundtrip-20260807-215943.md`.
 **503 tests, all passing with no device attached.**
 
-⚠ **The structural consequence: razerfw currently has NO transport that can
-speak to a bootloader-mode Ornata.** Every bootloader-mode path — detection,
-`recover`, the stage-5 flash — assumes hidraw; this device needs HID feature
-reports sent as **usbfs/EP0 control transfers** (SET_REPORT/GET_REPORT on
-`/dev/bus/usb/...`, which is how Windows drives endpoint-less HID). The fake
-bootloader modelled the protocol plausibly and the *transport* wrongly, which
-is why 503 green tests said nothing about this. Stage 5's design must start
-with that transport, and a usbfs round-trip (identify + `DFUExit`, neither
-ever sent — no DFU-mode command has still ever reached a device) is the
-natural first use of it. Whether that re-run is covered by the D2 already
-taken or needs a fresh maintainer nod is the maintainer's call — ask, do not
-infer it.
+⚠ **That gap is now closed in code and still unexercised on hardware**
+(2026-08-07). `transport/usbfs.py` sends the same 90-byte reports as EP0
+control transfers (`SET_REPORT` `0x21/0x09`, `GET_REPORT` `0xa1/0x01`, both
+`wValue 0x0300`) against `/dev/bus/usb/BBB/DDD`, which is how Windows drives
+endpoint-less HID. Things worth not rediscovering:
+
+- **The report-ID byte moves.** `HidrawTransport` prepends `0x00` and writes
+  91; on the wire the id lives in `wValue` and the payload is the bare **90**.
+  Both transports take the same 90 bytes from the driver, which is what lets
+  `OrnataDriver` run over either. Mutation-tested.
+- **`core/access.py` is the only place that chooses** — `open_transport` /
+  `open_driver` / `verify_control_interface`. `recover`, `update` and
+  `roundtrip` no longer name a transport.
+- **`detect_devices` has a second sweep** (`_detect_endpointless`) over sysfs'
+  USB tree for Razer devices with no hidraw node. Before it, `check` reported a
+  bootloader-mode keyboard as **absent** — indistinguishable from unplugged.
+  It is passive: it opens nothing, so a `usbfs` device is always
+  `control_verified=False` out of detection, and one HID interface is recorded
+  while several are not (that would be a guess). `verify_control_interface`
+  settles the flag by fetching the report descriptor over EP0, where a caller
+  is about to use the device anyway.
+- **The fake bootloader now runs behind the real transport**
+  (`usbfs_ioctl` in `tests/fakes/fake_bootloader.py`). The absence of exactly
+  this is what let a wholly unreachable device coexist with 503 green tests.
+
+**Still true: no DFU-mode command has ever reached a device.** identify and
+`DFUExit` remain unsent. A usbfs round-trip is the natural first use of the
+transport, and whether the D2 already taken covers it **is the maintainer's
+call — ask, do not infer it.**
 
 **There is no remaining task that does not require a maintainer decision.**
 ⚠ That sentence was written once already and was wrong: the write path could not
@@ -229,19 +246,25 @@ hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **the usbfs/EP0 bootloader transport** — the one thing stage 4's outcome
-makes unambiguous. Design questions it must answer before code: where it slots
-under the `Transport` ABC, how `detect`/`wait_for_bootloader` learn to see a
-device with no hidraw node (scan `/sys/bus/usb/devices` for indexed
-`bootloader_usb_id`s), what `control_verified` even means for an EP0-only
-device, and how the fake bootloader is extended so the new transport is
-CI-tested the way hidraw is. Building and testing it needs **no device I/O
-and no decision** (D1 covers implementation). Running anything against the
-real bootloader again — even identify + `DFUExit`, which have still never
-been sent — **is the maintainer's call: ask whether the existing D2 covers a
-usbfs re-run, do not infer it.** D3 remains untaken and stage 5 unwritten;
-its design now visibly depends on the transport. The decision documents,
-updated post-run:
+Next: **a usbfs round-trip — and it needs a maintainer decision, not code.**
+The transport, the detection sweep, `core/access.py` and the CI coverage all
+landed on 2026-08-07 under D1; see the ⚠ block in Current state. What is left
+is to point them at the device, which means sending **identify** and
+**`DFUExit`** — the first DFU-mode commands ever to reach any Razer device from
+this project. **Ask whether the D2 already taken covers a usbfs re-run; do not
+infer it.** D3 remains untaken and stage 5 unwritten.
+
+Two things that experiment would settle beyond the obvious: **R2** (whether the
+~36 ms retry budget is enough for a real erase) and **R4** (whether the
+bootloader validates the transaction id) — both still standing, because the DFU
+rows remain RE-only. And one design input it should be planned around: the
+bootloader **self-exited at t+299 s**, and whether that is an inactivity
+watchdog or an absolute timer is unresolved at n=1. If it is absolute, a slow or
+heavily-retrying flash could have the device jump back to the application
+*mid-write*. A normal flash is seconds, so this is not a practical risk — but it
+is an input to stage 5's design rather than a footnote.
+
+The decision documents, updated post-run:
 
 - `docs/hardware-notes.md`, "The D2 round-trip" — what actually happened,
   the timeline, and the five findings. Read this before the conformance

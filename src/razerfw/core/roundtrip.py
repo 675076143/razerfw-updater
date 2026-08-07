@@ -141,22 +141,20 @@ def _capture_descriptors(note: Callable[[str], None], root: Path) -> None:
 
 def _open_driver(device: DetectedDevice, entry: IndexEntry):
     """Default driver factory. Imported lazily to keep this module hardware-free."""
-    from razerfw.drivers.registry import driver_for
-    from razerfw.transport.hidraw import HidrawTransport
+    from razerfw.core.access import open_driver
 
-    return driver_for(entry.driver)(
-        HidrawTransport(device.hidraw_path), transaction_id=entry.transaction_id
-    )
+    return open_driver(device, entry)
 
 
 def _enter_bootloader(device: DetectedDevice, entry: IndexEntry):
     """Open the control interface, send the entry command, close it."""
-    from razerfw.drivers.registry import driver_for
-    from razerfw.transport.hidraw import HidrawTransport
+    from razerfw.core.access import open_driver
 
-    with HidrawTransport(device.hidraw_path) as transport:
-        driver = driver_for(entry.driver)(transport, transaction_id=entry.transaction_id)
+    driver = open_driver(device, entry)
+    try:
         return driver.enter_bootloader()
+    finally:
+        driver.transport.close()
 
 
 def run_roundtrip(

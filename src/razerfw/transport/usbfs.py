@@ -118,7 +118,8 @@ def _hid_interfaces(device_dir: Path, root: Path) -> list[int]:
     return sorted(numbers)
 
 
-def find_usb_devices(usb_id: str, root: Path = _SYSFS_USB) -> list[UsbfsDevice]:
+def find_usb_devices(usb_id: str | None = None, root: Path = _SYSFS_USB,
+                     vendor_id: int | None = None) -> list[UsbfsDevice]:
     """Every HID interface of every USB device matching `usb_id`.
 
     Walks sysfs rather than hidraw on purpose: the device this exists for
@@ -132,7 +133,12 @@ def find_usb_devices(usb_id: str, root: Path = _SYSFS_USB) -> list[UsbfsDevice]:
     has exactly one interface, and wrong on the application device, whose
     control interface is if2. Use `verified_control_interface` to choose.
     """
-    vendor, _, product = usb_id.lower().partition(":")
+    wanted_vendor, wanted_product = None, None
+    if usb_id is not None:
+        wanted_vendor, _, wanted_product = usb_id.lower().partition(":")
+    elif vendor_id is not None:
+        wanted_vendor = f"{vendor_id:04x}"
+
     found = []
     try:
         entries = sorted(root.iterdir())
@@ -141,10 +147,13 @@ def find_usb_devices(usb_id: str, root: Path = _SYSFS_USB) -> list[UsbfsDevice]:
     for device_dir in entries:
         if not _DEVICE_DIR.match(device_dir.name):
             continue
-        if (_read(device_dir / "idVendor"), _read(device_dir / "idProduct")) != (
-            vendor,
-            product,
-        ):
+        vendor = _read(device_dir / "idVendor")
+        product = _read(device_dir / "idProduct")
+        if vendor is None or product is None:
+            continue
+        if wanted_vendor is not None and vendor != wanted_vendor:
+            continue
+        if wanted_product is not None and product != wanted_product:
             continue
         busnum, devnum = _read(device_dir / "busnum"), _read(device_dir / "devnum")
         if busnum is None or devnum is None:

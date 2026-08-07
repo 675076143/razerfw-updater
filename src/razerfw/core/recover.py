@@ -45,13 +45,15 @@ class RecoverResult:
 
 
 def _open_driver(device: DetectedDevice, entry: IndexEntry):
-    """Default driver factory. Imported lazily to keep this module hardware-free."""
-    from razerfw.drivers.registry import driver_for
-    from razerfw.transport.hidraw import HidrawTransport
+    """Default driver factory. Imported lazily to keep this module hardware-free.
 
-    return driver_for(entry.driver)(
-        HidrawTransport(device.hidraw_path), transaction_id=entry.transaction_id
-    )
+    Goes through `core/access.py` rather than reaching for `HidrawTransport`: a
+    bootloader-mode device has no hidraw node at all, which is the whole reason
+    `recover` could not reach the device it exists for.
+    """
+    from razerfw.core.access import open_driver
+
+    return open_driver(device, entry)
 
 
 def run_recover(

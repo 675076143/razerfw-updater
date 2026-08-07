@@ -285,3 +285,58 @@ class FakeBootloader:
             status=status,
             remaining_packets=0,
         ).pack()
+
+
+# --- Driving the fake through the real usbfs/EP0 transport --------------------
+
+
+def usbfs_ioctl(bootloader: FakeBootloader, report_descriptor: bytes | None = None):
+    """An `ioctl` that puts `FakeBootloader` behind the real `UsbfsTransport`.
+
+    ⚠ **This is the coverage whose absence hid a whole broken transport.** Until
+    the D2 round-trip, every end-to-end test drove the fake as a `Transport`
+    directly, so the protocol was exercised and the *framing* never was — and
+    razerfw turned out to have no way at all to reach a bootloader-mode device.
+    503 tests were green throughout. Routing the same state machine through the
+    real control-transfer path means the struct packing, the `wValue`, and the
+    90-versus-91-byte question are under test rather than assumed.
+
+    It still cannot catch an error in the RE, and it is still not a wire. The
+    framing it accepts is the framing razerfw believes in.
+    """
+    import ctypes
+    import struct
+
+    from razerfw.transport import usbfs
+
+    default_descriptor = bytes(
+        [0x06, 0x00, 0xFF, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01,
+         0x75, 0x08, 0x95, 0x5A, 0xB1, 0x01, 0xC0]
+    )
+    descriptor = default_descriptor if report_descriptor is None else report_descriptor
+
+    def handler(_fd, request, argument):
+        if request in (usbfs.USBDEVFS_CLAIMINTERFACE, usbfs.USBDEVFS_RELEASEINTERFACE):
+            return 0
+        assert request == usbfs.USBDEVFS_CONTROL, f"unexpected ioctl {request:#x}"
+
+        rtype, req, value, _index, length, _timeout, pointer = struct.unpack(
+            "BBHHHIP", bytes(argument)
+        )
+        if rtype == 0x21 and req == 0x09:  # SET_REPORT (Feature)
+            assert value == 0x0300, f"wValue must be Feature/id 0, got {value:#06x}"
+            bootloader.send_feature_report(ctypes.string_at(pointer, length))
+            return length
+        if rtype == 0xA1 and req == 0x01:  # GET_REPORT (Feature)
+            assert value == 0x0300, f"wValue must be Feature/id 0, got {value:#06x}"
+            reply = bootloader.get_feature_report()
+            ctypes.memmove(pointer, reply, min(len(reply), length))
+            return len(reply)
+        if rtype == 0x81 and req == 0x06:  # GET_DESCRIPTOR (report)
+            ctypes.memmove(pointer, descriptor, min(len(descriptor), length))
+            return len(descriptor)
+        raise AssertionError(
+            f"a Razer bootloader speaks no request {rtype:#04x}/{req:#04x}"
+        )
+
+    return handler

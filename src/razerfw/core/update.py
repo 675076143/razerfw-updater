@@ -78,11 +78,13 @@ def _enter_bootloader(device: DetectedDevice, entry: IndexEntry) -> None:
     It takes no mode argument and passes none. See `_BOOTLOADER_MODE` in
     `drivers/ornata.py`.
     """
-    from razerfw.transport.hidraw import HidrawTransport
+    from razerfw.core.access import open_driver
 
-    with HidrawTransport(device.hidraw_path) as transport:
-        driver = driver_for(entry.driver)(transport, transaction_id=entry.transaction_id)
+    driver = open_driver(device, entry)
+    try:
         driver.enter_bootloader()
+    finally:
+        driver.transport.close()
 
 
 def _supports_bootloader_entry(entry: IndexEntry) -> bool:

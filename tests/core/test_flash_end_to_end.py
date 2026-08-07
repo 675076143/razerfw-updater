@@ -310,3 +310,76 @@ def test_update_sends_the_entry_command_before_any_dfu_command(tmp_path):
 
     first_dfu = next(i for i, (cls, _id) in enumerate(fake.log) if cls == 0x10)
     assert fake.log.index((0x00, 0x04)) < first_dfu
+
+
+# --- The same flash, over the real EP0 transport -----------------------------
+#
+# Everything above drives the fake as a `Transport` directly, which exercises
+# the protocol and never the framing. That is precisely how razerfw came to
+# have no way of reaching a bootloader-mode device while 503 tests stayed
+# green. These run the identical sequence through the real `UsbfsTransport`.
+
+
+def usbfs_driver(fake, monkeypatch, descriptor=None):
+    from razerfw.transport import usbfs as usbfs_module
+    from razerfw.transport.usbfs import UsbfsDevice, UsbfsTransport
+    from tests.fakes.fake_bootloader import usbfs_ioctl
+
+    monkeypatch.setattr(usbfs_module.os, "open", lambda *_a, **_k: 7)
+    monkeypatch.setattr(usbfs_module.os, "close", lambda _fd: None)
+    device = UsbfsDevice("1532:110e", Path("/dev/bus/usb/001/015"), 0, bcd_device=0x02A2)
+    transport = UsbfsTransport(device, ioctl=usbfs_ioctl(fake, descriptor))
+    return OrnataDriver(transport, sleep=noop)
+
+
+def test_a_whole_image_flashes_over_ep0_control_transfers(monkeypatch):
+    """The real struct packing, the real wValue, the real 90-byte payload —
+    with the same state machine behind them."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    write_image(usbfs_driver(fake, monkeypatch), IMAGE, START)
+    assert fake.image() == IMAGE
+    assert fake.exited
+
+
+def test_the_bootloader_identifies_itself_over_ep0(monkeypatch):
+    """`0x10`/`0x80` — one of the two commands that have still never reached a
+    real device. This is as close as CI can get to sending it."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    assert usbfs_driver(fake, monkeypatch).identify_bootloader() == 0x02A2
+
+
+def test_the_transport_does_not_smuggle_a_report_id_byte_onto_the_wire(monkeypatch):
+    """The fake asserts a 90-byte report. hidraw's leading 0x00 belongs to
+    hidraw; if it reached EP0 every field would be shifted by one and the fake
+    would refuse the frame outright."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    usbfs_driver(fake, monkeypatch).erase(START, START + len(IMAGE))
+    assert fake.erased == (START, START + len(IMAGE))
+
+
+def test_a_busy_bootloader_is_polled_past_over_ep0_too(monkeypatch):
+    fake = FakeBootloader(mode=Mode.BOOTLOADER, busy_replies=3)
+    write_image(usbfs_driver(fake, monkeypatch), IMAGE, START)
+    assert fake.image() == IMAGE
+
+
+def test_the_ep0_report_descriptor_is_what_marks_the_interface_verified(monkeypatch):
+    """`control_verified` for a device with no bound driver. The bootloader's
+    real descriptor is 22 bytes and has never been read — this pins the
+    mechanism, not its contents."""
+    from razerfw.transport.report_descriptor import declares_standard_control_report
+    from razerfw.transport.usbfs import UsbfsDevice, UsbfsTransport
+    from razerfw.transport import usbfs as usbfs_module
+    from tests.fakes.fake_bootloader import usbfs_ioctl
+
+    monkeypatch.setattr(usbfs_module.os, "open", lambda *_a, **_k: 7)
+    monkeypatch.setattr(usbfs_module.os, "close", lambda _fd: None)
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    device = UsbfsDevice("1532:110e", Path("/dev/bus/usb/001/015"), 0)
+
+    with UsbfsTransport(device, ioctl=usbfs_ioctl(fake)) as transport:
+        assert declares_standard_control_report(transport.read_report_descriptor())
+
+    plain = bytes([0x05, 0x01, 0x09, 0x06, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x01])
+    with UsbfsTransport(device, ioctl=usbfs_ioctl(fake, plain)) as transport:
+        assert not declares_standard_control_report(transport.read_report_descriptor())

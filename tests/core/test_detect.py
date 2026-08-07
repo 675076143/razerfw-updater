@@ -201,3 +201,76 @@ def test_groups_and_picks_independently_for_two_usb_ids(tmp_path):
         ("1532:009c", "hidraw9", True),
         ("1532:0576", "hidraw10", False),
     ]
+
+
+# --- Devices Linux gives no hidraw node ---
+#
+# The Ornata's bootloader is control-endpoint-only, so `usbhid` refuses it and
+# no hidraw node ever appears. Before the sweep below, `razerfw check` reported
+# a bootloader-mode keyboard as simply absent — indistinguishable from
+# unplugged, at the moment that distinction matters most.
+
+
+def usb_device(root, name="1-8", product="110e", interfaces=("00",), bcd="02a2"):
+    device_dir = root / name
+    device_dir.mkdir(parents=True, exist_ok=True)
+    for key, value in (("idVendor", "1532"), ("idProduct", product),
+                       ("busnum", "1"), ("devnum", "15"), ("bcdDevice", bcd)):
+        (device_dir / key).write_text(value + "\n")
+    for number in interfaces:
+        interface_dir = root / f"{name}:1.{int(number, 16)}"
+        interface_dir.mkdir(exist_ok=True)
+        (interface_dir / "bInterfaceClass").write_text("03\n")
+        (interface_dir / "bInterfaceNumber").write_text(number + "\n")
+    return device_dir
+
+
+def test_finds_a_device_that_has_no_hidraw_node(tmp_path):
+    usb_root = tmp_path / "usb"
+    usb_device(usb_root)
+    found = detect_devices(tmp_path / "hid", tmp_path / "dev", usb_root=usb_root)
+    assert [d.usb_id for d in found] == ["1532:110e"]
+    assert found[0].hidraw_path is None
+    assert found[0].usbfs is not None and found[0].usbfs.interface == 0
+
+
+def test_a_usbfs_device_is_never_reported_verified_from_detection(tmp_path):
+    """Checking it means fetching the report descriptor over EP0, which is
+    device I/O and has no business running inside `check`.
+    `access.verify_control_interface` does it where a caller is about to use
+    the device anyway."""
+    usb_root = tmp_path / "usb"
+    usb_device(usb_root)
+    found = detect_devices(tmp_path / "hid", tmp_path / "dev", usb_root=usb_root)
+    assert found[0].control_verified is False
+
+
+def test_it_does_not_guess_between_several_hid_interfaces(tmp_path):
+    """One interface is not a choice; several would be. The lexicographic
+    hidraw pick that chose hidraw10 on the five-interface mouse is exactly the
+    bug this refuses to repeat — so it records none and forces an explicit
+    verification."""
+    usb_root = tmp_path / "usb"
+    usb_device(usb_root, interfaces=("00", "01", "02"))
+    found = detect_devices(tmp_path / "hid", tmp_path / "dev", usb_root=usb_root)
+    assert found[0].usbfs is None
+    assert found[0].reachable is False
+
+
+def test_hidraw_wins_when_a_device_has_both(tmp_path):
+    """A bound driver means a better transport and a real descriptor to check.
+    Reporting the same device twice would also break every `usb_id` lookup."""
+    hid_root, usb_root = tmp_path / "hid", tmp_path / "usb"
+    make_node(hid_root, "hidraw6", "0003:00001532:000002a2", "Razer Ornata V3 X")
+    usb_device(usb_root, product="02a2")
+    found = detect_devices(hid_root, tmp_path / "dev", usb_root=usb_root)
+    assert [d.usb_id for d in found] == ["1532:02a2"]
+    assert found[0].hidraw_path is not None and found[0].usbfs is None
+
+
+def test_both_kinds_are_returned_together_sorted(tmp_path):
+    hid_root, usb_root = tmp_path / "hid", tmp_path / "usb"
+    make_node(hid_root, "hidraw6", "0003:00001532:000002a2", "Razer Ornata V3 X")
+    usb_device(usb_root, product="110e")
+    found = detect_devices(hid_root, tmp_path / "dev", usb_root=usb_root)
+    assert [d.usb_id for d in found] == ["1532:02a2", "1532:110e"]

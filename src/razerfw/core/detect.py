@@ -85,21 +85,71 @@ def _pick_control_node(
     return candidates[0][1]
 
 
+def _detect_endpointless(
+    seen: set[str],
+    usb_root: Path,
+) -> list[DetectedDevice]:
+    """Razer devices that have no hidraw node, found through sysfs' USB tree.
+
+    The Ornata's bootloader is one: control-endpoint-only, so `usbhid` refuses
+    it and the hidraw scan above cannot see it at all. Before this existed,
+    `razerfw check` reported a bootloader-mode keyboard as simply **absent** —
+    indistinguishable from unplugged, at the moment that distinction matters
+    most.
+
+    Passive by design: it reads sysfs and opens nothing. Deciding whether an
+    interface really speaks the control protocol means fetching its report
+    descriptor over EP0, which is device I/O and has no business running inside
+    `check`. `core/access.py`'s `verify_control_interface` does that explicitly,
+    where the caller is about to use the device anyway.
+    """
+    from razerfw.transport.usbfs import find_usb_devices
+
+    by_id: dict[str, list] = {}
+    for candidate in find_usb_devices(root=usb_root, vendor_id=RAZER_VENDOR_ID):
+        if candidate.usb_id in seen:
+            continue  # hidraw already found it; that is the better transport
+        by_id.setdefault(candidate.usb_id, []).append(candidate)
+
+    devices = []
+    for usb_id, interfaces in sorted(by_id.items()):
+        # One HID interface means there is nothing to choose between, so
+        # recording it is not a guess. Several means it *would* be a guess, and
+        # the lexicographic hidraw pick is exactly the bug that taught us not
+        # to -- so record none and force an explicit verification.
+        sole = interfaces[0] if len(interfaces) == 1 else None
+        vendor, _, product = usb_id.partition(":")
+        devices.append(
+            DetectedDevice(
+                vendor_id=int(vendor, 16),
+                product_id=int(product, 16),
+                name="Razer device (no hidraw node; control-endpoint only)",
+                hidraw_path=None,
+                usbfs=sole,
+            )
+        )
+    return devices
+
+
 def detect_devices(
     sysfs_root: Path = DEFAULT_SYSFS_ROOT,
     dev_root: Path = DEFAULT_DEV_ROOT,
+    usb_root: Path | None = None,
 ) -> list[DetectedDevice]:
     """Return one DetectedDevice per distinct Razer USB ID, sorted by USB ID.
 
     Each device's `hidraw_path` is the interface chosen by `_pick_control_node`,
     which may be an unverified fallback -- check `control_verified` before
     relying on it as a control channel.
+
+    Devices Linux gives no hidraw node at all come back with `hidraw_path=None`
+    and a `usbfs` handle instead; see `_detect_endpointless`.
     """
-    if not sysfs_root.is_dir():
-        return []
+    from razerfw.transport.usbfs import _SYSFS_USB
 
     candidates: dict[str, list[tuple[Path, DetectedDevice]]] = {}
-    for node in sorted(sysfs_root.glob("hidraw*"), key=_node_number):
+    nodes = sorted(sysfs_root.glob("hidraw*"), key=_node_number) if sysfs_root.is_dir() else []
+    for node in nodes:
         uevent = node / "device" / "uevent"
         try:
             fields = _parse_uevent(uevent.read_text())
@@ -121,4 +171,8 @@ def detect_devices(
         )
         candidates.setdefault(device.usb_id, []).append((node, device))
 
-    return [_pick_control_node(candidates[key]) for key in sorted(candidates)]
+    devices = [_pick_control_node(candidates[key]) for key in sorted(candidates)]
+    devices.extend(
+        _detect_endpointless(set(candidates), usb_root if usb_root is not None else _SYSFS_USB)
+    )
+    return sorted(devices, key=lambda device: device.usb_id)
