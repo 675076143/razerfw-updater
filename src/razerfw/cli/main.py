@@ -221,6 +221,40 @@ def _recover(args) -> int:
     return EXIT_OK
 
 
+def _roundtrip(args) -> int:
+    """Enter the bootloader, identify, and come back out. Erases nothing.
+
+    ⚠ Requires the maintainer's D2. The flag is spelled out in full and shares
+    no prefix with `--confirm`, so it cannot be reached by fat-fingering the
+    flash path or by shell history.
+    """
+    from razerfw.core import roundtrip as roundtrip_module
+
+    if args.confirm_bootloader_entry:
+        print(
+            "WARNING: this sends the irreversible bootloader-entry command.\n"
+            "It erases nothing, but a device that will not come back out can "
+            "only be recovered by a full flash.\n"
+            "Read docs/ornata-abort-plan.md first — including the part about "
+            "having a second keyboard plugged in.",
+            file=sys.stderr,
+        )
+
+    try:
+        result = roundtrip_module.run_roundtrip(
+            index=load_shipped_index(),
+            confirm=args.confirm_bootloader_entry,
+        )
+    except (roundtrip_module.RoundTripError, LockError) as exc:
+        print(f"roundtrip: {exc}", file=sys.stderr)
+        return EXIT_ATTENTION
+
+    print(f"\nObservations: {result.record_path}")
+    if result.entered and not result.returned:
+        return EXIT_ATTENTION
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -262,6 +296,20 @@ def main(argv: list[str] | None = None) -> int:
     recover_parser.add_argument("--allow-untested", action="store_true",
                                 help="permit an 'untested' index entry")
 
+    # A separate command rather than a flag on `update`, so the flash path can
+    # never be reached by fat-fingering this one -- and the opt-in is spelled
+    # out in full, sharing no prefix with `--confirm`, so shell history and
+    # muscle memory cannot carry you from one to the other.
+    roundtrip_parser = subparsers.add_parser(
+        "roundtrip",
+        help="enter the bootloader, identify the device, and exit — erases nothing",
+    )
+    roundtrip_parser.add_argument(
+        "--confirm-bootloader-entry", action="store_true",
+        help="actually send the irreversible entry command; without this every "
+             "precondition is checked and nothing is entered",
+    )
+
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through
     try:
         if args.command == "check":
@@ -270,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
             return _extract(args.selector)
         if args.command == "recover":
             return _recover(args)
+        if args.command == "roundtrip":
+            return _roundtrip(args)
         if args.command == "update":
             return _update(args)
         return EXIT_ERROR

@@ -311,7 +311,7 @@ class OrnataDriver(StandardDriver):
         response = self._dfu_transact(COMMAND_ID_VERIFY, data_size=5, arguments=arguments)
         return response.arguments[5 : 5 + length]
 
-    def exit_bootloader(self) -> None:
+    def exit_bootloader(self) -> RazerReport | None:
         """Leave bootloader mode and jump to the application firmware.
 
         **Never raises.** The device reboots as it processes this and cannot
@@ -324,6 +324,11 @@ class OrnataDriver(StandardDriver):
         It does not go through `_dfu_transact` because that polls, re-sends and
         raises -- all three wrong here. `getrepretry = 1` is the vendor's own
         statement that it does not expect an answer.
+
+        Returns the reply if one arrived, or `None`, symmetrically with
+        `enter_bootloader` and for the same reason: **whether `DFUExit` answers
+        at all is one of the things the round-trip exists to find out**, and it
+        has never been observed. It is never a gate.
         """
         request = RazerReport(
             command_class=COMMAND_CLASS_DFU,
@@ -336,6 +341,7 @@ class OrnataDriver(StandardDriver):
             self.transport.send_feature_report(request.pack())
             for _poll in range(_EXIT_POLL_ATTEMPTS):
                 self._sleep(self._DFU_DELAY_S)
-                self.transport.get_feature_report()
-        except TransportError:
-            pass
+                return RazerReport.unpack(self.transport.get_feature_report())
+        except (TransportError, ValueError):
+            return None
+        return None

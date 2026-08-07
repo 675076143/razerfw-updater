@@ -16,8 +16,11 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-Phase 3b stages 0–3 complete — the flasher exists, is reviewed, and still writes
-nothing to hardware.** **442 tests, all passing with no device attached.**
+Phase 3b stages 0–3 complete, and stage 4's command is written — the flasher and
+the round-trip both exist, are reviewed, and have never been run against
+hardware.** **456 tests, all passing with no device attached.**
+
+**There is no remaining task that does not require a maintainer decision.**
 
 ⚠ **The distinction that matters: the code can now flash, and is not authorised
 to.** Phase 3b's decision D1 ("implement everything, no device I/O") was
@@ -106,6 +109,18 @@ see the delay-tier note below.
     **fails closed**, so an unprivileged run says so and stops rather than
     proceeding unlocked. `update` hands the inner `recover` a null lock — flock
     does not nest, even within one process.
+  - **`core/roundtrip.py` + `razerfw roundtrip --confirm-bootloader-entry`** is
+    stage 4: enter, identify, exit, **erase nothing**. A separate command so the
+    flash path cannot be fat-fingered into, and the flag shares no prefix with
+    `--confirm`. Its no-erase guarantee is structural — a test walks the
+    module's syntax tree for calls to or imports of `erase`/`program`/
+    `write_image`/`run_recover`. Observations are flushed to disk line by line
+    as they happen, because the device being driven is the operator's keyboard
+    and after entry it stops being one. It dumps every hidraw report descriptor
+    the moment the bootloader appears, which is the only cheap answer to R1.
+    Its target is `ROUNDTRIP_USB_ID`, a **module constant** — deliberately not
+    an index field, because whether `expendable` belongs in the index is still
+    an open question.
   - `tests/fakes/fake_bootloader.py` is the DFU state machine as a `Transport`,
     so the real driver, sequence and orchestration run end to end in CI. **Read
     its docstring before trusting it** — it was built from the same RE as the
@@ -167,8 +182,12 @@ Not *run*: everything in the write path. The
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
 Next: **stage 4 needs D2, which is the maintainer's alone.** Everything an agent
-can do without touching hardware is done. Two documents carry what a decision
-needs and neither should be re-derived:
+can do without touching hardware is done — including writing the round-trip
+command itself, which needed no decision. **If you are an agent reading this and
+looking for the next task, there isn't one.** Do not start the flasher's stage 5,
+do not "just check" what the device answers, and do not run `roundtrip
+--confirm-bootloader-entry` or either `--confirm` command. Three documents carry
+what a decision needs and none should be re-derived:
 
 - `docs/re/ornata-conformance-review.md` — the byte-level review, its two
   findings (both fixed), the **eight deliberate divergences** from Razer's own
@@ -186,6 +205,13 @@ needs and neither should be re-derived:
   getting it back means performing the flash D3 would have authorised**, because
   `recover` is erase → program → verify → exit and there is no "just exit"
   command.
+- `docs/superpowers/specs/2026-08-07-razerfw-phase3b-flasher-design.md`, stage 4
+  — what the round-trip does, and the four questions it exists to answer. Its
+  safety case rests on **one unverified assumption**: that `EnterDeviceMode`
+  does not set a sticky "update pending" state. If it does, entry is itself
+  irreversible and the round-trip's advantage over a flash disappears. That is
+  unanswerable statically, because Razer's updater never enters the bootloader
+  without going on to flash.
 
 Everything still rests on **RE-only** ground truth: no byte razerfw sends has
 ever been observed on a wire, and no golden trace exists or will. The fake

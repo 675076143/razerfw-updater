@@ -444,14 +444,47 @@ which is the answer to whether the gate was worth the delay.
 
 ## Stage 4 — The round-trip (**requires D2**)
 
+**Status: the command is implemented and tested under D1 (2026-08-07); D2 has
+not been taken and it has never been run against hardware.** Writing it needed
+no decision — D1 covers implementation — and having it written *before* the
+decision is the same ordering that put `recover` before the flasher and the
+abort plan before the incident: the choice is made with the code in front of
+you rather than as an abstraction.
+
+Three things about the implementation this section did not specify:
+
+- **Every observation is written to disk and flushed as it happens**, not
+  printed at the end. The device being driven is the operator's keyboard, and
+  after entry it stops being one — nothing may depend on the terminal surviving.
+  A test pins that the log already contains the preconditions and the
+  application-mode descriptors *before* the entry command goes out.
+- **It captures every hidraw report descriptor the instant the bootloader
+  appears, before asking the device anything.** That is the R1 answer from the
+  conformance review, and it is the observation least likely to survive an
+  improvised recovery. If the bootloader's control interface comes back
+  `control_verified=False`, the log says in as many words that `recover` would
+  have refused this device — which is the sentence the operator needs.
+- **"index entry marked expendable" was not implemented as an index field.**
+  Whether `expendable` belongs in the index is an open question below that the
+  maintainer has not decided, and the command that sends the irreversible byte
+  is the wrong place to pre-empt it. `ROUNDTRIP_USB_ID` is a module constant —
+  the most restrictive option available, and reviewable in a diff.
+
 `razerfw roundtrip --confirm-bootloader-entry`. A separate command, not a flag on
-`update`, so it can never be reached by fat-fingering the flash path.
+`update`, so it can never be reached by fat-fingering the flash path. The flag
+shares no prefix with `--confirm`, so shell history cannot carry you from one to
+the other either.
 
 Preconditions, all enforced in code, all hard failures:
 
 - Device is `1532:02a2`, `control_verified=True`, index entry marked expendable.
 - OpenRazer daemon stopped; lockfile held.
-- No erase or program code path is reachable from this command.
+- No erase or program code path is reachable from this command. ✅ Enforced as a
+  property of the module's syntax tree, not a promise in a docstring: a test
+  walks `core/roundtrip.py` for calls to or imports of `erase`, `program`,
+  `verify_region`, `write_image` or `run_recover` and fails on any of them. This
+  command's entire safety argument is that it is not a flash, so the guarantee
+  should not rest on nobody adding one later.
 - **The firmware image is already downloaded and sha256-verified on disk.** Not
   because the round-trip writes it, but because failure mode 2 above turns the
   next five minutes into a real flash, and that is not the moment to discover the

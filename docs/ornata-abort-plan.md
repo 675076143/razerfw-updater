@@ -57,6 +57,10 @@ get worse.
 5. **No other razerfw is running.** The flock enforces this, but knowing beats
    being told.
 6. **This document is open on something that is not the machine being flashed.**
+7. **Rehearse it.** `sudo ./.venv/bin/razerfw roundtrip` with no flag checks
+   every precondition, reads the version, verifies the image on disk and dumps
+   the current report descriptors — and enters nothing. If that does not come
+   back clean, stop; the real run has nothing extra to offer.
 
 ---
 
