@@ -12,6 +12,19 @@ from razerfw.drivers.base import DriverError
 
 START = 0x00002000
 
+#: A full-size image, matching the real Ornata blob length used throughout this
+#: file (309 chunks: 308 full 64-byte chunks + one 24-byte tail).
+IMAGE = bytes(19_736)
+
+
+class _FakeClock:
+    def __init__(self, step: float) -> None:
+        self.step, self.now = step, 0.0
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
 
 class RecordingDriver:
     """Accepts the whole sequence and remembers it. Programs are stored so
@@ -140,3 +153,24 @@ def test_refuses_an_empty_image():
     turn a working device into a blank one without any command failing."""
     with pytest.raises(ValueError, match="empty"):
         write_image(RecordingDriver(), b"", START)
+
+
+def test_every_phase_is_recorded_with_its_duration():
+    """The first flash MEASURES R2 rather than assuming it. A record that says
+    only 'erase ok' answers nothing; the duration is the whole point."""
+    clock = _FakeClock(step=0.25)
+    driver = RecordingDriver()
+    lines = []
+
+    write_image(driver, IMAGE, START, observe=lines.append, monotonic=clock)
+
+    joined = "\n".join(lines)
+    assert "DFUErase" in joined and "ms" in joined
+    assert "DFUExit" in joined
+
+
+def test_the_observer_is_optional():
+    """`recover`'s dry run and every existing caller pass nothing."""
+    driver = RecordingDriver()
+    write_image(driver, IMAGE, START)
+    assert "exit" in driver.kinds()

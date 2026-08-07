@@ -15,6 +15,7 @@ behaviour for the wrong reason.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 
 from razerfw.core.bootloader import iter_chunks
@@ -45,12 +46,25 @@ def _fail(reason: str) -> FlashError:
     return FlashError(f"{reason}. {_RECOVERY_HINT}")
 
 
+def _noop(_message: str) -> None:
+    """Default observer. `recover`'s dry run and the tests pass nothing."""
+
+
+def _timed(action, monotonic):
+    """Run `action`, returning (result, elapsed_ms). The ms is the deliverable."""
+    started = monotonic()
+    result = action()
+    return result, (monotonic() - started) * 1000.0
+
+
 def write_image(
     driver,
     image: bytes,
     start_address: int,
     *,
     progress: Callable[[int, int], None] | None = None,
+    observe: Callable[[str], None] = _noop,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
     """Erase, program, verify and exit. Raises `FlashError` without exiting."""
     if not image:
@@ -59,7 +73,13 @@ def write_image(
     chunks = list(iter_chunks(image, start_address))
     total = len(chunks)
 
-    driver.erase(start_address, start_address + len(image))
+    _, erase_ms = _timed(
+        lambda: driver.erase(start_address, start_address + len(image)), monotonic
+    )
+    observe(
+        f"DFUErase {start_address:#010x}..{start_address + len(image):#010x} "
+        f"-> ok in {erase_ms:.0f} ms"
+    )
 
     for index, (address, payload) in enumerate(chunks, start=1):
         _program_with_retries(driver, address, payload)
@@ -82,7 +102,8 @@ def write_image(
                 "what we wrote"
             )
 
-    driver.exit_bootloader()
+    _, exit_ms = _timed(driver.exit_bootloader, monotonic)
+    observe(f"DFUExit -> returned in {exit_ms:.0f} ms (status is never a gate)")
 
 
 def _program_with_retries(driver, address: int, payload: bytes) -> None:
