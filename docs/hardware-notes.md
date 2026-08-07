@@ -233,3 +233,47 @@ Results:
   behaves the same way — but if the tid is ignored generally, the margin between
   a routine `device_mode` write and irreversible bootloader entry is the **mode
   byte alone**. Constraint 7 gets stricter on this evidence, not looser.
+
+### BLE read path to the *mouse* (2026-08-07, read-only)
+
+The mouse was switched to Bluetooth mode by the maintainer and is bonded to this
+host. Everything below is **read-only**: passive GATT reads plus one `GET_FWVER`
+command frame. `ENTER_BL` was never sent (constraint 7).
+
+`C5:71:C9:95:30:9E` — "DA V2 X".
+
+**Confirmed on hardware, upgrading inferences from the static RE:**
+
+- **PnP ID (`0x2a50`) reads `02 8E 06 9D 00 01 00`** → vendor-id-source USB,
+  **vendor `068E`, product `009D`**, version `0001`. The RE's claim that `009D`
+  is a *Bluetooth* PnP id under vendor `068E` — not a Razer USB PID — is now
+  observed, not inferred. Manufacturer string (`0x2a29`) is `"Razer"`.
+- **Razer's proprietary service is reachable from BlueZ**:
+  `52401523-f97c-7f90-0e7f-6c6f4e36db1c`, with `…1524` (write), `…1525`
+  (read/notify) and **`…1526` (read/notify)** — the third characteristic is not
+  mentioned in the RE and its purpose is unknown.
+- `0000FE59` (Nordic DFU) is **absent in application mode**, as expected — it
+  appears only in the bootloader.
+
+**The mouse's own firmware version is `1.00.07`** — the first time razerfw has
+read the mouse rather than the receiver. Method: subscribe to notifications on
+`…1525`, write `00 00 00 00 00 81 00 00` to `…1524`, take the reply whose bytes
+satisfy Razer's own guard (`a[0] >= 1 && a[7] == 0x02`):
+
+```
+01 00 07 00 00 00 00 02  d1 e6 c5 b7 8d 60 e7 09 17 ac c9 2c
+^^ ^^ ^^              ^^
+1  00 07          success
+```
+
+⚠ **The guard is load-bearing.** Several transient notifications arrive on the
+same characteristic with `a[7]` of `0x01` or `0x03` and partial payloads
+(`00 04 00 …`, `01 00 00 …`). Taking the first notification, or a plain
+`ReadValue` of the characteristic, yields a **wrong** version — `0.04.00` in one
+observed case. A port must subscribe and filter, not read.
+
+Bytes `[8..19]` were constant across every reply (`d1 e6 c5 b7 …`); purpose
+unknown.
+
+**So both halves of this product are on `1.00.07` against a `1.02.00` target** —
+the receiver (read over USB HID, `0x93`) and the mouse (read over BLE GATT).

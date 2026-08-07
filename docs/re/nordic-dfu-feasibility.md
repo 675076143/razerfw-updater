@@ -639,7 +639,7 @@ or a sacrificial receiver.
 | 5 | **`NRF_DFU_APP_ACCEPT_SAME_VERSION`** — can 1.02.00 be re-flashed after it is installed? | unknown | Re-run the init-command stage after a successful install. Fails safe; low priority. |
 | 6 | **Which nRF52 part** | inferred: an S140-capable part, ≥512 KB flash | Not needed. `sd_req = 0xCA` already pins the SoftDevice; the die does not matter to a DFU controller. |
 | 7 | **Does a phone-side Secure DFU app accept a zip built from Razer's `.dat`/`.bin`?** | **mostly closed 2026-08-07** — see below | Remaining step needs a phone: load the built zip into nRF Connect / nRF Device Firmware Update and confirm it parses. |
-| 8 | **Can the mouse's current firmware version be read at all from Linux?** The updater reads it over BLE GATT (`GET_FWVER` = `00 00 00 00 00 81 00 00` on `52401524-…`) | unknown | A read-only BLE connect to the mouse in Bluetooth mode. No DFU entry, no writes. This would also confirm the proprietary service is reachable from BlueZ — a useful, genuinely safe first step that §3.1 depends on. |
+| 8 | **Can the mouse's current firmware version be read at all from Linux?** | **✅ CLOSED 2026-08-07 — yes.** Read `1.00.07` over BlueZ GATT, read-only. See the addendum below and `docs/hardware-notes.md`. | — |
 
 ### The smallest test that would settle the headline question
 
@@ -698,3 +698,35 @@ app can be pointed at the zip and allowed to fail to find a device.
 Nothing here weakens the §6 conditions or constraint 7. It closes the
 **precondition** for condition 1 — the rescue package now exists and is provably
 well-formed — rather than authorising anything downstream of it.
+
+---
+
+## Addendum 2026-08-07 (2) — open question 8 closed on hardware, read-only
+
+The mouse was switched to Bluetooth mode by the maintainer. **No DFU entry, no
+`ENTER_BL`, no writes to flash** — passive GATT reads plus one `GET_FWVER`
+command frame, guarded so no other frame could be sent.
+
+**Result: yes, BlueZ can reach and drive Razer's proprietary BLE service, and the
+mouse's own firmware version is `1.00.07`.** Full detail in
+`docs/hardware-notes.md`. What this changes here:
+
+| was | now |
+|---|---|
+| §3.1 "entering DFU mode is a Razer step — but a step we can already do" was **inferred** from the decompile | The *transport* half is **confirmed**: BlueZ reaches `52401523-…`, writes to `…1524`, and receives notifications on `…1525` with the vendor's own success framing. Only `ENTER_BL` itself remains untried. |
+| `009D` = BLE PnP PID under vendor `068E` — **inferred** from the decompile | **confirmed** — the device's own PnP ID characteristic (`0x2a50`) reads `02 8E 06 9D 00 01 00`. |
+| Mouse firmware version — **unknown**, no read path | **`1.00.07`**, read from Linux. Both halves of the product are on `1.00.07` against the `1.02.00` target. |
+
+Two cautions for anyone building on this:
+
+1. **Subscribe, do not read.** A plain `ReadValue` on `…1525`, or taking the
+   first notification, returns a *wrong* version — `0.04.00` was observed. Several
+   transient replies carry `a[7]` of `0x01`/`0x03`. Razer's guard
+   (`a[0] >= 1 && a[7] == 0x02`) exists for this reason and must be reproduced.
+2. A third characteristic **`52401526-…` (read/notify)** exists that the static RE
+   did not mention. Purpose unknown.
+
+**This does not move the constraint-7 decision.** It confirms the transport and
+the read path; it says nothing about whether Razer's bootloader is stock, which
+is open question 4 and still needs `ENTER_BL`. The recommendation in §6 stands
+exactly as written, with its conditions in order.
