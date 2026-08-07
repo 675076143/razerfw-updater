@@ -2,10 +2,18 @@
 
 **EXECUTED 2026-08-07.** Outcome: `docs/hardware-notes.md`, "The D2
 round-trip". The keyboard entered, the bootloader proved EP0-only (no hidraw
-node — `wait_for_bootloader` cannot see it, `recover` cannot reach it), and
-the device self-exited to the intact application after ~5 minutes. Kept for
-any authorised re-run; the detection gap must be fixed (usbfs transport)
-before one makes sense.
+node — `wait_for_bootloader` could not see it, `recover` could not reach it),
+and the device self-exited to the intact application after ~5 minutes.
+
+⚠ **The gap that stopped it is closed (2026-08-07, later the same day), so a
+re-run now goes further than the first one did.** Detection sweeps sysfs' USB
+tree for endpoint-less devices, `wait_for_bootloader` matches on USB ID rather
+than a hidraw node, and `transport/usbfs.py` speaks the 90-byte reports over
+EP0 — confirmed on hardware by `tools/ornata_ep0_probe.py` (application mode,
+read-only). **A re-run would send identify and `DFUExit`, which the first run
+could not**: the first DFU-mode commands ever to reach a Razer device from this
+project. Read the run table below rather than remembering the first run's — the
+expected lines have changed.
 
 **Operator procedure for the one command decision D2 authorises.** Read
 `docs/ornata-abort-plan.md` first; this document is the happy path and defers to
@@ -123,13 +131,15 @@ a second run cannot overwrite the first.
 | `application-mode report descriptors` + 10 lines | the baseline the bootloader's get compared against | — |
 | `openrazer-daemon stopped for the duration` *or* `…was not running; nothing stopped` | either is fine; the property is that no daemon is polling | a refusal naming a pid means a daemon is running outside systemd — stop it (preflight step 6) and re-run; nothing was sent |
 | `sending EnterDeviceMode(mode=1) -- THE IRREVERSIBLE COMMAND` | **the point of no easy return** | — |
-| `entry was not acknowledged (expected…)` | normal — the device reboots and cannot answer | an acknowledgement is *also* fine, and is new information |
-| `re-enumerated as 1532:110e on /dev/hidrawN` | **the vendor-declared PID, observed for the first time** | any other PID: record it and stop, the index should learn it |
-| `bootloader control_verified=True` | `recover` can reach this device | `False` → this is **R1**; see below, it is the important one |
-| `bootloader report descriptors` + lines | the R1 answer, captured before anything is asked of the device | — |
-| `identify (0x10/0x80) returned 0x02a2  <-- matches` | the bootloader agrees which product it is | `UNEXPECTED` → do not proceed to a flash on it |
+| `entry acknowledged with status 0x02` | what the first run saw, ~2 ms in — the vendor's code expects silence | `entry was not acknowledged` is *also* fine and is what the RE predicted |
+| `re-enumerated as 1532:110e on None` | the bootloader. **`on None` is correct** — it has no hidraw node and never will | any other PID: record it and stop, the index should learn it |
+| `bootloader report descriptors:` + hidraw lines | the sweep. None of these are the bootloader | — |
+| `1532:110e interface 0 over EP0 …: 22-byte descriptor` | ⭐ **the R1′ answer, never before read.** The single most valuable line in the run | `EP0 descriptor unreadable` → the transport could not open it; record verbatim, it is still a finding |
+| `bootloader control_verified=…` | one of three lines — see the section below | — |
+| `identify (0x10/0x80) returned 0x02a2  <-- matches` | ⭐ **first DFU-mode command ever answered.** The bootloader agrees which product it is | `UNEXPECTED` → do not proceed to a flash on it |
+| `sending DFUExit (0x10/0x05)` | ⭐ second DFU-mode command ever sent | — |
 | `exit did not answer (expected…)` | normal — `getrepretry = 1` because it reboots | an answer is fine and is new information |
-| `returned as 1532:02a2 on /dev/hidrawN` | **the round-trip closed** | see abort plan **C** |
+| `returned as 1532:02a2 on /dev/hidrawN` | **the round-trip closed** | see abort plan **C** — but **wait five minutes first**, see below |
 
 ### Timings
 
@@ -144,23 +154,38 @@ first.
 
 ---
 
-## If `bootloader control_verified=False`
+## The three `control_verified` lines, and what each means
 
-This is **R1** from `docs/re/ornata-conformance-review.md`, and before this run
-it was the worst-consequence unknown in the project. It means the bootloader's
-report descriptor does not declare a 90-byte vendor-page Feature item, so
-`recover` — which refuses any device whose control interface was only guessed —
-**would refuse the very device it exists to rescue.**
+This is **R1′** from `docs/re/ornata-conformance-review.md`: whether `recover`
+would accept the device it exists to rescue. razerfw settles it by calling the
+same function `recover` calls, so the log is not a guess about recover's
+behaviour — it is recover's behaviour.
 
-The log line says so in as many words, and the descriptors are already captured
-above it. That is the whole reason they are captured before the device is asked
-anything.
+| line | meaning | what to do |
+|---|---|---|
+| `control_verified=True … recover would accept this interface` | the bootloader declares the 90-byte vendor-page Feature item. **The recovery net exists.** | nothing; record it |
+| `control_verified=False … does NOT declare … <-- R1: recover would REFUSE this` | genuinely answered, the bad way. `recover` would refuse the device | ⚠ if the run then completes normally, nothing is on fire — fixing recover's check becomes a leisurely code task **with the real descriptor in hand**. If it does *not* complete, you are in abort plan **C** with recover unavailable |
+| `control_verified=False, but nothing could read its report descriptor … R1 is UNANSWERED` | the check could not run at all | **not** a refusal. Do not read it as one. Record the EP0 error line above it |
 
-If the round-trip then completes normally, nothing is on fire: record it, and
-fixing `recover`'s check becomes a code task done at leisure with the real
-descriptor in hand. If it does *not* complete, you are in abort plan **C** with
-`recover` unavailable — which is the scenario worth having read about in
-advance.
+⚠ The third line exists because until 2026-08-07 razerfw printed the second one
+in all three cases — detection's usbfs sweep is passive, so an unverified
+bootloader means *nobody looked*. If you remember "it said recover would refuse"
+from the first run's docs, that was the false alarm, now fixed.
+
+---
+
+## Two things to do with your hands, that cost nothing and settle a question
+
+1. **Keep your hands off the keyboard once entry is sent.** The first run's
+   bootloader self-exited at t+299 s and the trigger is unresolved at n=1: an
+   inactivity watchdog and an internal key-scan both fit, because the operator
+   pressed keys near the exit. Keys cannot reach the host (no endpoints), but
+   the MCU scans its matrix regardless. A hands-off run distinguishes them for
+   free. Type on the *second* keyboard.
+2. **If it strands, wait five minutes before doing anything.** An idle
+   bootloader with an intact application image self-healed once, unprompted.
+   That is n=1, but waiting costs nothing and every alternative is a full flash.
+   The abort plan's escalation ladder starts *after* those five minutes.
 
 ---
 
@@ -182,11 +207,13 @@ advance.
      enumerated, it is no longer a claim.
    - The confidence labels in `docs/re/ornata-v3-x-updater.md` for anything
      observed.
-   - R1, R4 and R5 in `docs/re/ornata-conformance-review.md`.
-   - The open question in CLAUDE.md about whether `EnterDeviceMode` sets a
-     sticky "update pending" state. **A clean round-trip answers it: no.** That
-     is the single assumption D2's safety case rested on, and closing it is
-     worth more than anything else in the run.
+   - R1′ and R4 in `docs/re/ornata-conformance-review.md`. (R1 and R5 were
+     settled by the first run.)
+   - The ground-truth ledger in CLAUDE.md: if identify and `DFUExit` answered,
+     **two DFU-mode rows graduate from RE-only to wire-confirmed** — the first
+     ever to do so. Say which, and leave erase/program/verify where they are.
+   - The open question about what triggers the bootloader's self-exit, if you
+     kept your hands off the keys and it exited anyway.
 4. **Do not proceed to D3 on the strength of a good result.** A successful
    round-trip makes a flash better-informed, not authorised. It is a separate
    conversation, and it should be informed by what this actually observed rather
