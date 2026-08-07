@@ -52,10 +52,22 @@ COMMAND_ID_ENTER_BOOTLOADER = 0x04
 #: `FormFWUStep1.EnterBLMode()` calling `EnterDevMode(handle, 1)`.
 _BOOTLOADER_MODE = 0x01
 
-#: The vendor's `getrepretry` for `EnterDeviceMode`: poll for a reply five
-#: times, then give up. Giving up is not an error here -- see
-#: `enter_bootloader`.
-_ENTER_POLL_ATTEMPTS = 5
+#: The vendor's `getrepretry`: how many times to poll for a reply before
+#: re-sending. Every command uses 5 except `DFUExit`, which uses 1 because the
+#: device reboots and cannot answer.
+_POLL_ATTEMPTS = 5
+_EXIT_POLL_ATTEMPTS = 1
+
+#: The vendor transact helper's outer loop: the whole command is re-sent this
+#: many times before it is called a failure.
+#:
+#: ⚠ **`enter_bootloader` deliberately does not use it.** It sends the
+#: irreversible command exactly once. We cannot tell "the device ignored it"
+#: from "the device entered and is no longer answering", and re-sending on that
+#: guess is not a decision to make automatically -- the 50-second
+#: re-enumeration wait is the real detector. This is a knowing divergence from
+#: the DLL, which sends up to three times.
+_SEND_ATTEMPTS = 3
 
 #: Every DFU command in the vendor DLL is sent at transaction id `0x00` -- left
 #: there by its `memset`, never written. This is NOT the index's
@@ -88,7 +100,14 @@ def _echoes_request(response: RazerReport, command_id: int) -> bool:
     Mirrors the vendor transact helper's matcher, including its one escape
     hatch. Everything must echo exactly, except that a `DFUProgram` (`0x02`) may
     be answered `0x06` when `remaining_packets == 0`.
+
+    The transaction id is part of the match, as it is in the DLL. It costs
+    nothing here -- every DFU command goes out at `0x00`, which is also what a
+    device that never populates the field would return -- and it is what stops a
+    reply meant for something else being read as ours.
     """
+    if response.transaction_id != DFU_TRANSACTION_ID:
+        return False
     if response.command_class != COMMAND_CLASS_DFU:
         return False
     if response.command_id == command_id:
@@ -109,8 +128,27 @@ class OrnataDriver(StandardDriver):
         command_id: int,
         data_size: int,
         arguments: bytes = b"",
+        poll_attempts: int = _POLL_ATTEMPTS,
     ) -> RazerReport:
-        """Send one DFU command and return the validated reply."""
+        """Send one DFU command, poll for its reply, and validate it.
+
+        This is the vendor's transact helper, and its shape is load-bearing
+        rather than defensive padding. Three things it does that a one-shot
+        send/read does not:
+
+        - **`RAZER_CMD_BUSY` means "ask again", not "failed".** The device
+          answers `0x01` while it is still working, and a flash erase is not a
+          register read -- there is no reason to think it completes inside the
+          2 ms delay. This keyboard is already known to answer BUSY to a wait
+          that is merely slightly too short (`docs/known-issues.md`), and a
+          spurious erase failure would strand a device that was working.
+        - **A reply that does not echo the request is ignored, not fatal.** That
+          is how the vendor resynchronises when something else is in flight.
+        - **The whole command is re-sent up to three times** before it is called
+          a failure.
+
+        `poll_attempts` is the vendor's per-command `getrepretry`.
+        """
         request = RazerReport(
             command_class=COMMAND_CLASS_DFU,
             command_id=command_id,
@@ -118,26 +156,49 @@ class OrnataDriver(StandardDriver):
             arguments=arguments,
             transaction_id=DFU_TRANSACTION_ID,
         )
-        try:
-            self.transport.send_feature_report(request.pack())
-            self._sleep(self._DFU_DELAY_S)
-            raw = self.transport.get_feature_report()
-        except TransportError as exc:
-            raise DriverError(str(exc)) from exc
+        packed = request.pack()
+        problem = "the device never answered"
 
-        response = RazerReport.unpack(raw)
-        if not _echoes_request(response, command_id):
-            raise DriverError(
-                "response does not echo the request command "
-                f"({response.command_class:#04x}/{response.command_id:#04x}), "
-                f"expected {COMMAND_CLASS_DFU:#04x}/{command_id:#04x}"
-            )
-        if response.status != _STATUS_SUCCESSFUL:
-            raise DriverError(
-                f"device returned status {response.status:#04x} "
-                f"({describe_status(response.status)}), expected {_STATUS_SUCCESSFUL:#04x}"
-            )
-        return response
+        for _send in range(_SEND_ATTEMPTS):
+            # The vendor delays *before* the send and before each poll, never
+            # after. Reproduced rather than tidied: on a device this fussy about
+            # timing, where the wait sits is not a detail.
+            self._sleep(self._DFU_DELAY_S)
+            try:
+                self.transport.send_feature_report(packed)
+            except TransportError as exc:
+                # Unlike Windows' HidD_SetFeature, a failed HIDIOCSFEATURE is a
+                # real error -- no permission, or no device -- and retrying it
+                # only delays the report.
+                raise DriverError(str(exc)) from exc
+
+            for _poll in range(poll_attempts):
+                self._sleep(self._DFU_DELAY_S)
+                try:
+                    response = RazerReport.unpack(self.transport.get_feature_report())
+                except (TransportError, ValueError):
+                    problem = "the device never answered"
+                    continue
+                if not _echoes_request(response, command_id):
+                    continue
+                if response.status in (_STATUS_NOT_READY, _STATUS_BUSY):
+                    problem = (
+                        f"the device stayed busy (status {response.status:#04x}, "
+                        f"{describe_status(response.status)})"
+                    )
+                    continue
+                if response.status == _STATUS_SUCCESSFUL:
+                    return response
+                problem = (
+                    f"the device returned status {response.status:#04x} "
+                    f"({describe_status(response.status)})"
+                )
+                break  # any other status ends the poll and re-sends
+
+        raise DriverError(
+            f"command {COMMAND_CLASS_DFU:#04x}/{command_id:#04x} failed after "
+            f"{_SEND_ATTEMPTS} attempts: {problem}"
+        )
 
     def enter_bootloader(self) -> RazerReport | None:
         """Tell the running firmware to restart in bootloader mode.
@@ -182,7 +243,7 @@ class OrnataDriver(StandardDriver):
         # The vendor's `getrepretry` poll, including its habit of ignoring a
         # reply that does not echo the request rather than failing on it: on a
         # device with other traffic in flight that is how it resynchronises.
-        for _attempt in range(_ENTER_POLL_ATTEMPTS):
+        for _attempt in range(_POLL_ATTEMPTS):
             self._sleep(self._DFU_DELAY_S)
             try:
                 response = RazerReport.unpack(self.transport.get_feature_report())
@@ -259,6 +320,10 @@ class OrnataDriver(StandardDriver):
         would report a successful flash as failed and invite a retry that erases
         working firmware. Success is judged by re-enumeration, in
         `core/bootloader.py`, never by this call.
+
+        It does not go through `_dfu_transact` because that polls, re-sends and
+        raises -- all three wrong here. `getrepretry = 1` is the vendor's own
+        statement that it does not expect an answer.
         """
         request = RazerReport(
             command_class=COMMAND_CLASS_DFU,
@@ -267,8 +332,10 @@ class OrnataDriver(StandardDriver):
             transaction_id=DFU_TRANSACTION_ID,
         )
         try:
-            self.transport.send_feature_report(request.pack())
             self._sleep(self._DFU_DELAY_S)
-            self.transport.get_feature_report()
+            self.transport.send_feature_report(request.pack())
+            for _poll in range(_EXIT_POLL_ATTEMPTS):
+                self._sleep(self._DFU_DELAY_S)
+                self.transport.get_feature_report()
         except TransportError:
             pass

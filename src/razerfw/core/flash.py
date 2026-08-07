@@ -22,6 +22,11 @@ from razerfw.drivers.base import DriverError
 
 #: Per-chunk attempts, matching `MAX_RETRY` in the 2025 updater. The 2022 mouse
 #: build had no retry at all and aborted on the first failure.
+#:
+#: It applies to **both** the program walk and the verify walk, as it does in
+#: `backgroundWorkerProgramFW` and `backgroundWorkerVerify`. Retrying only the
+#: programs would fail a whole flash on one slow read-back, at the point where
+#: the image on the device is already complete and correct.
 MAX_CHUNK_ATTEMPTS = 10
 
 #: Appended to every failure raised from here. The single most useful thing an
@@ -62,10 +67,15 @@ def write_image(
             progress(index, total)
 
     for address, payload in chunks:
-        try:
-            read_back = driver.verify_region(address, len(payload))
-        except DriverError as exc:
-            raise _fail(f"verify failed at {address:#010x}: {exc}") from exc
+        read_back = _with_retries(
+            lambda: driver.verify_region(address, len(payload)),  # noqa: B023
+            f"reading back {address:#010x}",
+        )
+        # A *mismatch* is not retried, unlike a failed read-back. The vendor
+        # draws the same line: it retries `VerifyFW` on a bad status, then does
+        # a byte-for-byte compare whose result is final. A device that answered
+        # cleanly and returned the wrong bytes has told us something, and asking
+        # again would only launder it.
         if read_back != payload:
             raise _fail(
                 f"verify mismatch at {address:#010x}: the device did not store "
@@ -76,14 +86,15 @@ def write_image(
 
 
 def _program_with_retries(driver, address: int, payload: bytes) -> None:
+    _with_retries(lambda: driver.program(address, payload), f"programming {address:#010x}")
+
+
+def _with_retries(action, description: str):
+    """Run `action` up to `MAX_CHUNK_ATTEMPTS` times, or fail with the last reason."""
     last: Exception | None = None
     for _attempt in range(MAX_CHUNK_ATTEMPTS):
         try:
-            driver.program(address, payload)
-            return
+            return action()
         except DriverError as exc:
             last = exc
-    raise _fail(
-        f"programming {address:#010x} failed after {MAX_CHUNK_ATTEMPTS} "
-        f"attempts: {last}"
-    )
+    raise _fail(f"{description} failed after {MAX_CHUNK_ATTEMPTS} attempts: {last}")

@@ -153,6 +153,39 @@ def test_dfu_exit_never_answering_is_success():
     assert fake.exited
 
 
+def test_a_device_that_answers_busy_before_every_reply_still_flashes():
+    """The stage 3 conformance finding, end to end. razerfw used to send once,
+    read once, and treat RAZER_CMD_BUSY as a hard failure -- so a device that
+    said "still working" would fail its *erase*, and a keyboard that was fine a
+    second earlier would be sitting in a bootloader with erased flash. This
+    keyboard is already documented answering BUSY to a wait that is only
+    slightly too short, and an erase has far less reason to finish in 2 ms than
+    a version read does."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER, busy_replies=3)
+    write_image(driver_over(fake), IMAGE, START)
+    assert fake.image() == IMAGE
+    assert fake.exited
+
+
+def test_a_transient_verify_failure_does_not_fail_a_correct_flash():
+    """The vendor retries VerifyFW up to ten times, exactly as it retries
+    ProgramFW; razerfw retried only the programs. Failing the whole flash on one
+    slow read-back would abandon an image that is already complete and correct
+    on the device."""
+    class Flaky(FakeBootloader):
+        refusals = 3
+
+        def _handle_bootloader(self, request):
+            if request.command_id == 0x83 and self.refusals:
+                self.refusals -= 1
+                return self._reply_to(request, status=0x03)
+            return super()._handle_bootloader(request)
+
+    fake = Flaky(mode=Mode.BOOTLOADER)
+    write_image(driver_over(fake), IMAGE, START)
+    assert fake.exited and fake.refusals == 0
+
+
 def test_a_mid_flash_failure_leaves_the_device_in_the_bootloader_and_says_so():
     """The single most useful thing an operator can be told at this moment is
     that the device is not lost. Every failure path declines to exit."""

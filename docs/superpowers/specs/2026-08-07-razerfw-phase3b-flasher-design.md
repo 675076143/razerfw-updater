@@ -408,16 +408,39 @@ Cases the fake must cover, because they are the ones that brick devices:
 
 Before any hardware step, and this is the gate D2 hangs on:
 
+**Status: ✅ DONE 2026-08-07.** All four items below. It found two real defects,
+which is the answer to whether the gate was worth the delay.
+
 - ✅ **The flock** (2026-08-07). Held by both write commands for the whole
   operation; machine-wide rather than per-user; fails closed. See the stage 2
   note above for the defect this uncovered.
-- Full test suite green, including the fake-bootloader end-to-end path.
-- A **line-by-line review against `docs/re/ornata-v3-x-updater.md`**, checking
+- ✅ Full test suite green — **442 tests**, including the fake-bootloader
+  end-to-end path.
+- ✅ A **line-by-line review against `docs/re/ornata-v3-x-updater.md`**, checking
   every emitted byte against the RE table — not a code review for style, a
-  conformance review.
-- Every safety invariant below has a test that fails if it is violated.
-- A written **abort plan**: what the operator does if the device does not
-  re-enumerate, in what order, with what timeouts.
+  conformance review. Written up as
+  **`docs/re/ornata-conformance-review.md`**, done from the RE documents toward
+  the code rather than the reverse, and carrying its own findings, deliberate
+  divergences and residual risks.
+  - **F1 (high):** `RAZER_CMD_BUSY` was treated as a hard failure instead of
+    "ask again", and neither the vendor's reply-poll loop nor its three-send
+    outer loop existed. Most exposed on `DFUErase`, which has no higher-level
+    retry above it — so the failure mode was a *spurious* erase failure that
+    strands a device that was working. This keyboard is already documented
+    answering BUSY to a slightly-too-short wait.
+  - **F2 (medium):** verify was not retried, while the vendor retries it to the
+    same budget as program. One slow read-back would have failed a flash whose
+    image was already complete and correct on the device.
+  - Both fixed, both covered by tests that fail without the fix.
+- ✅ Every safety invariant below has a test that fails if it is violated.
+- ✅ A written **abort plan**: `docs/ornata-abort-plan.md`. Its most useful
+  content turned out not to be about firmware — the device being flashed is the
+  operator's keyboard, and after entry it stops being one, so a second keyboard
+  must be plugged in first. It also states plainly what this spec had left
+  implicit: **if a round-trip strands the device, recovering it means performing
+  the flash D3 would have authorised.** `recover` is erase → program → verify →
+  exit; there is no "just exit" command. Taking D2 means accepting D3 under
+  duress, and that is worth knowing before rather than at the keyboard.
 
 ## Stage 4 — The round-trip (**requires D2**)
 

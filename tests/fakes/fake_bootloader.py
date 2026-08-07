@@ -51,6 +51,7 @@ from razerfw.transport.base import TransportError
 from razerfw.transport.report import REPORT_SIZE, RazerReport, checksum
 
 _STATUS_SUCCESSFUL = 0x02
+_STATUS_BUSY = 0x01
 _STATUS_FAILURE = 0x03
 _STATUS_UNSUPPORTED = 0x05
 
@@ -97,6 +98,7 @@ class FakeBootloader:
         verify_overstates_length: bool = False,
         answers_entry: bool = True,
         answers_exit: bool = False,
+        busy_replies: int = 0,
     ) -> None:
         self.application_pid = application_pid
         self.mode = mode
@@ -113,6 +115,11 @@ class FakeBootloader:
         self.answers_entry = answers_entry
         #: Likewise for `DFUExit`, which the vendor polls exactly once.
         self.answers_exit = answers_exit
+        #: How many `RAZER_CMD_BUSY` answers precede each real one. A flash
+        #: erase is not a register read, and this keyboard already answers BUSY
+        #: to a wait that is merely slightly too short -- so a flasher that
+        #: cannot survive this would fail an erase and strand a working device.
+        self.busy_replies = busy_replies
 
         self.memory: dict[int, bytes] = {}
         self.erased: tuple[int, int] | None = None
@@ -122,7 +129,7 @@ class FakeBootloader:
         #: Every command id seen, in order -- the call *sequence* is as much a
         #: part of the protocol as the bytes.
         self.log: list[tuple[int, int]] = []
-        self._reply: bytes | None = None
+        self._replies: list[bytes] = []
 
     # --- Transport ---
 
@@ -135,13 +142,17 @@ class FakeBootloader:
         assert payload[88] == checksum(payload), "report CRC is wrong"
         request = RazerReport.unpack(payload)
         self.log.append((request.command_class, request.command_id))
-        self._reply = self._handle(request)
+        reply = self._handle(request)
+        # A device answers BUSY while it is still working, and the poll loop is
+        # supposed to wait it out rather than call it a failure.
+        self._replies = [self._reply_to(request, status=_STATUS_BUSY)] * self.busy_replies
+        if reply is not None:
+            self._replies.append(reply)
 
     def get_feature_report(self) -> bytes:
-        if self._reply is None:
+        if not self._replies:
             raise TransportError("device did not answer")
-        reply, self._reply = self._reply, None
-        return reply
+        return self._replies.pop(0)
 
     def send_output_report(self, payload: bytes) -> None:
         raise TransportError("this device does not speak output reports")

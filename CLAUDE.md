@@ -16,9 +16,8 @@ a bug in one of them — resolve it explicitly, do not silently diverge.
 ## Current state
 
 **Phase 2 complete. Phase 3a′ (mouse family + static flash-protocol RE) complete.
-Phase 3b stages 0–2 complete — the flasher exists and is fully tested, and
-razerfw still writes nothing to hardware.** **424 tests, all passing with no
-device attached.**
+Phase 3b stages 0–3 complete — the flasher exists, is reviewed, and still writes
+nothing to hardware.** **442 tests, all passing with no device attached.**
 
 ⚠ **The distinction that matters: the code can now flash, and is not authorised
 to.** Phase 3b's decision D1 ("implement everything, no device I/O") was
@@ -167,19 +166,30 @@ Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **phase 3b stage 3, the review gate** —
-`docs/superpowers/specs/2026-08-07-razerfw-phase3b-flasher-design.md`. It is not
-a style review: it is a **line-by-line conformance check of every emitted byte
-against `docs/re/ornata-v3-x-updater.md`**, plus a written abort plan, plus the
-flock that stage 2 deliberately left out. Passing it is what D2 (the bootloader
-round-trip) would hang on — it does not grant D2.
+Next: **stage 4 needs D2, which is the maintainer's alone.** Everything an agent
+can do without touching hardware is done. Two documents carry what a decision
+needs and neither should be re-derived:
 
-Everything written so far rests on **RE-only** ground truth: no byte razerfw
-sends has ever been observed on a wire, and no golden trace exists or will. The
-fake bootloader does not change that; it was built from the same reading. The
+- `docs/re/ornata-conformance-review.md` — the byte-level review, its two
+  findings (both fixed), the **eight deliberate divergences** from Razer's own
+  code, and the **five residual risks** only hardware can settle. Its
+  recommendation: settle **R3** first — razerfw's version gate uses OpenRazer's
+  `0x00`/`0x81` read, not the `0x00`/`0x87` the vendor's updater uses for this
+  device type, and nobody has checked they agree. It is read-only, needs no
+  bootloader, and the equivalent probe already paid off once on the mouse.
+- `docs/ornata-abort-plan.md` — what to do when it goes wrong. Two things in it
+  are worth knowing even if you never read the rest: **the device being flashed
+  is the operator's keyboard**, and after entry it stops being one, so a second
+  keyboard must be plugged in first; and **if a round-trip strands the device,
+  getting it back means performing the flash D3 would have authorised**, because
+  `recover` is erase → program → verify → exit and there is no "just exit"
+  command.
+
+Everything still rests on **RE-only** ground truth: no byte razerfw sends has
+ever been observed on a wire, and no golden trace exists or will. The fake
+bootloader does not change that — it was built from the same reading. The
 highest-value thing stage 4 would buy is not a flashed keyboard, it is the
-project's **first on-the-wire observation** — after which every RE claim it
-touches either graduates to "confirmed" or gets corrected.
+project's **first on-the-wire observation**.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so

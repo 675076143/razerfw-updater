@@ -72,15 +72,88 @@ def test_dfu_commands_use_transaction_id_zero_not_the_read_id():
 
 
 def test_erase_rejects_a_failure_status():
-    transport = FakeTransport(responses=[reply(0x01, status=0x03)])
+    transport = FakeTransport(responses=[reply(0x01, status=0x03)] * 20)
     with pytest.raises(DriverError, match="0x03"):
         driver(transport).erase(0x2000, 0x6D18)
 
 
-def test_erase_rejects_a_reply_for_a_different_command():
-    transport = FakeTransport(responses=[reply(0x05)])
-    with pytest.raises(DriverError, match="echo"):
+# --- The transact loop: busy is not failure ---
+#
+# The vendor's helper polls `getrepretry` times past status 0x00/0x01, ignores a
+# reply that does not echo the request, and re-sends the whole command three
+# times before giving up. razerfw did none of that until the stage 3 conformance
+# review; a single BUSY failed the command outright. That matters most on
+# DFUErase, which is a flash erase rather than a register read and has no reason
+# to finish inside the 2 ms delay -- and a spurious erase failure strands a
+# device that was working a second earlier.
+
+
+def test_a_busy_reply_is_polled_past_not_treated_as_failure():
+    """RAZER_CMD_BUSY (0x01) means "ask again". This keyboard is already known to
+    answer BUSY to a wait that is merely slightly too short -- see
+    docs/known-issues.md, where it cost OpenRazer a silently wrong version."""
+    transport = FakeTransport(responses=[
+        reply(0x01, status=0x01), reply(0x01, status=0x01), reply(0x01, status=0x02),
+    ])
+    driver(transport).erase(0x2000, 0x6D18)  # must not raise
+    assert len(transport.sent) == 1, "one send; the retries are reply polls"
+
+
+def test_a_not_ready_reply_is_polled_past_too():
+    transport = FakeTransport(responses=[reply(0x01, status=0x00), reply(0x01, status=0x02)])
+    driver(transport).erase(0x2000, 0x6D18)
+
+
+def test_the_command_is_resent_when_a_whole_poll_round_finds_nothing():
+    """The vendor's outer loop. Five silent polls, then send it again."""
+    from razerfw.drivers.ornata import _POLL_ATTEMPTS
+
+    transport = FakeTransport(responses=[reply(0x01, status=0x01)] * _POLL_ATTEMPTS
+                              + [reply(0x01, status=0x02)])
+    driver(transport).erase(0x2000, 0x6D18)
+    assert len(transport.sent) == 2
+
+
+def test_it_gives_up_after_the_vendor_send_budget():
+    from razerfw.drivers.ornata import _POLL_ATTEMPTS, _SEND_ATTEMPTS
+
+    transport = FakeTransport(responses=[])  # every get raises
+    with pytest.raises(DriverError, match="never answered"):
         driver(transport).erase(0x2000, 0x6D18)
+    assert len(transport.sent) == _SEND_ATTEMPTS == 3
+    assert _POLL_ATTEMPTS == 5
+
+
+def test_a_reply_for_a_different_command_is_ignored_not_fatal():
+    """The vendor skips a non-echoing reply and polls again -- that is how it
+    resynchronises when other traffic is in flight. Failing on it would turn a
+    stray report into a failed erase."""
+    transport = FakeTransport(responses=[reply(0x05), reply(0x01, status=0x02)])
+    driver(transport).erase(0x2000, 0x6D18)
+    assert len(transport.sent) == 1
+
+
+def test_a_reply_carrying_the_wrong_transaction_id_is_ignored():
+    """`rbuf[2] != exp_tid` in the DLL's matcher. Cheap here, because every DFU
+    command goes out at 0x00 and a device that never populates the field returns
+    0x00 anyway -- so this only rejects a reply that is actively someone else's."""
+    stray = RazerReport(command_class=DFU, command_id=0x01, data_size=0,
+                        status=0x02, transaction_id=0x1F).pack()
+    transport = FakeTransport(responses=[stray, reply(0x01, status=0x02)])
+    driver(transport).erase(0x2000, 0x6D18)
+
+
+def test_a_send_failure_is_raised_rather_than_retried():
+    """Unlike Windows' HidD_SetFeature, a failed HIDIOCSFEATURE is a real error --
+    no permission, or no device. Retrying only delays the report."""
+    from razerfw.transport.base import TransportError
+
+    class Deaf(FakeTransport):
+        def send_feature_report(self, payload):
+            raise TransportError("no such device")
+
+    with pytest.raises(DriverError, match="no such device"):
+        driver(Deaf()).erase(0x2000, 0x6D18)
 
 
 # --- GetDevPIDInBootloader: class 0x10 / id 0x80 / data_size 9 ---
@@ -153,19 +226,21 @@ def test_program_accepts_a_reply_carrying_command_id_06():
     driver(transport).program(0x2000, bytes(64))  # must not raise
 
 
-def test_program_rejects_command_id_06_when_packets_remain():
+def test_program_does_not_accept_command_id_06_when_packets_remain():
     """The vendor's alias is guarded on remaining_packets == 0. Accepting it
-    unconditionally would treat an out-of-sequence reply as success."""
-    transport = FakeTransport(responses=[reply(0x06, remaining_packets=1)])
-    with pytest.raises(DriverError, match="echo"):
+    unconditionally would treat an out-of-sequence reply as success. It is
+    ignored rather than fatal, like any other non-echoing reply, so the command
+    runs out its send budget and then says the device never answered."""
+    transport = FakeTransport(responses=[reply(0x06, remaining_packets=1)] * 20)
+    with pytest.raises(DriverError, match="never answered"):
         driver(transport).program(0x2000, bytes(64))
 
 
 def test_the_06_alias_does_not_apply_to_other_commands():
     """The escape hatch is DFUProgram-specific -- guarded on the *request* being
-    0x02. An erase answered 0x06 is a protocol error, not a success."""
-    transport = FakeTransport(responses=[reply(0x06)])
-    with pytest.raises(DriverError, match="echo"):
+    0x02. An erase answered 0x06 is not an answer to the erase."""
+    transport = FakeTransport(responses=[reply(0x06)] * 20)
+    with pytest.raises(DriverError, match="never answered"):
         driver(transport).erase(0x2000, 0x6D18)
 
 
@@ -338,13 +413,24 @@ def test_enter_bootloader_polls_past_busy_replies():
 
 
 def test_enter_bootloader_gives_up_politely_after_the_vendor_retry_budget():
-    from razerfw.drivers.ornata import _ENTER_POLL_ATTEMPTS
+    from razerfw.drivers.ornata import _POLL_ATTEMPTS
 
     transport = FakeTransport(responses=[entry_reply(status=0x01)] * 50)
     assert driver(transport).enter_bootloader() is None
-    # one send plus getrepretry polls, and no more
+    # One send, and no more. Every other command re-sends up to _SEND_ATTEMPTS
+    # times; this one deliberately does not, because we cannot tell "ignored"
+    # from "entered and no longer answering" and must not guess at the
+    # irreversible command's expense.
     assert len(transport.sent) == 1
-    assert _ENTER_POLL_ATTEMPTS == 5
+    assert _POLL_ATTEMPTS == 5
+
+
+def test_enter_bootloader_is_the_one_command_that_is_never_resent():
+    from razerfw.drivers.ornata import _SEND_ATTEMPTS
+
+    transport = FakeTransport(responses=[])
+    driver(transport).enter_bootloader()
+    assert len(transport.sent) == 1 < _SEND_ATTEMPTS
 
 
 def test_enter_bootloader_ignores_a_reply_for_a_different_command():
