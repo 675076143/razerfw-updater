@@ -117,10 +117,20 @@ reported.
 Razer status bytes, so `0x04` now surfaces as "the paired/wireless device did not
 respond -- check it is powered on and in range" rather than a bare hex code.
 
-## OpenRazer's sysfs read returns `v0.0` about a quarter of the time (Ornata V3 X)
+## OpenRazer returns `v0.0` about a third of the time (Ornata V3 X)
 
-**Where:** the **sysfs** cascade source for `1532:02a2`. Observed on real
-hardware, 2026-08-07. **razerfw's own direct read is unaffected** — see below.
+**Where:** the **sysfs** *and* **D-Bus** cascade sources for `1532:02a2` —
+i.e. sources 1 and 2 of 3. Observed on real hardware, 2026-08-07.
+**razerfw's own direct read is unaffected** — see below.
+
+> **Updated 2026-08-07 (second session), after the OpenRazer daemon was brought
+> up for the first time with this keyboard attached.** Two things changed. The
+> defect is **not sysfs-specific** — it reaches D-Bus too, because the daemon's
+> `getFirmware` just reads the same kernel node (`dbus_methods/all.py:66`:
+> `self.get_driver_path('firmware_version')`). And the *mechanism* is now
+> narrowed by a decisive negative result, recorded under "What the kernel log
+> rules out" below. The two candidate causes named in the original entry (wait,
+> interface) are still both live, but they are no longer the only candidates.
 
 **What:** reading OpenRazer's `firmware_version` node repeatedly returns `v0.0`
 instead of `v2.0` on roughly a quarter to a third of reads:
@@ -130,9 +140,19 @@ instead of `v2.0` on roughly a quarter to a third of reads:
 | back-to-back reads | 9 / 40 |
 | reads spaced 1 s apart | 6 / 20 |
 | daemon stopped entirely | 11 / 40 |
+| sysfs, daemon **running** (2026-08-07 pm) | 13 / 40, 25 / 60, 19 / 60 |
+| **D-Bus**, daemon running | 12 / 40 |
+| **`razerfw check` end to end** | 5 / 30 |
 
-Not a rate effect and not daemon polling contention — the last row was measured
-with `openrazer-daemon` down, so it is OpenRazer's *kernel* read path alone.
+Not a rate effect and not daemon polling contention — the "daemon stopped" row
+was measured with `openrazer-daemon` down, so it is OpenRazer's *kernel* read
+path alone. The daemon being up neither causes nor cures it.
+
+The last row is the one that matters: because D-Bus is the *first* source in the
+constraint-6 cascade and it succeeds (returning a wrong answer rather than
+failing), `razerfw check` never falls through to its own clean direct read. The
+cascade's ordering is fixed by constraint 6 and is correct in general; it just
+means razerfw currently inherits this defect wholesale on this family.
 
 razerfw's direct `StandardDriver` read over hidraw returned **`2.0` on 20 of 20**
 samples in the same session. The two paths differ in two ways, either of which
@@ -150,6 +170,89 @@ could be the cause, and this has not been narrowed down:
 Both smell like the same oversight: the Ornata V3 (non-X) has an explicit case
 setting `report_index = 0x02`, and the V3 X variants were never added.
 
+Confirmed against the installed source (`openrazer-driver-blackshark-3.12.1`,
+which is the module actually loaded here — `modinfo razerkbd` reports 3.12.1):
+
+- `USB_DEVICE_ID_RAZER_ORNATA_V3_X_ALT` is `0x02A2` (`razerkbd_driver.h:113`),
+  our device, and `USB_DEVICE_ID_RAZER_ORNATA_V3_X` is `0x0294`.
+- The `report_index = 0x02` case group in `razer_get_report_params`
+  (`razerkbd_driver.c:352`) lists `ORNATA_V3` (`0x02A1`), `ORNATA_V3_ALT`
+  (`0x028F`) and `ORNATA_V3_TENKEYLESS` (`0x02A3`) — and **neither X variant**.
+  So `0x02a2` falls to `default:`, which sets `report_index = 0x01`.
+- ⚠ **The wait is the same in both branches.** The `0x02` group and `default:`
+  both use `RAZER_BLACKWIDOW_CHROMA_WAIT_US` (600 µs). So adding the X variants
+  to that case group would change **only** the interface. That is evidence
+  against the wait hypothesis *as the thing upstream got wrong*, though not
+  against 600 µs being too short for this device in absolute terms.
+- Transaction id is not a confounder: `razer_attr_read_firmware_version`
+  hardcodes `0xFF`, which is exactly what our index entry carries.
+
+### What the kernel log rules out
+
+Across 120 sysfs reads producing 44 zeros, OpenRazer's kernel driver logged
+**nothing at all** — `journalctl -k` shows zero lines mentioning `razer` in the
+entire journal, across every boot. The channel was verified live rather than
+assumed: the kernel journal carried 34,540 priority-4 (warning) messages in the
+same period, and the one `suppressed` notice in the measurement window was
+`aer_ratelimit`, a per-callsite ratelimit state in the PCIe AER code that cannot
+suppress `hid_warn` from another subsystem.
+
+That matters because `razer_send_payload` (`razerkbd_driver.c:422`) calls
+`print_erroneous_report` — a `hid_warn`, priority 4 — on **every** failure path:
+invalid report length, a response whose `command_class`/`command_id`/
+`remaining_packets` do not echo the request, and status `0x03` FAILURE, `0x04`
+TIMEOUT, `0x05` NOT_SUPPORTED or anything unrecognised. It also retries five
+times before giving up. None of that fired.
+
+So the zeros are **not** a garbled, mismatched, or error-status response. The
+only two paths that return success silently are:
+
+```c
+/* Some commands respond with 'busy' but succeed. Treat it as success. */
+if (response->status == RAZER_CMD_SUCCESSFUL ||   /* 0x02 */
+    response->status == RAZER_CMD_BUSY)           /* 0x01 */
+    return 0;
+```
+
+followed by `sysfs_emit(buf, "v%d.%d\n", response.arguments[0], response.arguments[1])`.
+
+**Therefore: the device returns a well-formed reply that correctly echoes the
+command, with `arguments[0..1]` both zero, and a status of either `0x02` or
+`0x01`.** This is a third candidate cause the original entry did not consider,
+and it is independent of both the wait and the interface: OpenRazer deliberately
+accepts `RAZER_CMD_BUSY` as success, and never inspects `data_size` at all, so a
+"busy, no payload yet" answer is rendered as a confident `v0.0`.
+
+razerfw's `StandardDriver` is immune to *both* shapes for reasons already in the
+code: it requires `status == 0x02` exactly, and rejects `data_size < 2` with the
+comment "an ACK carrying no payload would read as firmware 0.0 — a device error
+dressed up as a plausible version". Note the consequence, though: if the
+underlying phenomenon were identical on our path, razerfw would surface ~30%
+`DriverError`s, not the 20/20 clean reads observed. So something about
+interface 2 and/or 31 ms genuinely does avoid the condition, rather than merely
+detecting it.
+
+### The probe that settles it — not yet run
+
+`tools/ornata_zero_probe.py` is a 2×2 factorial over exactly the two remaining
+variables — {interface 2 (`hidraw9`), interface 1 (`hidraw8`)} × {31 ms,
+600 µs} — round-robin so drift hits every condition equally, dumping the **raw**
+response header (status, transaction id, remaining packets, data_size,
+`arguments[0..1]`) rather than a rendered version string. That last part is what
+tells `status 0x01 BUSY` apart from `status 0x02` with an empty payload; no
+existing tool on either side reports it.
+
+It sends `command_class 0x00` / `command_id 0x81` and nothing else, asserted
+in-line so the restriction is auditable rather than merely intended.
+
+**It has not been run.** It needs root, because the Ornata's hidraw nodes are
+`root:root 0600` — a keyboard gets no uaccess ACL — and sudo here requires a
+password the agent cannot supply:
+
+```
+sudo ./.venv/bin/python tools/ornata_zero_probe.py
+```
+
 **Why it matters more than it looks:** `0.0` is a *plausible* version. It parses,
 it passes every validation razerfw has, and it compares as older than anything.
 So `check` reports `0.0` / `outdated` with no error on those reads. For a
@@ -158,15 +261,19 @@ version read that is wrong a quarter of the time means deciding to reflash an
 already-current device — the failure is silent and in the *unsafe* direction for
 a device with no recovery path.
 
-**Why it does not block phase 3a′:** the cascade's direct-hidraw source is clean
-here, and a flasher must not trust a single version read anyway. But a flasher
-must **not** take the sysfs value as authoritative for this family.
+**Why it does not block phase 3a′:** razerfw's own direct read is clean here, and
+a flasher must not trust a single version read anyway. But a flasher must **not**
+take *either* OpenRazer source — sysfs or D-Bus — as authoritative for this
+family. The original entry said "the sysfs value"; that was too narrow.
 
-**What would settle the cause:** re-run the direct read with `_DELAY_S` forced to
-600 µs, and separately against interface 1 (hidraw8) at 31 ms. Both are read-only
-(`command_class 0x00` / `command_id 0x81` only). If the short wait reproduces the
-zeros, the upstream fix is a wait-tier entry in `razer_get_report_params` and is
-worth reporting to OpenRazer.
+**Upstream:** the fix depends on which cause the probe confirms. If it is the
+interface, it is a two-line patch adding `USB_DEVICE_ID_RAZER_ORNATA_V3_X` and
+`USB_DEVICE_ID_RAZER_ORNATA_V3_X_ALT` to the existing `report_index = 0x02` case
+group in `razer_get_report_params`, and is worth reporting to OpenRazer. If it is
+the `RAZER_CMD_BUSY`-as-success path, the fix is larger and more contentious —
+that line is deliberate and presumably load-bearing for other devices, so the
+right change is probably to retry on BUSY rather than to stop accepting it, or
+at minimum to refuse to render a version from a reply whose `data_size` is 0.
 
 ## Direct Kraken read times out with the kernel driver bound
 

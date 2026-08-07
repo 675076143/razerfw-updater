@@ -321,23 +321,58 @@ non-root read path would need a udev rule of its own.
 OpenRazer's `firmware_version` sysfs node is still readable unprivileged via the
 `openrazer` group, so `check` works as a normal user through that source.
 
-### Read path — two sources verified, D-Bus blocked by the environment
+### Read path — all three sources verified 2026-08-07
 
 - **Direct hidraw (`StandardDriver`, transaction id `0xff`)** — **`2.0` on 20 of
   20** reads, under `sudo`, against hidraw9. This is the source that actually
   exercises the index-driven transaction id; a green `check` alone would not,
   because the layered reader tries OpenRazer first.
-- **OpenRazer sysfs** — reads `v2.0`, but returns **`v0.0` on ~25–30% of reads**.
+- **OpenRazer sysfs** — reads `v2.0`, but returns **`v0.0` on ~30% of reads**.
   See `docs/known-issues.md`; it is an OpenRazer-path fault, not the device's, and
   razerfw's own read does not reproduce it.
-- **D-Bus** — **unavailable on this machine.** The daemon crashes while adding the
-  keyboard: `PermissionError` opening
-  `/dev/input/by-id/usb-Razer_Razer_Ornata_V3_X-event-kbd`, because the maintainer
-  is not in the `input` group. `_KeyboardKeyManager` throws, the udev collector
-  thread dies, and the daemon **stops entirely** — so with this keyboard plugged
-  in, OpenRazer is down for *every* device, not just this one. `usermod -aG input`
-  alone does not fix a running session: supplementary groups are fixed at login,
-  and the systemd user manager inherits them, so it needs a re-login.
+- **D-Bus** — **now verified working**, and it agrees: `getFirmware` on
+  `/org/razer/device/SI2620F70906632` returns `v2.0`, alongside
+  `getDeviceName` = "Razer Ornata V3 X" and `getDeviceType` = "keyboard". That
+  closes the phase-3a′ three-source verification: all three sources answer and
+  all three agree on `2.0`.
+- ⚠ **But D-Bus inherits the `v0.0` defect**, 12 zeros in 40 calls. The daemon's
+  `getFirmware` is a thin wrapper over the same kernel node
+  (`openrazer_daemon/dbus_services/dbus_methods/all.py:66` →
+  `get_driver_path('firmware_version')`), so it is the same bug seen through a
+  second window, not a second bug. Because D-Bus is *first* in the cascade and
+  succeeds with a wrong answer rather than failing, `razerfw check` end to end now
+  reports `0.0` on roughly 1 run in 6.
+
+#### Getting the daemon up — the `input` group, and why a re-login was not enough
+
+The daemon used to crash while adding this keyboard: `PermissionError` opening
+`/dev/input/by-id/usb-Razer_Razer_Ornata_V3_X-event-kbd` (→ `event18`, mode
+`root:input 0660`). `_KeyboardKeyManager` throws, the udev collector thread dies,
+and the daemon **stops entirely** — so with this keyboard plugged in, OpenRazer
+was down for *every* device.
+
+`usermod -aG input buga` has since been done and `getent group input` confirms
+membership. **It still was not enough.** The running session's credentials never
+picked the group up — `id` in an existing shell showed no `input`, and more
+importantly the **systemd user manager** (`user@1000.service`) had already been
+started with the old supplementary groups, so `systemctl --user start
+openrazer-daemon` kept failing identically. A terminal re-login does not fix
+this; the user manager persists across it. What is needed is
+`loginctl terminate-user buga` (or a reboot), so `user@1000.service` restarts and
+re-reads the group list.
+
+The workaround that does work without that, and is what the verification above
+was run under:
+
+```
+sg input -c 'openrazer-daemon'
+```
+
+`sg` spawns a shell with the supplementary group added, inheriting
+`DBUS_SESSION_BUS_ADDRESS`, so the daemon registers `org.razer` on the same
+session bus. Verified: it reached `Serving DBus` — the first time with this
+keyboard attached — registered `0003:1532:02A2.0018` (interface 2) as
+`RazerOrnataV3X_Alternate`, and was still alive on every subsequent check.
 
 ### Delay tier — 600 µs, not 31 ms
 
@@ -361,4 +396,11 @@ is **not** reversed, and the DeathAdder's is not transferable (different, newer
 The updater declares `BLPID1`/`BLPID2` = **`1532:110E`** — the same value the
 DeathAdder receiver's updater declares. Never observed on a bus, so
 `bootloader_usb_id` stays `null` in the index. Constraint 7 applies here as
-everywhere: there is no recovery path.
+everywhere.
+
+⚠ Updated 2026-08-07: a recovery path for this keyboard is now **specified** —
+Razer's updater probes the bootloader PID before the application PID and
+re-flashes whatever it finds, over stock HID with no Windows-specific dependency
+(`docs/re/ornata-v3-x-updater.md`). It has never been executed and `1532:110E`
+has never been seen on a bus, so this changes the risk profile without creating a
+tested escape hatch.
