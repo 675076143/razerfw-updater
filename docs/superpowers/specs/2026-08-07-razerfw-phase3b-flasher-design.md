@@ -224,7 +224,20 @@ an already-current device. The preflight version read must come from the
 **direct** driver read, not the cascade. Documented on `read_version_layered`;
 **Stage 1 must add the gate**, calling `read_version_over_hidraw` directly.
 
-## Stage 1 — The bootloader transport and `recover` (no device I/O)
+## Stage 1 — The bootloader transport and `recover` (no device I/O) — ✅ **DONE 2026-08-07**
+
+**Status:** implemented under D1, 384 tests green. Two deviations from this
+section as written, both deliberate:
+
+- **`enter_bootloader` was not implemented.** It is listed below, but recovery
+  never needs it — `recover` targets a device that is *already* in the
+  bootloader. Leaving it unimplemented means that through the whole of stage 1
+  there is no code path in razerfw capable of sending `command_class 0x00 /
+  command_id 0x04`. It moves to stage 2 with `update`.
+- **`start_address` had to be added to the index schema first.** The flash
+  commands take absolute addresses and nothing in the index said where an image
+  loads. Recorded below.
+
 
 **New: `drivers/ornata.py` → `OrnataDriver(StandardDriver)`**, or a shared
 `drivers/dfu.py` mixin if a second standard-protocol family lands. Start with the

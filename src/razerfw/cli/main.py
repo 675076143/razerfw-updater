@@ -178,6 +178,37 @@ def _update(args) -> int:
     return EXIT_OK
 
 
+def _recover(args) -> int:
+    """Re-drive a flash on a device already in bootloader mode.
+
+    Recovery ships before flashing (phase 3b), so this is the first razerfw
+    command that can write to a device -- and only behind `--confirm`. Without
+    it, every step runs except the write.
+    """
+    from razerfw.core import recover as recover_module
+
+    index = load_shipped_index()
+
+    def show(done: int, total: int) -> None:
+        print(f"\r  writing chunk {done}/{total}", end="", flush=True)
+        if done == total:
+            print()
+
+    try:
+        result = recover_module.run_recover(
+            index=index,
+            allow_untested=args.allow_untested,
+            confirm=args.confirm,
+            progress=show if args.confirm else None,
+        )
+    except recover_module.RecoverError as exc:
+        print(f"recover: {exc}", file=sys.stderr)
+        return EXIT_ATTENTION
+
+    print(result.message)
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -188,16 +219,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
 
-    for name, helptext in (
-        ("update", "flash a device's firmware (phase 2: --dry-run pipeline only)"),
-        ("recover", "re-drive a flash on a bootloader-mode device (phase 2: --dry-run only)"),
-    ):
-        p = subparsers.add_parser(name, help=helptext)
-        p.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
-        p.add_argument("--dry-run", action="store_true", help="run the safety pipeline without flashing")
-        p.add_argument("--allow-untested", action="store_true", help="permit an 'untested' index entry")
-        p.add_argument("--exercise-daemon", action="store_true",
-                       help="actually stop/restart the OpenRazer daemon during the dry run")
+    update_parser = subparsers.add_parser(
+        "update", help="flash a device's firmware (--dry-run pipeline only; see phase 3b)"
+    )
+    update_parser.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
+    update_parser.add_argument("--dry-run", action="store_true",
+                               help="run the safety pipeline without flashing")
+    update_parser.add_argument("--allow-untested", action="store_true",
+                               help="permit an 'untested' index entry")
+    update_parser.add_argument("--exercise-daemon", action="store_true",
+                               help="actually stop/restart the OpenRazer daemon during the dry run")
+
+    # `recover` is deliberately not folded into the loop above. It takes
+    # `--confirm`, not `--dry-run`: a dry run is the default and writing is the
+    # thing you have to ask for, so that no argument can be *omitted* into a
+    # write. It also takes no selector -- it finds the bootloader-mode device
+    # itself, because a stranded device does not answer the queries a selector
+    # would be matched against.
+    recover_parser = subparsers.add_parser(
+        "recover", help="re-drive a flash on a device already in bootloader mode"
+    )
+    recover_parser.add_argument(
+        "--confirm", action="store_true",
+        help="actually write firmware; without this every step runs except the write",
+    )
+    recover_parser.add_argument("--allow-untested", action="store_true",
+                                help="permit an 'untested' index entry")
 
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through
     try:
@@ -205,7 +252,9 @@ def main(argv: list[str] | None = None) -> int:
             return _check()
         if args.command == "extract":
             return _extract(args.selector)
-        if args.command in ("update", "recover"):
+        if args.command == "recover":
+            return _recover(args)
+        if args.command == "update":
             return _update(args)
         return EXIT_ERROR
     except Exception as exc:  # noqa: BLE001 - top-level guard: never dump a traceback at a user

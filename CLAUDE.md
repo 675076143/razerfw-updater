@@ -61,12 +61,23 @@ see the delay-tier note below.
 - **Acquisition** (`fetch/`, no device I/O) — `download.py` streams the official
   `.exe` with hard sha256 verification (no override); `extract.py` unpacks the SFX
   and verifies each blob against the index. `razerfw extract` is a real command.
-- **Write scaffolding** (no writes) — `core/preflight.py` gates (battery ≥ 50%,
-  trust, USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl
-  stop/start); `core/lock.py` (flock). `update`/`recover` are **`--dry-run` only**
-  and hard-stop before the flash; every driver's
-  `enter_bootloader/flash/verify/reset` raises `NotImplementedError`, pinned by
-  tests.
+- **Write path — phase 3b stage 1 (`recover`) is implemented; nothing is
+  authorised to run against hardware.** `drivers/ornata.py` speaks the five
+  bootloader-mode commands (`DFUErase`/`Program`/`Verify`/`Exit` and the
+  `0x10`/`0x80` identify); `core/bootloader.py` does chunking and
+  re-enumeration; `core/flash.py` is the erase→program→verify→exit sequence;
+  `core/recover.py` + `razerfw recover --confirm` drive a device that is
+  *already* in bootloader mode. ⚠ **`enter_bootloader` is still
+  `NotImplementedError` and no module defines command id `0x04`** — recovery
+  ships before flashing on purpose, so the irreversible command arrives last
+  (stage 2). `update` remains the phase-2 `--dry-run` stub.
+  Two invariants worth knowing: **every failure path declines to
+  `exit_bootloader`**, leaving the device where `recover` can reach it rather
+  than jumping to a half-written image; and the DFU path uses transaction id
+  `0x00`, *not* the index's `transaction_id`, which describes the version read.
+- **Write scaffolding** — `core/preflight.py` gates (battery ≥ 50%, trust,
+  USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl stop/start);
+  `core/lock.py` (flock).
 - **Index** — `1532:0576` (BlackShark, v1.3.3), `1532:009c` (DeathAdder
   receiver, v1.02.00) and `1532:02a2` (Ornata V3 X keyboard, v2.01.00), each with
   the vendor `.exe` sha256 and oracle-verified image blobs. No updater ships usable `.bin` files: the

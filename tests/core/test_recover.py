@@ -1,0 +1,215 @@
+"""`recover`: re-drive a device that is already in bootloader mode.
+
+The happy path matters less here than the refusals. Every test that asserts a
+block is asserting that razerfw declines to write in a situation where writing
+could leave the device worse than it found it.
+"""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from razerfw.core.device import DetectedDevice
+from razerfw.core.recover import RecoverError, run_recover
+from razerfw.index.schema import Index
+
+IMAGE = bytes((i * 31) % 256 for i in range(19_736))
+IMAGE_SHA = hashlib.sha256(IMAGE).hexdigest()
+
+YAML = """
+schema_version: 1
+devices:
+  - name: "Razer Ornata V3 X"
+    usb_id: "1532:02a2"
+    driver: ornata
+    trust: untested
+    transaction_id: "0xff"
+    flash_usb_id: "1532:02a2"
+    firmware:
+      - version: "2.01.00"
+        url: "https://example.invalid/u.exe"
+        sha256: "{exe}"
+        blobs:
+          - role: keyboard
+            sha256: "{img}"
+            source: resource
+            transport: usb
+            encoding: intel_hex_lines
+            line_key: "Dev2FWLine"
+            count_key: "Dev2FWLineNum"
+            start_address: "0x00002000"
+"""
+
+
+def index_for(tmp_path, yaml=None):
+    p = tmp_path / "d.yaml"
+    p.write_text((yaml or YAML).format(exe="e" * 64, img=IMAGE_SHA))
+    return Index.load(p)
+
+
+def device(pid, *, verified=True):
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=pid, name="Razer",
+        hidraw_path=Path("/dev/hidraw9"), control_verified=verified,
+    )
+
+
+class FakeDriver:
+    """A cooperative bootloader: stores what it is given, reads it back."""
+
+    def __init__(self, reported_pid=0x02A2):
+        self.reported_pid = reported_pid
+        self.memory = {}
+        self.exited = False
+
+    def identify_bootloader(self):
+        return self.reported_pid
+
+    def erase(self, start, end):
+        self.memory.clear()
+
+    def program(self, address, chunk):
+        self.memory[address] = chunk
+
+    def verify_region(self, address, length):
+        return self.memory.get(address, b"\xff" * length)[:length]
+
+    def exit_bootloader(self):
+        self.exited = True
+
+    def image(self):
+        return b"".join(self.memory[a] for a in sorted(self.memory))
+
+
+def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
+    """Everything injected; nothing here opens a node or touches a network."""
+    blob_path = tmp_path / "fw.bin"
+    blob_path.write_bytes(image)
+    driver = driver or FakeDriver()
+    calls = {"stopped": 0, "started": 0}
+
+    kwargs = dict(
+        index=index_for(tmp_path),
+        detect=lambda: bus if bus is not None else [device(0x110E)],
+        open_driver=lambda _dev, _entry: driver,
+        download=lambda _url, _sha, _cache: tmp_path / "u.exe",
+        extract=lambda _exe, _dest, blobs: [(blobs[0], blob_path)],
+        stop=lambda: calls.__setitem__("stopped", calls["stopped"] + 1),
+        start=lambda: calls.__setitem__("started", calls["started"] + 1),
+        wait=lambda usb_id, **_: device(0x02A2),
+        cache_dir=tmp_path,
+        allow_untested=True,
+        confirm=True,
+    )
+    kwargs.update(overrides)
+    return kwargs, driver, calls
+
+
+# --- Happy path ---
+
+
+def test_writes_the_image_and_exits_the_bootloader(tmp_path):
+    kwargs, driver, _calls = harness(tmp_path)
+    result = run_recover(**kwargs)
+    assert result.flashed
+    assert driver.image() == IMAGE
+    assert driver.exited
+
+
+def test_manages_the_openrazer_daemon_around_the_write(tmp_path):
+    kwargs, _driver, calls = harness(tmp_path)
+    run_recover(**kwargs)
+    assert calls == {"stopped": 1, "started": 1}
+
+
+def test_restarts_the_daemon_even_when_the_write_fails(tmp_path):
+    """A machine left with OpenRazer down is a bad outcome. It must be restored
+    on the failure path too, not only the happy one."""
+    class Failing(FakeDriver):
+        def program(self, address, chunk):
+            raise RuntimeError("boom")
+
+    kwargs, _driver, calls = harness(tmp_path, driver=Failing())
+    with pytest.raises(Exception):
+        run_recover(**kwargs)
+    assert calls["started"] == 1
+
+
+# --- Refusals ---
+
+
+def test_refuses_when_no_device_is_in_bootloader_mode(tmp_path):
+    kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x02A2)])
+    with pytest.raises(RecoverError, match="no device"):
+        run_recover(**kwargs)
+
+
+def test_refuses_when_the_bootloader_reports_an_unindexed_pid(tmp_path):
+    """The identify reply is the only proof of which device this is. If it names
+    something we have no firmware for, writing anything would be a guess."""
+    kwargs, _driver, _calls = harness(tmp_path, driver=FakeDriver(reported_pid=0x1234))
+    with pytest.raises(RecoverError, match="1532:1234"):
+        run_recover(**kwargs)
+
+
+def test_refuses_an_unverified_control_interface(tmp_path):
+    """Safety invariant: a guessed interface is never a write target."""
+    kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x110E, verified=False)])
+    with pytest.raises(RecoverError, match="control interface"):
+        run_recover(**kwargs)
+
+
+def test_refuses_an_untested_entry_without_the_opt_in(tmp_path):
+    kwargs, _driver, _calls = harness(tmp_path, allow_untested=False)
+    with pytest.raises(RecoverError, match="untested"):
+        run_recover(**kwargs)
+
+
+def test_refuses_when_the_extracted_image_does_not_match_the_index(tmp_path):
+    """Constraint 3, re-checked immediately before the write rather than trusting
+    the fetch layer's earlier check. No flag bypasses this."""
+    kwargs, _driver, _calls = harness(tmp_path, image=IMAGE[:-1] + b"\x00")
+    with pytest.raises(RecoverError, match="sha256"):
+        run_recover(**kwargs)
+
+
+def test_refuses_a_blob_with_no_load_address(tmp_path):
+    yaml = YAML.replace('            start_address: "0x00002000"\n', "")
+    yaml = yaml.replace("encoding: intel_hex_lines", "encoding: raw").replace(
+        '            line_key: "Dev2FWLine"\n            count_key: "Dev2FWLineNum"\n',
+        '            key: "K"\n',
+    )
+    kwargs, _driver, _calls = harness(tmp_path)
+    kwargs["index"] = index_for(tmp_path, yaml)
+    with pytest.raises(RecoverError, match="load address"):
+        run_recover(**kwargs)
+
+
+def test_never_writes_a_ble_blob_over_usb(tmp_path):
+    """The DeathAdder's mouse images are Nordic Secure DFU over GATT. Pushing one
+    down the USB HID path would write BLE firmware to a receiver."""
+    yaml = YAML.replace("transport: usb", "transport: ble")
+    kwargs, _driver, _calls = harness(tmp_path)
+    kwargs["index"] = index_for(tmp_path, yaml)
+    with pytest.raises(RecoverError, match="usb"):
+        run_recover(**kwargs)
+
+
+# --- Dry run ---
+
+
+def test_dry_run_stops_before_writing_anything(tmp_path):
+    kwargs, driver, calls = harness(tmp_path, confirm=False)
+    result = run_recover(**kwargs)
+    assert not result.flashed
+    assert driver.memory == {} and not driver.exited
+    assert calls == {"stopped": 0, "started": 0}
+
+
+def test_dry_run_still_identifies_and_verifies(tmp_path):
+    """A dry run is only useful if it exercises everything up to the write."""
+    kwargs, _driver, _calls = harness(tmp_path, confirm=False)
+    result = run_recover(**kwargs)
+    assert result.reported_usb_id == "1532:02a2"
+    assert result.entry.usb_id == "1532:02a2"

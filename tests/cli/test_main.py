@@ -144,18 +144,75 @@ def test_update_without_dry_run_refuses(monkeypatch, capsys):
     assert "--dry-run" in captured.out + captured.err
 
 
-def test_recover_recognizes_bootloader_mode(monkeypatch, capsys):
-    """recover on a device in generic bootloader mode reports that clearly,
-    not the misleading 'no firmware known' that plain update would give."""
+def test_recover_on_an_unidentifiable_bootloader_refuses_clearly(monkeypatch, capsys):
+    """A bootloader-mode device whose control interface was only guessed must be
+    refused with a reason, not the misleading 'no firmware known' that plain
+    update would give. Rewritten for phase 3b: recover no longer takes
+    --dry-run (a dry run is the default) and finds the device itself."""
     from pathlib import Path
     from razerfw.cli import main as cli
+    from razerfw.core import recover as recover_module
     from razerfw.core.device import DetectedDevice
 
-    monkeypatch.setattr(cli, "detect_devices", lambda: [
-        DetectedDevice(0x1532, 0x110D, "Razer Bootloader", Path("/dev/hidraw6"))
-    ])
-    code = cli.main(["recover", "--dry-run"])
-    out = capsys.readouterr().out
+    monkeypatch.setattr(
+        recover_module, "find_bootloader",
+        lambda _devices: DetectedDevice(
+            0x1532, 0x110D, "Razer Bootloader", Path("/dev/hidraw6"),
+            control_verified=False,
+        ),
+    )
+    monkeypatch.setattr("razerfw.core.detect.detect_devices", lambda: [])
+    code = cli.main(["recover"])
+    combined = "".join(capsys.readouterr())
     assert code == cli.EXIT_ATTENTION
-    assert "bootloader mode" in out
-    assert "no firmware known" not in out
+    assert "control interface" in combined
+    assert "no firmware known" not in combined
+
+
+# --- recover: the phase 3b command ---
+
+
+def test_recover_requires_an_explicit_confirm_flag(monkeypatch, capsys):
+    """`--dry-run` is the default posture. There must be no way to write by
+    omitting an argument."""
+    from razerfw.cli.main import main
+
+    called = []
+    monkeypatch.setattr("razerfw.core.recover.run_recover",
+                        lambda **kw: called.append(kw))
+    main(["recover"])
+    assert called and called[0]["confirm"] is False
+
+
+def test_recover_passes_confirm_through(monkeypatch):
+    from razerfw.cli.main import main
+
+    called = []
+
+    class R:
+        flashed = True
+        message = "done"
+        reported_usb_id = "1532:02a2"
+
+    def fake(**kw):
+        called.append(kw)
+        return R()
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover", fake)
+    main(["recover", "--confirm"])
+    assert called[0]["confirm"] is True
+
+
+def test_recover_reports_a_refusal_without_a_traceback(monkeypatch, capsys):
+    from razerfw.cli.main import main
+    from razerfw.core.recover import RecoverError
+
+    def boom(**_kw):
+        raise RecoverError("no device is in bootloader mode")
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover", boom)
+    code = main(["recover"])
+    out = capsys.readouterr()
+    assert code != 0
+    assert "no device is in bootloader mode" in (out.out + out.err)
+    assert "Traceback" not in (out.out + out.err)
