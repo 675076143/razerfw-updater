@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -264,8 +265,13 @@ def _roundtrip_locked(
             "download then."
         ) from exc
 
+    # Timestamped, because a second run must not overwrite the first run's
+    # record. These observations are the most expensive thing this project will
+    # ever produce -- the first bytes anyone has seen on this wire -- and the
+    # most likely moment for a second run is right after a confusing first one.
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     record = Recorder(
-        record_path or cache_dir / "roundtrip-observations.md", monotonic=monotonic
+        record_path or cache_dir / f"roundtrip-{stamp}.md", monotonic=monotonic
     )
     record.note(f"target {device.usb_id} on {device.hidraw_path}, control_verified=True")
     record.note(f"image {len(image)} bytes, sha256 {blob.sha256.lower()}, verified on disk")

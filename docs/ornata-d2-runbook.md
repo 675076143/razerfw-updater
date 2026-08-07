@@ -1,100 +1,186 @@
-# D2 runbook — Ornata V3 X round-trip (`1532:02a2`)
+# D2 runbook — the Ornata V3 X round-trip
 
-**Authorisation:** D2 was taken by the maintainer on 2026-08-07, in-session.
-It authorises exactly one command against exactly one device:
-`razerfw roundtrip --confirm-bootloader-entry` on the Ornata V3 X.
-It does **not** authorise D3 (a flash) — *except* that a stranded round-trip
-is recovered by `recover --confirm --allow-untested`, which the maintainer
-accepted as part of taking D2 (see `docs/ornata-abort-plan.md`, first section).
-Nothing here touches the BlackShark or the DeathAdder.
-
-**Open this file and `docs/ornata-abort-plan.md` on a device that is not this
-machine before starting.** After bootloader entry the Ornata stops being a
-keyboard.
+**Operator procedure for the one command decision D2 authorises.** Read
+`docs/ornata-abort-plan.md` first; this document is the happy path and defers to
+that one the moment anything is not as described.
 
 ---
 
-## 0. Ground rules (from the abort plan — read it once in full first)
+## What D2 authorises, exactly
 
-- **When you do not know what state the device is in: observe.** Do not retry,
-  do not unplug.
-- **Never unplug during an erase or program sequence.**
-- **Never** send `DFUAbort`, write to OpenRazer's `device_mode` sysfs node, or
-  try a different image/address/index. Not even mid-incident.
-- `DFUExit` reporting an error or timeout is **expected** — the device reboots
-  and cannot answer. Re-enumeration is the only success signal.
+One command, one device, run by a person at the keyboard:
 
-## 1. Preflight (all cheap; do every one)
-
-```sh
-# 1. Second keyboard plugged in — TEST IT BY TYPING into a terminal.
-# 2. Image on disk and sha256-verified, before anything enters anything:
-cd ~/Dev/openrazer-firmware-updater
-.venv/bin/razerfw extract 1532:02a2
-
-# 3. Kernel log streaming in a window you can see:
-journalctl -kf        # or: sudo dmesg -w
-
-# 4. Record the current state (you will compare against this):
-lsusb -d 1532:                 # expect 1532:02a2
-.venv/bin/razerfw check
-
-# 5. No other razerfw running (the flock enforces it, but know it).
-# 6. This runbook + abort plan open somewhere that is not this machine.
 ```
-
-## 2. Rehearsal (enters nothing)
-
-```sh
-sudo ./.venv/bin/razerfw roundtrip
-```
-
-No flag = dry run: checks every precondition, reads the version, verifies the
-image on disk, dumps the current report descriptors. **If this does not come
-back clean, stop.** The real run has nothing the rehearsal doesn't check.
-
-## 3. The run
-
-```sh
 sudo ./.venv/bin/razerfw roundtrip --confirm-bootloader-entry
 ```
 
-What it does, in order: preconditions → stop daemon → take lock → log
-application-mode descriptors → `EnterDeviceMode(0x01)` → wait for re-enumeration
-(≤ 50 s, polled every 250 ms) → **dump every hidraw report descriptor
-immediately** (the R1 answer) → identify (`0x10`/`0x80`, expect `0x02A2`) →
-`DFUExit` → wait for `1532:02a2` to return (≤ 50 s).
+It enters the bootloader, asks the device which product it is, and exits. **It
+erases nothing** — enforced structurally, by a test that walks
+`core/roundtrip.py`'s syntax tree for any call to or import of `erase`,
+`program`, `verify_region`, `write_image` or `run_recover`.
 
-Observations are appended and flushed line-by-line to
-`~/.cache/razerfw/roundtrip-observations.md` — the terminal does not need to
-survive.
+**What D2 does not authorise:**
 
-**Timing sense:** each re-enumeration wait can legitimately take up to 50 s.
-Anything else is near-instant. If nothing has changed for well past 50 s,
-consult the abort plan — do not improvise.
+- `update --confirm` or `recover --confirm` as a *deliberate* act. That is D3,
+  which has not been taken.
+- The same command on any other device. `ROUNDTRIP_USB_ID` is a module constant
+  and the command refuses anything else, but the authorisation is narrower than
+  the code anyway.
+- **An agent running it.** This is operator-run. The reason is physical and in
+  the checklist below: after entry the device stops being a keyboard, and
+  nothing that cannot see the desk should be starting that.
 
-## 4. If it goes wrong → abort plan decision tree
+**What taking D2 already accepted:** if the device does not come back,
+`recover --confirm --allow-untested` is the response, and that is a **full
+flash** — erase, program, verify, exit. There is no "just exit the bootloader"
+command. `DFUAbort` exists in Razer's DLL but is dead code with unknown wire
+semantics, and razerfw does not implement it.
 
-Full detail in `docs/ornata-abort-plan.md`; the map:
+---
 
-| Symptom | Case | First move |
+## Before you touch anything
+
+Physical first. The software checks are the easy half.
+
+1. **A second keyboard is plugged in and works.** Type into a terminal with it.
+   Do not assume — this is the most likely way for the next ten minutes to go
+   badly, and it has nothing to do with firmware. After entry the Ornata stops
+   presenting an HID keyboard interface; if it is what you type on, you cannot
+   type the recovery command.
+2. **The Ornata is in a port you can reach**, directly on the machine rather
+   than behind a hub you would have to hunt for.
+3. **A kernel log is streaming in a visible window:**
+   ```
+   journalctl -kf
+   ```
+4. **`docs/ornata-abort-plan.md` is open on something that is not this machine.**
+
+Then the software:
+
+5. **Verify the image as yourself, not under sudo:**
+   ```
+   .venv/bin/razerfw extract 1532:02a2
+   ```
+   Expect `abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a`.
+   The cache resolves through `SUDO_USER`, so the copy you verify here is the
+   copy the root-level run uses — that was not true before 2026-08-07.
+6. **Rehearse.** The same command with no flag enters nothing:
+   ```
+   sudo ./.venv/bin/razerfw roundtrip
+   ```
+   It checks every precondition, reads the version, verifies the image, and
+   dumps the current report descriptors. **If this is not clean, stop.** The
+   real run has nothing extra to offer, and this rehearsal has already found two
+   defects that the whole test suite missed.
+7. **Record the starting state:**
+   ```
+   lsusb -d 1532:
+   .venv/bin/razerfw check
+   ```
+
+---
+
+## The run
+
+```
+sudo ./.venv/bin/razerfw roundtrip --confirm-bootloader-entry
+```
+
+Observations are written to `~/.cache/razerfw/roundtrip-<timestamp>.md`, flushed
+line by line as they happen — the terminal may not be usable when the
+interesting part does, so nothing depends on it. The filename is timestamped, so
+a second run cannot overwrite the first.
+
+### What you should see, in order
+
+| line | meaning | if it differs |
 |---|---|---|
-| "could not send the bootloader-entry command" | A | Nothing reached the device; it's still a keyboard. Fix access, safe to retry. |
-| Entry sent, no re-enumeration in 50 s | B | `lsusb -d 1532:` — the answer decides everything. Do not retry blind. |
-| Device sits at `1532:110e` | C | `sudo .venv/bin/razerfw recover` (dry run) first, then `recover --confirm --allow-untested`. |
-| `recover` says the control interface was guessed | C/R1 | Capture all report descriptors first — that is the finding *and* the fix. See abort plan. |
-| `recover` cannot reach the device | E | Replug → different port → full power cycle (not reboot) → different machine. Record everything. |
+| `target 1532:02a2 … control_verified=True` | the right device, interface identified from its descriptor | it refuses rather than continuing |
+| `image 19736 bytes, sha256 abb2f88b… verified on disk` | the way out exists if it is needed | it refuses |
+| `application-mode version read: 2.0` | the device is answering normally | see abort plan **A** |
+| `application-mode report descriptors` + 10 lines | the baseline the bootloader's get compared against | — |
+| `sending EnterDeviceMode(mode=1) -- THE IRREVERSIBLE COMMAND` | **the point of no easy return** | — |
+| `entry was not acknowledged (expected…)` | normal — the device reboots and cannot answer | an acknowledgement is *also* fine, and is new information |
+| `re-enumerated as 1532:110e on /dev/hidrawN` | **the vendor-declared PID, observed for the first time** | any other PID: record it and stop, the index should learn it |
+| `bootloader control_verified=True` | `recover` can reach this device | `False` → this is **R1**; see below, it is the important one |
+| `bootloader report descriptors` + lines | the R1 answer, captured before anything is asked of the device | — |
+| `identify (0x10/0x80) returned 0x02a2  <-- matches` | the bootloader agrees which product it is | `UNEXPECTED` → do not proceed to a flash on it |
+| `exit did not answer (expected…)` | normal — `getrepretry = 1` because it reboots | an answer is fine and is new information |
+| `returned as 1532:02a2 on /dev/hidrawN` | **the round-trip closed** | see abort plan **C** |
 
-## 5. Afterwards, whatever happened
+### Timings
 
-1. Daemon back up: `systemctl --user is-active openrazer-daemon` — if it won't
-   start it's the `input`-group issue (`sg input -c 'openrazer-daemon'`), not
-   the flash.
-2. **Write the observations into `docs/hardware-notes.md`**: timings both
-   directions, the bootloader PID actually seen, the identify reply, whether
-   `DFUExit` answered, the bootloader's report descriptors. This is the
-   project's first on-the-wire DFU-row observation — it is the deliverable.
-3. Update the record: index `bootloader_usb_id` if `1532:110E` (or anything
-   else) was actually observed; the four stage-4 questions in the phase 3b
-   spec; R1/R5 in `docs/re/ornata-conformance-review.md`; CLAUDE.md current
-   state.
+| what | how long | why |
+|---|---|---|
+| each re-enumeration wait | **50 s**, polled every 250 ms | matches the vendor's own `timerbllistener` / `timerexitbldetect` |
+| the whole run | **seconds**, not minutes | there is no erase or program in it |
+
+If a step has not moved for 30 seconds it is stuck, not slow. **Do not
+intervene physically and do not re-run** — go to the abort plan and observe
+first.
+
+---
+
+## If `bootloader control_verified=False`
+
+This is **R1** from `docs/re/ornata-conformance-review.md`, and before this run
+it was the worst-consequence unknown in the project. It means the bootloader's
+report descriptor does not declare a 90-byte vendor-page Feature item, so
+`recover` — which refuses any device whose control interface was only guessed —
+**would refuse the very device it exists to rescue.**
+
+The log line says so in as many words, and the descriptors are already captured
+above it. That is the whole reason they are captured before the device is asked
+anything.
+
+If the round-trip then completes normally, nothing is on fire: record it, and
+fixing `recover`'s check becomes a code task done at leisure with the real
+descriptor in hand. If it does *not* complete, you are in abort plan **C** with
+`recover` unavailable — which is the scenario worth having read about in
+advance.
+
+---
+
+## Afterwards, whatever happened
+
+1. **Check the daemon came back:**
+   ```
+   systemctl --user is-active openrazer-daemon
+   ```
+   razerfw restarts it in a `finally`, so this should already be true.
+2. **Copy the observations into `docs/hardware-notes.md`.** This is the
+   deliverable. It is the project's **first sustained on-the-wire observation**
+   of the flash protocol, and every claim it touches either graduates from
+   "inferred" to "confirmed" or gets corrected.
+3. **Update what it settles:**
+   - `bootloader_usb_id` in `src/razerfw/index/devices.yaml` — currently `null`
+     precisely because `1532:110E` was vendor-declared and never observed. If it
+     enumerated, it is no longer a claim.
+   - The confidence labels in `docs/re/ornata-v3-x-updater.md` for anything
+     observed.
+   - R1, R4 and R5 in `docs/re/ornata-conformance-review.md`.
+   - The open question in CLAUDE.md about whether `EnterDeviceMode` sets a
+     sticky "update pending" state. **A clean round-trip answers it: no.** That
+     is the single assumption D2's safety case rested on, and closing it is
+     worth more than anything else in the run.
+4. **Do not proceed to D3 on the strength of a good result.** A successful
+   round-trip makes a flash better-informed, not authorised. It is a separate
+   conversation, and it should be informed by what this actually observed rather
+   than by relief that it worked.
+
+---
+
+## The assumption underneath all of this
+
+The round-trip is safer than a flash because the application firmware is never
+touched, so there is always somewhere valid to jump back to. **That argument
+assumes `EnterDeviceMode` does not itself invalidate the application image.**
+Some bootloaders set a sticky "update pending" flag on entry and refuse to
+return until a program completes; on such a device, entry is already the
+irreversible step and this buys nothing a flash would not.
+
+Nothing in the reverse engineering tells us which kind this is, because Razer's
+updater never enters the bootloader without going on to flash — its code cannot
+distinguish the two behaviours. This is stated here, at the end, so it is the
+last thing read before the command is typed rather than something discovered
+afterwards.
