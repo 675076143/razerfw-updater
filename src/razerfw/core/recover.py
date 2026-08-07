@@ -136,10 +136,21 @@ def _recover_locked(
     # declares the same 90-byte control report the application does.
     device = verify_interface(device)
     if not device.control_verified:
+        # `verify_interface` collapses two different outcomes into the same
+        # unchanged, unverified device (see `core/access.py`'s
+        # `verify_control_interface`): the descriptor was read and does not
+        # declare the control report, or nothing could read the descriptor at
+        # all (unreachable device, a permission problem, `TransportError`).
+        # From here those are indistinguishable, and the refusal is correct
+        # either way -- an unread descriptor is exactly as unverified as a bad
+        # one -- so the message must not claim the descriptor was read. "An
+        # unverified usbfs device means 'nobody looked', not 'it failed'."
         raise RecoverError(
-            f"{device.usb_id}: its report descriptor does not declare the "
-            "standard 90-byte control report, so this is not a control "
-            "interface; refusing to write to it"
+            f"{device.usb_id}: could not be verified as declaring the "
+            "standard 90-byte control report -- either its report descriptor "
+            "does not declare one, or nothing could read the descriptor at "
+            "all -- so this is not a confirmed control interface; refusing "
+            "to write to it either way"
         )
 
     driver = open_driver(device, _bootloader_entry_stub(index))
