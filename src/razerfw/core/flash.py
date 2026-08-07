@@ -86,6 +86,20 @@ def _timed(action, monotonic):
     return result, (monotonic() - started) * 1000.0
 
 
+def _summarise(label: str, durations_ms: list[float], retries: int) -> str:
+    """One line per walk: how many, how slow, and how often we had to ask twice.
+
+    Individual retry lines (from `_with_retries`) say which chunk struggled;
+    this says whether the walk as a whole was healthy -- the shape R2 actually
+    needs, rather than 309 lines nobody reads.
+    """
+    return (
+        f"{label}: {len(durations_ms)} commands, "
+        f"min {min(durations_ms):.0f} ms, max {max(durations_ms):.0f} ms, "
+        f"mean {sum(durations_ms) / len(durations_ms):.0f} ms, {retries} retries"
+    )
+
+
 def write_image(
     driver,
     image: bytes,
@@ -116,17 +130,32 @@ def write_image(
         f"-> ok in {erase_ms:.0f} ms",
     )
 
+    program_ms: list[float] = []
+    program_retries = 0
     for index, (address, payload) in enumerate(chunks, start=1):
-        _program_with_retries(driver, address, payload, observe)
+        retries, elapsed = _timed(
+            lambda: _program_with_retries(driver, address, payload, observe),  # noqa: B023
+            monotonic,
+        )
+        program_ms.append(elapsed)
+        program_retries += retries
         if progress is not None:
             progress(index, total)
+    _observe_safely(observe, _summarise("program walk", program_ms, program_retries))
 
+    verify_ms: list[float] = []
+    verify_retries = 0
     for address, payload in chunks:
-        read_back, _retries = _with_retries(
-            lambda: driver.verify_region(address, len(payload)),  # noqa: B023
-            f"reading back {address:#010x}",
-            observe,
+        (read_back, retries), elapsed = _timed(
+            lambda: _with_retries(  # noqa: B023
+                lambda: driver.verify_region(address, len(payload)),  # noqa: B023
+                f"reading back {address:#010x}",
+                observe,
+            ),
+            monotonic,
         )
+        verify_ms.append(elapsed)
+        verify_retries += retries
         # A *mismatch* is not retried, unlike a failed read-back. The vendor
         # draws the same line: it retries `VerifyFW` on a bad status, then does
         # a byte-for-byte compare whose result is final. A device that answered
@@ -137,6 +166,7 @@ def write_image(
                 f"verify mismatch at {address:#010x}: the device did not store "
                 "what we wrote"
             )
+    _observe_safely(observe, _summarise("verify walk", verify_ms, verify_retries))
 
     _, exit_ms = _timed(driver.exit_bootloader, monotonic)
     _observe_safely(observe, f"DFUExit -> returned in {exit_ms:.0f} ms (status is never a gate)")

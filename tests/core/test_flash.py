@@ -200,6 +200,23 @@ def test_every_retry_is_recorded_individually():
     assert "0x00002000" in retry_lines[0]
 
 
+def test_each_walk_ends_with_a_summary_of_command_durations():
+    """618 individual lines is a record nobody reads. The summary is what turns
+    the run into an answer about R2 rather than a wall of hex."""
+    clock = _FakeClock(step=0.002)
+    driver = RecordingDriver()
+    lines = []
+
+    write_image(driver, IMAGE, START, observe=lines.append, monotonic=clock)
+
+    joined = "\n".join(lines)
+    assert "program walk:" in joined
+    assert "verify walk:" in joined
+    assert "309 commands" in joined
+    assert "min" in joined and "max" in joined and "mean" in joined
+    assert "0 retries" in joined
+
+
 def test_a_broken_observer_cannot_abort_the_flash():
     """`Recorder.note` ends in `print(..., flush=True)`, and `Recorder` exists
     precisely because a flash may lose the terminal it was started from --
