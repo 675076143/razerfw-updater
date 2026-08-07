@@ -124,6 +124,10 @@ devices:
             source: resource
             transport: usb
             encoding: intel_hex_lines   # DockFWLine0..DockFWLine2957, one Intel-HEX line each
+            # StartAddr/EndAddr = 0x00010000..0x0001B8B0, image 47,280 bytes.
+            # Confirmed in docs/re/deathadder-v2-x-updater.md: the assembled
+            # image satisfies len == EndAddr - StartAddr exactly.
+            start_address: "0x00010000"
             line_key: "DockFWLine"
             count_key: "DockFWLineNum"  # 2958 -- a LINE count, not a byte size
             sha256: "48fec022f4efcc22235270dc295cc7c5757a57e701187dc1b0f5f908891c7447"
@@ -204,6 +208,9 @@ devices:
             source: resource
             transport: usb
             encoding: intel_hex_lines   # Dev2FWLine0..Dev2FWLine1236, one Intel-HEX line each
+            # StartAddr/EndAddr = 0x00002000..0x00006D18, image 19,736 bytes.
+            # Confirmed in docs/re/ornata-v3-x-updater.md by the same identity.
+            start_address: "0x00002000"
             line_key: "Dev2FWLine"
             count_key: "Dev2FWLineNum"  # 1237 -- a LINE count, not a byte size
             sha256: "abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a"

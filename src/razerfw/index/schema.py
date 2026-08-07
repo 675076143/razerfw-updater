@@ -219,6 +219,50 @@ _ALL_ENCODING_FIELDS = frozenset(
     field for fields in _ENCODING_FIELDS.values() for field in fields
 )
 
+#: Encodings that describe an image loaded at an absolute address, and so must
+#: say where. `DFUErase` and `DFUProgram` both take absolute addresses, and
+#: razerfw's Python path does not reproduce the resource extraction, so it
+#: cannot recover the base from the blob itself -- without this, an entry passes
+#: every other validation and is still unflashable.
+#:
+#: `concat_sectors` is deliberately absent. That is the BlackShark's Airoha
+#: path, which is unreversed, so whether it takes a host-supplied load address
+#: is unknown. Requiring the field there would mean inventing a value.
+_ENCODINGS_NEEDING_START_ADDRESS = frozenset({BlobEncoding.INTEL_HEX_LINES})
+
+
+def _start_address(raw: dict, path: Path, where: str, encoding: BlobEncoding) -> int | None:
+    """Parse a blob's load address: a quoted, 0x-prefixed hex string.
+
+    Quoted and prefixed for the same reason as `transaction_id`, and with a
+    sharper consequence: PyYAML resolves an unquoted `0x2000` to the int 8192,
+    and a bare `"2000"` reads as hex 0x2000 or decimal 2000 depending on who is
+    guessing. A wrong base here is an erase at the wrong address.
+    """
+    value = raw.get("start_address")
+    if value is None:
+        if encoding in _ENCODINGS_NEEDING_START_ADDRESS:
+            raise IndexError_(
+                f"{path}: {where}: encoding {encoding.value!r} requires a "
+                'start_address (a quoted, 0x-prefixed hex address like "0x2000") '
+                "-- the flash commands take absolute addresses"
+            )
+        return None
+    malformed = (
+        f"{path}: {where}: malformed start_address {value!r}, expected a "
+        'quoted, 0x-prefixed hex address like "0x2000"'
+    )
+    # bool before int: bool subclasses int and would otherwise be mis-reported.
+    if isinstance(value, (bool, list, dict)) or isinstance(value, int):
+        raise IndexError_(malformed)
+    text = str(value)
+    if not text.lower().startswith("0x"):
+        raise IndexError_(malformed)
+    try:
+        return int(text, 16)
+    except ValueError as exc:
+        raise IndexError_(malformed) from exc
+
 
 @dataclass(frozen=True)
 class Blob:
@@ -231,6 +275,10 @@ class Blob:
     transport: BlobTransport = BlobTransport.USB
     path: str | None = None            # required when source is SFX
     encoding: BlobEncoding | None = None  # required when source is RESOURCE
+    #: Absolute address the assembled image loads at. Required for encodings in
+    #: `_ENCODINGS_NEEDING_START_ADDRESS`; None elsewhere. The flash path must
+    #: refuse to write a blob without one rather than assuming a base.
+    start_address: int | None = None
     size_key: str | None = None        # required when encoding is CONCAT_SECTORS
     sector_key: str | None = None      # required when encoding is CONCAT_SECTORS
     line_key: str | None = None        # required when encoding is INTEL_HEX_LINES
@@ -420,11 +468,21 @@ class Index:
                     f"field {field!r} (it takes: {', '.join(required)})"
                 )
 
+        # Encoding-specific fields first, deliberately. If a blob is missing
+        # both `line_key` and `start_address`, "missing required field
+        # 'line_key'" is the more useful message -- it says the entry was
+        # written against the wrong encoding, which is the root cause. Keyword
+        # arguments evaluate left to right, so this ordering is load-bearing
+        # rather than cosmetic.
+        encoding_fields = {
+            field: _require_str(b, field, path, where) for field in required
+        }
         return Blob(
             role=role,
             sha256=sha256,
             source=source,
             transport=transport,
             encoding=encoding,
-            **{field: _require_str(b, field, path, where) for field in required},
+            start_address=_start_address(b, path, where, encoding),
+            **encoding_fields,
         )

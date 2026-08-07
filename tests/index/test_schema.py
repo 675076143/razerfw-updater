@@ -377,6 +377,7 @@ def test_intel_hex_lines_blob_parses(tmp_path):
         '            encoding: intel_hex_lines\n'
         '            line_key: "DockFWLine"\n'
         '            count_key: "DockFWLineNum"\n'
+        '            start_address: "0x00010000"\n'
         '            sha256: "' + "cc" * 32 + '"\n',
     )
     blob = index.devices[0].firmware[0].blobs[0]
@@ -384,6 +385,7 @@ def test_intel_hex_lines_blob_parses(tmp_path):
     assert blob.encoding is BlobEncoding.INTEL_HEX_LINES
     assert blob.line_key == "DockFWLine"
     assert blob.count_key == "DockFWLineNum"
+    assert blob.start_address == 0x00010000
     assert blob.path is None
     assert blob.size_key is None and blob.sector_key is None and blob.key is None
 
@@ -661,3 +663,73 @@ def test_validates_transaction_id_even_when_the_driver_does_not_require_it(tmp_p
     body = _MINIMAL.format(tid='"zz"').replace("driver: standard", "driver: kraken")
     with pytest.raises(IndexError_, match="malformed transaction_id"):
         Index.load(_write(tmp_path, body))
+
+
+# --- start_address: where a flashable image loads ---
+
+_HEX_BLOB = """
+schema_version: 1
+devices:
+  - name: "T"
+    usb_id: "1532:0001"
+    driver: ornata
+    trust: untested
+    firmware:
+      - version: "1.0"
+        url: "https://example.invalid/x.exe"
+        sha256: "{sha}"
+        blobs:
+          - role: keyboard
+            sha256: "{sha}"
+            source: resource
+            transport: usb
+            encoding: intel_hex_lines
+            line_key: "Dev2FWLine"
+            count_key: "Dev2FWLineNum"
+{extra}
+"""
+
+_SHA = "a" * 64
+
+
+def _hex_blob_index(tmp_path, extra=""):
+    p = tmp_path / "d.yaml"
+    p.write_text(_HEX_BLOB.format(sha=_SHA, extra=extra))
+    return Index.load(p)
+
+
+def test_intel_hex_blob_requires_a_start_address(tmp_path):
+    """DFUErase and DFUProgram take absolute addresses. Without this the entry
+    passes every other validation and is still unflashable -- the flasher would
+    have nowhere to put the image."""
+    with pytest.raises(IndexError_, match="start_address"):
+        _hex_blob_index(tmp_path)
+
+
+def test_start_address_parses_as_hex(tmp_path):
+    index = _hex_blob_index(tmp_path, '            start_address: "0x2000"')
+    assert index.devices[0].latest.blobs[0].start_address == 0x2000
+
+
+def test_start_address_must_be_quoted_and_0x_prefixed(tmp_path):
+    """Same trap as transaction_id: PyYAML resolves an unquoted 0x2000 to the
+    int 8192 and a bare "2000" is ambiguous between hex and decimal. Requiring
+    the prefix in quoted text keeps the base out of the parser's hands -- and a
+    wrong base here is an erase at the wrong address."""
+    with pytest.raises(IndexError_, match="start_address"):
+        _hex_blob_index(tmp_path, "            start_address: 0x2000")
+
+
+def test_concat_sectors_blob_does_not_require_a_start_address(tmp_path):
+    """The BlackShark's Airoha flash protocol is unreversed, so we do not know
+    whether it takes a host-supplied load address. Requiring the field there
+    would mean inventing one."""
+    yaml = _HEX_BLOB.format(sha=_SHA, extra="").replace(
+        "encoding: intel_hex_lines", "encoding: concat_sectors"
+    ).replace(
+        '            line_key: "Dev2FWLine"\n            count_key: "Dev2FWLineNum"',
+        '            size_key: "S"\n            sector_key: "K"',
+    )
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml)
+    assert Index.load(p).devices[0].latest.blobs[0].start_address is None
