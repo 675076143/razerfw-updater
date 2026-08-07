@@ -172,10 +172,30 @@ Two further consequences worth carrying:
   keyboard whose firmware sometimes needs longer would show the same silent
   `v0.0`, and nobody would notice, because `v0.0` is plausible.
 
-Still open: **the actual minimum wait.** 600 µs fails ~34% and 31 ms is 0/40, so
-the true threshold is somewhere between and a 31 ms tier could be a 50× overshoot.
-`tools/ornata_zero_probe.py --sweep` walks the ladder
-600 µs → 1 → 2 → 4 → 8 → 16 → 31 ms and is what an upstream report needs.
+### The threshold: between 1 ms and 2 ms
+
+`tools/ornata_zero_probe.py --sweep`, n = 40 per wait, round-robin, on the
+control interface:
+
+| wait | busy `0x01` | ok `0x02` | busy rate |
+|---:|---:|---:|---:|
+| 600 µs | 12 | 28 | **30 %** |
+| 1 ms | 5 | 35 | **12 %** |
+| 2 ms | 0 | 40 | 0 % |
+| 4 ms | 0 | 40 | 0 % |
+| 8 ms | 0 | 40 | 0 % |
+| 16 ms | 0 | 40 | 0 % |
+| 31 ms | 0 | 40 | 0 % |
+
+Cleanly monotonic, which is what a "the device needs longer to prepare the
+answer" story predicts and what a contention or addressing story would not.
+**This keyboard needs roughly 3× the 600 µs OpenRazer gives every keyboard.**
+
+⚠ **`0/40` is not `0%`.** By the rule of three, zero failures in 40 samples only
+bounds the true rate below about **7.5 %** at 95 % confidence. So 2 ms is
+"clean as far as this test can see", not proven safe, and an upstream wait tier
+should carry margin rather than sit on the observed edge. See the patch for the
+value chosen and why.
 
 > Earlier note, kept because its reasoning still holds: the defect is **not
 > sysfs-specific** — it reaches D-Bus too, because the daemon's `getFirmware`
@@ -301,8 +321,7 @@ cause was identifiable — it is what tells `status 0x01 BUSY` apart from
 
 `--sweep` walks a wait ladder (600 µs → 1 → 2 → 4 → 8 → 16 → 31 ms) on the
 control interface, to find the shortest wait this device answers reliably at.
-**Not yet run** — that number is what an upstream wait-tier patch needs, since
-31 ms could be a 50× overshoot.
+Run 2026-08-07; results in "The threshold" above.
 
 Both modes send `command_class 0x00` / `command_id 0x81` and nothing else,
 asserted in-line so the restriction is auditable rather than merely intended.

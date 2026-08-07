@@ -35,10 +35,14 @@ see the delay-tier note below.
   standard-protocol device is an index entry with zero code changes *provided it
   needs no more than the 31 ms inter-report delay*. OpenRazer defines four tiers
   (600 µs / 31 ms / 59.9 ms Viper / 400 ms Atheris) and `_DELAY_S` is a flat
-  31 ms, which **covers the 600 µs tier too** — keyboards are on 600 µs and read
-  fine, because waiting past a device's minimum costs latency, not correctness.
-  Only a device needing *more* than 31 ms (Viper, Atheris) forces `_DELAY_S` to
-  become per-device.
+  31 ms, which covers the shorter tiers too, because waiting past a device's
+  minimum costs latency, not correctness. Only a device needing *more* than 31 ms
+  (Viper, Atheris) forces `_DELAY_S` to become per-device.
+  ⚠ **This generosity turned out to be load-bearing, not merely tidy.** The
+  Ornata V3 X needs **~2 ms**, not the 600 µs OpenRazer assigns every keyboard —
+  measured by sweep, 2026-08-07. Had `_DELAY_S` been "optimised" to match
+  OpenRazer's per-family tiers, razerfw would have inherited its `v0.0` bug. So
+  read "keyboards are on 600 µs" as *what OpenRazer believes*, not as fact.
 - **Detection** — `detect_devices` identifies the control interface from each
   hidraw node's **HID report descriptor** (a 90-byte vendor Feature item). The
   old lexicographic pick chose `hidraw10` on the five-interface mouse, an
@@ -327,11 +331,6 @@ Keep this list current. Answering these changes the design.
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
   completely different transport from the hidraw path razerfw has today.
-- **What is the Ornata V3 X's minimum inter-report wait?** The cause of the
-  `v0.0` reads is settled (below); the remaining unknown is the actual threshold.
-  600 µs fails ~34% and 31 ms is 0/40, so a 31 ms tier could be a 50× overshoot.
-  `tools/ornata_zero_probe.py --sweep` walks the ladder and is what an upstream
-  OpenRazer patch needs. Read-only; needs root.
 - **Does a device that failed *mid-program* still answer `0x10`/`0x80`?** This is
   now the highest-value unknown, and only a real failed flash can settle it. It
   decides whether the recovery path below is a genuine safety net or covers only
@@ -349,8 +348,11 @@ Keep this list current. Answering these changes the design.
   (`RAZER_CMD_BUSY`): the device has not prepared the answer, and OpenRazer
   deliberately treats BUSY as success, then formats a zeroed buffer. ⚠ The busy
   reply carries `data_size = 2`, so `StandardDriver`'s `data_size` guard does
-  **not** catch it — only its strict `status == 0x02` check does. Likely not
-  V3-X-specific: 600 µs is OpenRazer's default for nearly every keyboard. See
+  **not** catch it — only its strict `status == 0x02` check does. A wait sweep
+  puts the threshold **between 1 ms and 2 ms** (600 µs → 30% busy, 1 ms → 12%,
+  2 ms and above → 0/40), so this keyboard needs ~3× the wait OpenRazer gives
+  every keyboard. Likely not V3-X-specific. Report and patch:
+  `docs/upstream/openrazer-ornata-v3-x-busy.md`; detail in
   `docs/known-issues.md`.
 - **What `DFUAbort` and `DeviceReset` do — and whether a bootloader-stranded
   device can be recovered.** Settled 2026-08-07 by a full static pass over the
