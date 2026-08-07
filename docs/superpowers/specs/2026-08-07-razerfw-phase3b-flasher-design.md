@@ -1,10 +1,10 @@
 # razerfw Phase 3b — The Flasher, Recovery First
 
 **Date:** 2026-08-07
-**Status:** **D1 approved** by the maintainer (2026-08-07); Stages 0, 1 and 2 are
-implemented. **D2 and D3 are not approved**, so no razerfw code has been run
-against hardware and none may be — see "The constraint-7 decision". An agent may
-not infer D2 from D1 having been taken, nor from Stage 3 passing.
+**Status:** **D1 approved** (2026-08-07); Stages 0–3 done. **D2 approved by the
+maintainer (2026-08-07)** — the round-trip only, operator-run per
+`docs/ornata-d2-runbook.md`; not yet executed. **D3 is not approved** and may
+not be inferred from D2 — see "The constraint-7 decision".
 **Parent spec:** `2026-07-24-razer-firmware-updater-design.md`
 **Predecessor:** `2026-08-06-razerfw-phase3a-mouse-static-re-design.md`
 
@@ -130,10 +130,12 @@ The decision has three parts, and they can be taken separately:
 "Stages 0–2" below touches hardware. **D1 was taken on 2026-08-07 and Stages
 0–2 are done.**
 
-D2 and D3 are the maintainer's alone, and **neither has been taken.** The
-spec's recommendation is: take D1 now, take D2 only after the Stage 3 review
-gate below, and treat D3 as a separate conversation informed by what D2 actually
-observed.
+D2 and D3 are the maintainer's alone. **D2 was taken on 2026-08-07**, after the
+Stage 3 gate closed and R3 settled — exactly the ordering recommended below.
+The operator procedure is `docs/ornata-d2-runbook.md`. **D3 has not been
+taken** and remains a separate conversation informed by what D2 actually
+observes; taking D2 did, however, include accepting `recover --confirm
+--allow-untested` as the response to a stranded round-trip, per the abort plan.
 
 **What stays forbidden regardless:**
 
@@ -444,8 +446,9 @@ which is the answer to whether the gate was worth the delay.
 
 ## Stage 4 — The round-trip (**requires D2**)
 
-**Status: the command is implemented and tested under D1 (2026-08-07); D2 has
-not been taken and it has never been run against hardware.** Writing it needed
+**Status: the command is implemented and tested under D1 (2026-08-07); D2 was
+taken 2026-08-07 (`docs/ornata-d2-runbook.md` is the operator procedure) but
+the command has not yet been run against hardware.** Writing it needed
 no decision — D1 covers implementation — and having it written *before* the
 decision is the same ordering that put `recover` before the flasher and the
 abort plan before the incident: the choice is made with the code in front of

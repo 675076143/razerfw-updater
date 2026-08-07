@@ -2,6 +2,11 @@
 
 Firmware is cached outside the repo (default ~/.cache/razerfw) and never
 committed. A checksum mismatch is a hard failure with no override (CLAUDE.md).
+
+`DEFAULT_CACHE` is re-exported from `fetch/cache.py`, which decides where that
+is -- under `sudo` it is the *invoking* user's cache, not root's, so the copy a
+rehearsal verifies is the copy a flash writes. Existing callers import it from
+here, so it stays importable from here.
 """
 
 from __future__ import annotations
@@ -13,9 +18,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
+from razerfw.fetch.cache import DEFAULT_CACHE, check_owner, restore_owner
 from razerfw.fetch.errors import ChecksumMismatch
 
-DEFAULT_CACHE = Path.home() / ".cache" / "razerfw"
+__all__ = ["DEFAULT_CACHE", "download_firmware"]
+
 _CHUNK = 65536
 
 #: An opener takes a URL and returns a readable binary stream.
@@ -34,7 +41,9 @@ def download_firmware(
 ) -> Path:
     """Return the path to the cached, checksum-verified .exe, downloading if needed."""
     expected = expected_sha256.lower()
+    check_owner(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    restore_owner(cache_dir)
     final = cache_dir / f"{expected}.exe"
 
     if final.exists() and _sha256(final) == expected:
@@ -54,6 +63,7 @@ def download_firmware(
         )
 
     os.replace(tmp, final)
+    restore_owner(final)
     return final
 
 

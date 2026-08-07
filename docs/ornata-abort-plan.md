@@ -39,11 +39,17 @@ get worse.
 
 1. **A second keyboard is plugged in and works.** Test it by typing into a
    terminal, not by assuming.
-2. **The image is on disk and verified.** `razerfw update` re-verifies before
+2. **The image is on disk and verified.** Every write command re-verifies before
    entry, but do it separately first so a broken download is discovered now:
    ```
    .venv/bin/razerfw extract 1532:02a2
    ```
+   Run it **as yourself, not under sudo** — and note this only became worth
+   saying on 2026-08-07. Before then `Path.home()` under sudo meant root had a
+   separate cache, so this step verified a *different copy* from the one a flash
+   would use, and could not catch the thing it exists to catch. The cache now
+   resolves to the invoking user's home via `SUDO_USER`, so what you verify here
+   is what gets written.
 3. **A kernel log is streaming in a visible window.** This is the best signal
    you have for what the USB bus is actually doing:
    ```

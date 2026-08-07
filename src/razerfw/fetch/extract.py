@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from razerfw.fetch.cache import check_owner, restore_owner
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
 from razerfw.index.schema import Blob, BlobSource
 
@@ -58,6 +59,7 @@ def _materialise_resource(dest_dir: Path, blob: Blob) -> Path:
     # with what we generate.
     path = dest_dir / f"razerfw-{blob.role}.bin"
     path.write_bytes(image)
+    restore_owner(path)
     return path
 
 
@@ -100,5 +102,9 @@ def extract_firmware(
     runner: Runner = _default_runner,
 ) -> list[tuple[Blob, Path]]:
     """Unpack exe_path into dest_dir and return each (blob, verified path)."""
+    check_owner(dest_dir)
     runner(exe_path, dest_dir)
+    # The unpack creates a whole tree; hand it back before anything is written
+    # into it, so a later unprivileged run is not locked out of its own cache.
+    restore_owner(dest_dir)
     return [(blob, verify_blob(dest_dir, blob)) for blob in blobs]

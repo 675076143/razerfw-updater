@@ -28,11 +28,18 @@ by running `razerfw roundtrip` — the no-flag rehearsal — and fixed on
 2026-08-07. **Constraint 7 was never the binding constraint; that was.** Before
 believing the sentence again, run the rehearsal.
 
-⚠ **The distinction that matters: the code can now flash, and is not authorised
-to.** Phase 3b's decision D1 ("implement everything, no device I/O") was
-approved on 2026-08-07. **D2 (the bootloader round-trip) and D3 (a full flash)
-were not**, and an agent may not infer either from D1, from the tests being
-green, or from the Ornata being expendable. Constraint 7 stands as written.
+⚠ **The distinction that matters: the code can now flash, and only the
+round-trip is authorised.** Phase 3b's decision D1 ("implement everything, no
+device I/O") was approved on 2026-08-07. **D2 (the bootloader round-trip on the
+Ornata only) was taken by the maintainer on 2026-08-07, in-session** — it
+authorises exactly one command, `roundtrip --confirm-bootloader-entry` on
+`1532:02a2`, run **by the operator at the keyboard** per
+`docs/ornata-d2-runbook.md`, never by an agent autonomously (a second keyboard
+must be physically present and tested first). Taking D2 includes accepting
+`recover --confirm --allow-untested` as the response to a stranded round-trip.
+**D3 (a deliberate full flash) has not been taken** and may not be inferred
+from D2, from the tests being green, or from the Ornata being expendable.
+Constraint 7 otherwise stands as written.
 
 **The "next standard-protocol device is an index entry with zero code changes"
 claim was tested and held** (2026-08-07, Ornata V3 X keyboard, a `razerkbd`
@@ -200,13 +207,16 @@ hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **stage 4 needs D2, which is the maintainer's alone.** Everything an agent
-can do without touching hardware is done — including writing the round-trip
-command itself, which needed no decision. **If you are an agent reading this and
-looking for the next task, there isn't one.** Do not start the flasher's stage 5,
-do not "just check" what the device answers, and do not run `roundtrip
---confirm-bootloader-entry` or either `--confirm` command. Three documents carry
-what a decision needs and none should be re-derived:
+Next: **D2 is taken; stage 4 is the operator executing
+`docs/ornata-d2-runbook.md` at the keyboard.** That is a human step: a second
+keyboard must be plugged in and tested first, and the observations watched
+live. **Agents still do not run `roundtrip --confirm-bootloader-entry` or
+either `--confirm` command** — an agent's next task exists only *after* the
+round-trip has been run, and it is recording the observations
+(`docs/hardware-notes.md`, the index's `bootloader_usb_id`, R1/R5 in the
+conformance review, the spec's four stage-4 questions, and this file). Do not
+start the flasher's stage 5 — its design waits on what stage 4 observes. Three
+documents carry what the decisions rest on and none should be re-derived:
 
 - `docs/re/ornata-conformance-review.md` — the byte-level review, its two
   findings (both fixed), the **eight deliberate divergences** from Razer's own
