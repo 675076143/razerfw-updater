@@ -56,6 +56,13 @@ def _open_driver(device: DetectedDevice, entry: IndexEntry):
     return open_driver(device, entry)
 
 
+def _verify_control_interface(device: DetectedDevice) -> DetectedDevice:
+    """Default verifier. Imported lazily to keep this module hardware-free."""
+    from razerfw.core.access import verify_control_interface
+
+    return verify_control_interface(device)
+
+
 def run_recover(
     index: Index,
     *,
@@ -64,6 +71,7 @@ def run_recover(
     cache_dir: Path = DEFAULT_CACHE,
     detect: Callable[[], list[DetectedDevice]] | None = None,
     open_driver: Callable[[DetectedDevice, IndexEntry], object] = _open_driver,
+    verify_interface: Callable[[DetectedDevice], DetectedDevice] = _verify_control_interface,
     download=download_firmware,
     extract=extract_firmware,
     stop=stop_daemon,
@@ -91,6 +99,7 @@ def run_recover(
         return _recover_locked(
             index, allow_untested=allow_untested, confirm=confirm,
             cache_dir=cache_dir, detect=detect, open_driver=open_driver,
+            verify_interface=verify_interface,
             download=download, extract=extract, stop=stop, start=start,
             wait=wait, progress=progress,
         )
@@ -104,6 +113,7 @@ def _recover_locked(
     cache_dir: Path,
     detect: Callable[[], list[DetectedDevice]],
     open_driver: Callable[[DetectedDevice, IndexEntry], object],
+    verify_interface: Callable[[DetectedDevice], DetectedDevice],
     download,
     extract,
     stop,
@@ -118,10 +128,18 @@ def _recover_locked(
             "no device is in bootloader mode; `recover` only re-drives a device "
             "that is already there and cannot put one into it"
         )
+    # Settle the flag before acting on it. Detection's usbfs sweep is
+    # deliberately passive -- it opens nothing -- so a bootloader-mode device
+    # always arrives False, and refusing on that basis would refuse the very
+    # device this command exists to rescue. `verify_control_interface` sends one
+    # standard GET_DESCRIPTOR; the usbfs round-trip confirmed the bootloader
+    # declares the same 90-byte control report the application does.
+    device = verify_interface(device)
     if not device.control_verified:
         raise RecoverError(
-            f"{device.usb_id}: the control interface was guessed, not identified "
-            "from its report descriptor; refusing to write to it"
+            f"{device.usb_id}: its report descriptor does not declare the "
+            "standard 90-byte control report, so this is not a control "
+            "interface; refusing to write to it"
         )
 
     driver = open_driver(device, _bootloader_entry_stub(index))

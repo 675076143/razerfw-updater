@@ -6,6 +6,7 @@ could leave the device worse than it found it.
 """
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -159,9 +160,47 @@ def test_refuses_when_the_bootloader_reports_an_unindexed_pid(tmp_path):
 
 
 def test_refuses_an_unverified_control_interface(tmp_path):
-    """Safety invariant: a guessed interface is never a write target."""
+    """Safety invariant: a guessed interface is never a write target. This
+    device has no usbfs handle, so the default verifier is a no-op and the
+    flag stays False -- exercising the refusal without any device I/O."""
     kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x110E, verified=False)])
     with pytest.raises(RecoverError, match="control interface"):
+        run_recover(**kwargs)
+
+
+def test_a_usbfs_bootloader_is_verified_over_ep0_rather_than_refused(tmp_path):
+    """Detection's usbfs sweep is passive -- it opens nothing -- so a
+    bootloader-mode device always arrives control_verified=False. Refusing on
+    that basis makes `recover` refuse the very device it exists to rescue,
+    which the usbfs round-trip showed it would otherwise accept: the
+    bootloader's descriptor declares the same 90-byte control report the
+    application does."""
+    bootloader = DetectedDevice(
+        vendor_id=0x1532, product_id=0x110E, name="Razer device (no hidraw node)",
+        hidraw_path=None, control_verified=False, usbfs=object(),
+    )
+    kwargs, _driver, _calls = harness(tmp_path, bus=[bootloader], confirm=False)
+    # Stands in for core/access.py's verify_control_interface: one GET_DESCRIPTOR.
+    kwargs["verify_interface"] = lambda d: replace(d, control_verified=True)
+
+    result = run_recover(**kwargs)
+
+    assert not result.flashed  # dry run
+    assert "guessed" not in result.message
+
+
+def test_a_bootloader_that_fails_verification_is_still_refused(tmp_path):
+    """The check is not being removed, it is being made real. A device whose
+    descriptor genuinely does not declare the control report must not be
+    written to."""
+    bootloader = DetectedDevice(
+        vendor_id=0x1532, product_id=0x110E, name="Razer device (no hidraw node)",
+        hidraw_path=None, control_verified=False, usbfs=object(),
+    )
+    kwargs, _driver, _calls = harness(tmp_path, bus=[bootloader], confirm=False)
+    kwargs["verify_interface"] = lambda d: d  # verification did not settle it
+
+    with pytest.raises(RecoverError, match="report descriptor"):
         run_recover(**kwargs)
 
 
