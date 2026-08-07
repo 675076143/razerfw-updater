@@ -112,6 +112,14 @@ PACKET_LENGTH = 64
 #: guess. Erase only: `DFUProgram` and `DFUVerify` keep the vendor's attempt
 #: count, because 618 commands on a generous timeout is a slower flash for no
 #: evidenced benefit.
+#:
+#: ⚠ **Any test that drives `erase()` against a transport which never answers
+#: within a poll or two must inject `monotonic`.** Left at its real default,
+#: the poll spins on `time.monotonic()` for the full 5 s wall-clock -- measured
+#: at 1,386,235 iterations in 5.000 s with `sleep` faked to a no-op. This is not
+#: hypothetical: it is exactly the mistake commit `119f6d2` exists to undo, in
+#: this project's own test suite. See `_dfu_transact` for what `budget_s` does
+#: to the send/poll accounting.
 _ERASE_BUDGET_S = 5.0
 
 
@@ -189,6 +197,18 @@ class OrnataDriver(StandardDriver):
           a failure.
 
         `poll_attempts` is the vendor's per-command `getrepretry`.
+
+        `budget_s`, set only by `erase`, replaces `poll_attempts` with a
+        wall-clock deadline -- see `_ERASE_BUDGET_S`. ⚠ **That deadline is
+        computed once and shared across all `_SEND_ATTEMPTS` sends, not reset
+        per send.** In practice this means a device that stays BUSY spends the
+        whole budget inside the *first* send's poll loop; the second and third
+        sends still go out on the wire (each pays its own `_DFU_DELAY_S`
+        beforehand) but `_poll_slots` returns immediately for them, so nothing
+        ever reads a reply to them. The raised message's "failed after
+        `_SEND_ATTEMPTS` attempts" is therefore a count of sends transmitted,
+        not of sends that had any chance to be observed -- do not read it as
+        three genuine, independent tries.
         """
         request = RazerReport(
             command_class=COMMAND_CLASS_DFU,
@@ -303,7 +323,14 @@ class OrnataDriver(StandardDriver):
         return None
 
     def erase(self, start: int, end: int) -> None:
-        """Erase the flash region [start, end). Addresses are big-endian 32-bit."""
+        """Erase the flash region [start, end). Addresses are big-endian 32-bit.
+
+        ⚠ Polls against a wall clock (`_ERASE_BUDGET_S`), not an attempt count.
+        A test that calls this against a transport which never (or rarely)
+        answers must inject `monotonic` -- with the real one, a non-answering
+        transport burns a genuine 5 real seconds. See `_ERASE_BUDGET_S`'s
+        comment for the measurement and the precedent.
+        """
         arguments = start.to_bytes(4, "big") + end.to_bytes(4, "big")
         self._dfu_transact(
             COMMAND_ID_ERASE, data_size=8, arguments=arguments,

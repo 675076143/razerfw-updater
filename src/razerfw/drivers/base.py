@@ -36,8 +36,8 @@ class RazerDriver(ABC):
         self.transport = transport
         #: Injected so tests do not pay the real inter-report delay.
         self._sleep = sleep
-        #: Injected for the same reason, and so a wall-clock budget is testable
-        #: without one.
+        #: Injected so a wall-clock budget (e.g. `OrnataDriver._ERASE_BUDGET_S`)
+        #: can be driven by a fake clock in tests instead of the real one.
         self._monotonic = monotonic
         if transaction_id is not None:
             self.transaction_id = transaction_id

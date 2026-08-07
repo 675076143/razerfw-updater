@@ -245,10 +245,14 @@ def test_erase_still_gives_up_when_the_budget_runs_out():
 
 def test_commands_other_than_erase_keep_the_vendor_attempt_count():
     """618 program+verify commands on a generous timeout is a materially slower
-    flash for no evidenced benefit. Only erase diverges."""
-    clock = _FakeClock(step=0.001)
+    flash for no evidenced benefit. Only erase diverges.
+
+    No `monotonic` injected on purpose: `program` never passes `budget_s`, so
+    `_dfu_transact` never calls it -- a real clock here would be dead setup
+    that implies the opposite of what the test checks.
+    """
     transport = _BusyThenSucceeds(busy_replies=50, command_id=0x02)
-    driver = OrnataDriver(transport, sleep=lambda _s: None, monotonic=clock)
+    driver = OrnataDriver(transport, sleep=lambda _s: None)
 
     with pytest.raises(DriverError):
         driver.program(0x2000, b"\x00" * 64)
