@@ -2,7 +2,9 @@
 // standalone .NET `.resources` files, so phase-3a can hash what the updater
 // actually flashes (constraint 3: nothing is flashed whose sha256 is not indexed).
 //
-// Two vendor updaters, two completely different embeddings — hence two verbs:
+// Three vendor updaters and two genuinely different embeddings — concatenated
+// byte[] sectors, and Intel-HEX text lines — hence one verb per updater plus a
+// generic one, over two writers:
 //
 //   blackshark <BSUpdater.resources> <out-dir>      (default if no verb is given)
 //       Reproduces UpdateInfo.ParseFWFile from RazerHeadsetFirmwareUpdater.exe:
@@ -33,6 +35,18 @@
 //       nrfutil writes it) equals the SHA-256 of the extracted .bin.
 //       See docs/re/deathadder-v2-x-updater.md.
 //
+//   intelhex <.resources> <out-dir> <lineKey> <countKey> <outName>
+//       The Intel-HEX half of `deathadder`, with the resource key names supplied
+//       rather than hardcoded. Razer's CustomerFWU2Point5 host reuses one writer
+//       across products and only renames the keys: the DeathAdder's updater calls
+//       them "DockFWLine"/"DockFWLineNum", the Ornata V3 X's updater indexes them
+//       per device as "Dev<N>FWLine"/"Dev<N>FWLineNum". The assembly code is
+//       identical -- same BLVer != 1 / DevFWType == 2 branch, same 512-byte
+//       0xFF-filled blocks -- so `deathadder` now calls this with its own keys and
+//       there is exactly one copy of the writer to audit.
+//       Ornata V3 X: line/count keys "Dev2FWLine"/"Dev2FWLineNum" for PID 02A2
+//       ("Dev1..." is PID 0294, a variant this project has never seen).
+//
 //   list <any .resources>
 //       Dump every key with its type and, for byte[], length + sha256. Use this
 //       first when meeting a new updater.
@@ -45,16 +59,18 @@ using System.Security.Cryptography;
 
 string verb = "blackshark";
 string[] rest = args;
-if (args.Length > 0 && args[0] is "blackshark" or "deathadder" or "list")
+if (args.Length > 0 && args[0] is "blackshark" or "deathadder" or "intelhex" or "list")
 {
     verb = args[0];
     rest = args[1..];
 }
 
-if (verb == "list" ? rest.Length != 1 : rest.Length != 2)
+int wanted = verb switch { "list" => 1, "intelhex" => 5, _ => 2 };
+if (rest.Length != wanted)
 {
     Console.Error.WriteLine("usage: extract-resources [blackshark] <BSUpdater.resources> <out-dir>");
     Console.Error.WriteLine("       extract-resources deathadder <DeviceUpdater.resources> <out-dir>");
+    Console.Error.WriteLine("       extract-resources intelhex <.resources> <out-dir> <lineKey> <countKey> <outName>");
     Console.Error.WriteLine("       extract-resources list <any .resources>");
     return 2;
 }
@@ -95,7 +111,12 @@ if (verb == "list")
 
 string outDir = rest[1];
 Directory.CreateDirectory(outDir);
-return verb == "deathadder" ? DeathAdder() : BlackShark();
+return verb switch
+{
+    "deathadder" => DeathAdder(),
+    "intelhex" => IntelHex(rest[2], rest[3], rest[4], "image") ? 0 : 1,
+    _ => BlackShark(),
+};
 
 static string Sha256(byte[] data)
 {
@@ -176,24 +197,22 @@ int BlackShark()
     return exit;
 }
 
-// ---------------------------------------------------------------- DeathAdder --
+// ------------------------------------------------------------------ IntelHex --
 
-int DeathAdder()
+// Materialise one image stored as Intel-HEX *text lines* under "<lineKey>N" for
+// N in 0..<countKey>-1, exactly as CustomerFWU2Point5's
+// backgroundWorkerProcessFWData_DoWork writes it (BLVer != 1 / DevFWType == 2
+// branch: 512-byte blocks pre-filled 0xFF). Returns true if every oracle held.
+//
+// Shared by `deathadder` and `intelhex` because Razer ships one writer under
+// different resource key names -- see the header. Keep it that way: a second copy
+// is a second thing to audit, and the hashes it prints are what constraint 3
+// authorises a flasher to write.
+bool IntelHex(string lineKey, string countKey, string outName, string role)
 {
-    int exit = 0;
-
-    Console.WriteLine($"    ProductName={values.GetValueOrDefault("ProductName")}  " +
-                      $"Dock={values.GetValueOrDefault("DockVID")}:{values.GetValueOrDefault("DockPID")} " +
-                      $"DockBL={values.GetValueOrDefault("DockBLVID")}:{values.GetValueOrDefault("DockBLPID")} " +
-                      $"Mouse={values.GetValueOrDefault("MouseVID")}:{values.GetValueOrDefault("MousePID")}");
-    Console.WriteLine($"    DockNXPFWVer={values.GetValueOrDefault("DockNXPFWVer")}  " +
-                      $"MouseFWVer={values.GetValueOrDefault("MouseFWVer")}  " +
-                      $"MouseDfuNam={values.GetValueOrDefault("MouseDfuNam")}");
-
-    // --- receiver: Intel HEX text lines -> 0xFF-padded flat image ---------------
-    uint lineNum = Convert.ToUInt32(values["DockFWLineNum"]);
+    uint lineNum = Convert.ToUInt32(values[countKey]);
     int present = 0;
-    while (values.ContainsKey("DockFWLine" + present)) present++;
+    while (values.ContainsKey(lineKey + present)) present++;
 
     // Oracle part 1: independent Intel-HEX validation (per-record checksum, contiguity).
     bool checksumsOk = true, contiguous = true, first = true;
@@ -201,7 +220,7 @@ int DeathAdder()
     long dataBytes = 0;
     for (int i = 0; i < present && checksumsOk; i++)
     {
-        string s = (string)values["DockFWLine" + i]!;
+        string s = (string)values[lineKey + i]!;
         if (s.Length < 11 || s[0] != ':' || s.Length % 2 == 0) { checksumsOk = false; break; }
         int n = (s.Length - 1) / 2;
         var rec = new byte[n];
@@ -220,13 +239,13 @@ int DeathAdder()
             if (addr + rec[0] > maxAddr) maxAddr = addr + rec[0];
         }
     }
-    Console.WriteLine($"    DockFWLineNum={lineNum} present={present} match={lineNum == present}; " +
+    Console.WriteLine($"    {countKey}={lineNum} present={present} match={lineNum == present}; " +
                       $"hex checksums={(checksumsOk ? "valid" : "INVALID")} contiguous={contiguous} " +
                       $"span=0x{minAddr:X8}..0x{maxAddr:X8} dataBytes={dataBytes}");
 
     // Faithful reproduction of backgroundWorkerProcessFWData_DoWork's writer
-    // (DockDevType 4 / DockBLVer != 1 branch), 512-byte blocks pre-filled 0xFF.
-    byte[] dongleImage;
+    // (DevFWType 2 / BLVer != 1 branch), 512-byte blocks pre-filled 0xFF.
+    byte[] image;
     uint startAddr = 0, endAddr = 0;
     {
         using var ms = new MemoryStream();
@@ -237,7 +256,7 @@ int DeathAdder()
         bool beginSet = false;
         for (int i = 0; i < lineNum; i++)
         {
-            string text = (string)values["DockFWLine" + i]!;
+            string text = (string)values[lineKey + i]!;
             ushort lowAddr = Convert.ToUInt16(text.Substring(3, 4), 16);
             int type = Convert.ToInt32(text.Substring(7, 2), 16);
             int count = Convert.ToInt32(text.Substring(1, 2), 16);
@@ -279,16 +298,36 @@ int DeathAdder()
             }
         }
         if (pos > 0) ms.Write(block, 0, pos);
-        dongleImage = ms.ToArray();
+        image = ms.ToArray();
     }
 
     // Oracle part 2: with contiguous records the padded image must be exactly the span.
-    bool spanOk = dongleImage.LongLength == endAddr - startAddr;
-    bool dongleOk = checksumsOk && contiguous && spanOk && lineNum == present;
-    File.WriteAllBytes(Path.Combine(outDir, "FW.bin"), dongleImage);
-    Console.WriteLine($"IMG  {"receiver",-16} {"FW.bin",-20} {dongleImage.Length,10} bytes  sha256={Sha256(dongleImage)}" +
-                      $"  StartAddr=0x{startAddr:X8} EndAddr=0x{endAddr:X8}{(dongleOk ? "  oracle ✓" : "  ORACLE ✗")}");
-    if (!dongleOk) exit = 1;
+    bool spanOk = image.LongLength == endAddr - startAddr;
+    bool imageOk = checksumsOk && contiguous && spanOk && lineNum == present;
+    File.WriteAllBytes(Path.Combine(outDir, outName), image);
+    Console.WriteLine($"IMG  {role,-16} {outName,-20} {image.Length,10} bytes  sha256={Sha256(image)}" +
+                      $"  StartAddr=0x{startAddr:X8} EndAddr=0x{endAddr:X8}{(imageOk ? "  oracle ✓" : "  ORACLE ✗")}");
+    if (!imageOk)
+        Console.Error.WriteLine($"FAILED: the Intel-HEX oracle failed for {role} — do not trust this hash.");
+    return imageOk;
+}
+
+// ---------------------------------------------------------------- DeathAdder --
+
+int DeathAdder()
+{
+    int exit = 0;
+
+    Console.WriteLine($"    ProductName={values.GetValueOrDefault("ProductName")}  " +
+                      $"Dock={values.GetValueOrDefault("DockVID")}:{values.GetValueOrDefault("DockPID")} " +
+                      $"DockBL={values.GetValueOrDefault("DockBLVID")}:{values.GetValueOrDefault("DockBLPID")} " +
+                      $"Mouse={values.GetValueOrDefault("MouseVID")}:{values.GetValueOrDefault("MousePID")}");
+    Console.WriteLine($"    DockNXPFWVer={values.GetValueOrDefault("DockNXPFWVer")}  " +
+                      $"MouseFWVer={values.GetValueOrDefault("MouseFWVer")}  " +
+                      $"MouseDfuNam={values.GetValueOrDefault("MouseDfuNam")}");
+
+    // --- receiver: Intel HEX text lines -> 0xFF-padded flat image ---------------
+    if (!IntelHex("DockFWLine", "DockFWLineNum", "FW.bin", "receiver")) exit = 1;
 
     // --- mouse: Nordic Secure DFU init packet + application image --------------
     var init = (byte[])values["InitPKTData"]!;

@@ -277,3 +277,88 @@ unknown.
 
 **So both halves of this product are on `1.00.07` against a `1.02.00` target** —
 the receiver (read over USB HID, `0x93`) and the mouse (read over BLE GATT).
+
+## Razer Ornata V3 X (2026-08-07)
+
+`1532:02a2`, a wired membrane keyboard. The project's third device family and the
+first `razerkbd` one — added specifically to test the phase-3a′ claim that "the
+next standard-protocol device is an index entry with zero code changes". It was:
+`razerfw/` needed no change at all.
+
+OpenRazer names this PID `USB_DEVICE_ID_RAZER_ORNATA_V3_X_ALT`. The non-ALT
+`0x0294` is a different SKU, is **not** indexed, and has never been seen here.
+
+### Interfaces
+
+Three HID interfaces on one USB port:
+
+| node | interface | declares the 90-byte vendor Feature report | OpenRazer sysfs attrs |
+|---|---|---|---|
+| hidraw6 | if0 | no | no |
+| hidraw8 | if1 | no | no |
+| **hidraw9** | **if2** | **yes** | **yes** (`firmware_version`, `device_type`, …) |
+
+`detect_devices()` picks **hidraw9** with `control_verified=True`, purely from the
+report descriptor — the same node OpenRazer independently chose for its
+attributes. That is the detection layer's first confirmation on a device it was
+not designed against.
+
+⚠ **OpenRazer sends its control transfers to interface 1, not interface 2.**
+`razer_get_report_params` (`razerkbd_driver.c`) has no case for this PID, so it
+falls to `default:` → `report_index = 0x01`, which is the wIndex of the USB
+control message, i.e. the interface number. So OpenRazer attaches attributes to
+if2 but talks to if1. Both answer; the divergence may be behind the flaky sysfs
+read below.
+
+### Permissions — unlike the mouse receiver
+
+`/dev/hidraw{6,8,9}` are `crw------- root root` with **no uaccess ACL**. Keyboards
+are deliberately excluded from `uaccess` (a readable keyboard hidraw node is a
+keylogger), where the DeathAdder receiver got one and opened read-write
+unprivileged. **The direct hidraw read on this family needs root**, and any
+non-root read path would need a udev rule of its own.
+
+OpenRazer's `firmware_version` sysfs node is still readable unprivileged via the
+`openrazer` group, so `check` works as a normal user through that source.
+
+### Read path — two sources verified, D-Bus blocked by the environment
+
+- **Direct hidraw (`StandardDriver`, transaction id `0xff`)** — **`2.0` on 20 of
+  20** reads, under `sudo`, against hidraw9. This is the source that actually
+  exercises the index-driven transaction id; a green `check` alone would not,
+  because the layered reader tries OpenRazer first.
+- **OpenRazer sysfs** — reads `v2.0`, but returns **`v0.0` on ~25–30% of reads**.
+  See `docs/known-issues.md`; it is an OpenRazer-path fault, not the device's, and
+  razerfw's own read does not reproduce it.
+- **D-Bus** — **unavailable on this machine.** The daemon crashes while adding the
+  keyboard: `PermissionError` opening
+  `/dev/input/by-id/usb-Razer_Razer_Ornata_V3_X-event-kbd`, because the maintainer
+  is not in the `input` group. `_KeyboardKeyManager` throws, the udev collector
+  thread dies, and the daemon **stops entirely** — so with this keyboard plugged
+  in, OpenRazer is down for *every* device, not just this one. `usermod -aG input`
+  alone does not fix a running session: supplementary groups are fixed at login,
+  and the systemd user manager inherits them, so it needs a re-login.
+
+### Delay tier — 600 µs, not 31 ms
+
+`razer_get_report_params` gives keyboards `RAZER_BLACKWIDOW_CHROMA_WAIT_US`
+(600 µs). `StandardDriver._DELAY_S` is 31 ms, the DeathAdder receiver's tier. The
+mismatch is harmless **in this direction**: waiting past a device's minimum costs
+latency, never correctness. So the phase-3a′ caveat "provided it is on the same
+31 ms tier" is stricter than reality — 31 ms is an upper bound covering both the
+600 µs and 31 ms tiers. A device needing *more* than 31 ms (Viper 59.9 ms,
+Atheris 400 ms) is still the case that forces `_DELAY_S` to become per-device.
+
+### Firmware
+
+Razer ships an updater: **v2.01.00**, against the device's **2.0** — genuinely
+outdated. `docs/re/ornata-v3-x-updater.md` has the extraction; the flash protocol
+is **not** reversed, and the DeathAdder's is not transferable (different, newer
+`FWUpdaterDLL.dll`).
+
+### Bootloader
+
+The updater declares `BLPID1`/`BLPID2` = **`1532:110E`** — the same value the
+DeathAdder receiver's updater declares. Never observed on a bus, so
+`bootloader_usb_id` stays `null` in the index. Constraint 7 applies here as
+everywhere: there is no recovery path.

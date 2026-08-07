@@ -117,6 +117,57 @@ reported.
 Razer status bytes, so `0x04` now surfaces as "the paired/wireless device did not
 respond -- check it is powered on and in range" rather than a bare hex code.
 
+## OpenRazer's sysfs read returns `v0.0` about a quarter of the time (Ornata V3 X)
+
+**Where:** the **sysfs** cascade source for `1532:02a2`. Observed on real
+hardware, 2026-08-07. **razerfw's own direct read is unaffected** — see below.
+
+**What:** reading OpenRazer's `firmware_version` node repeatedly returns `v0.0`
+instead of `v2.0` on roughly a quarter to a third of reads:
+
+| condition | zeros |
+|---|---|
+| back-to-back reads | 9 / 40 |
+| reads spaced 1 s apart | 6 / 20 |
+| daemon stopped entirely | 11 / 40 |
+
+Not a rate effect and not daemon polling contention — the last row was measured
+with `openrazer-daemon` down, so it is OpenRazer's *kernel* read path alone.
+
+razerfw's direct `StandardDriver` read over hidraw returned **`2.0` on 20 of 20**
+samples in the same session. The two paths differ in two ways, either of which
+could be the cause, and this has not been narrowed down:
+
+- **Wait:** OpenRazer waits `RAZER_BLACKWIDOW_CHROMA_WAIT_US` (600 µs) between
+  the SET and the GET; `StandardDriver` waits 31 ms. A 600 µs read that lands
+  before the device has answered would see a zeroed buffer.
+- **Interface:** `razer_get_report_params` (`razerkbd_driver.c`) has no case for
+  this PID, so it takes the `default:` branch and addresses **interface 1**.
+  razerfw's descriptor-based detection picks **interface 2**, which is the only
+  interface declaring the 90-byte vendor Feature report *and* the one OpenRazer
+  attaches its own sysfs attributes to.
+
+Both smell like the same oversight: the Ornata V3 (non-X) has an explicit case
+setting `report_index = 0x02`, and the V3 X variants were never added.
+
+**Why it matters more than it looks:** `0.0` is a *plausible* version. It parses,
+it passes every validation razerfw has, and it compares as older than anything.
+So `check` reports `0.0` / `outdated` with no error on those reads. For a
+read-only tool that is cosmetic. For the phase-3b flasher, gating a write on a
+version read that is wrong a quarter of the time means deciding to reflash an
+already-current device — the failure is silent and in the *unsafe* direction for
+a device with no recovery path.
+
+**Why it does not block phase 3a′:** the cascade's direct-hidraw source is clean
+here, and a flasher must not trust a single version read anyway. But a flasher
+must **not** take the sysfs value as authoritative for this family.
+
+**What would settle the cause:** re-run the direct read with `_DELAY_S` forced to
+600 µs, and separately against interface 1 (hidraw8) at 31 ms. Both are read-only
+(`command_class 0x00` / `command_id 0x81` only). If the short wait reproduces the
+zeros, the upstream fix is a wait-tier entry in `razer_get_report_params` and is
+worth reporting to OpenRazer.
+
 ## Direct Kraken read times out with the kernel driver bound
 
 **Where:** `KrakenDriver.read_version()` over `HidrawTransport` (the cascade's

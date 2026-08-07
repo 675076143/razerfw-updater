@@ -139,3 +139,71 @@ devices:
             encoding: raw               # written verbatim to Madison_Mouse.bin
             key: "FWPKTData"
             sha256: "d1e0274fdc0bb574f713d6f5d22622798dd0e51deee5521f904deb6c4a1798b3"
+
+  - name: "Razer Ornata V3 X"
+    usb_id: "1532:02a2"
+    driver: standard
+    transaction_id: "0xff"     # see notes -- a family-wide constant, not a per-model quirk
+    trust: untested
+    bootloader_usb_id: null    # vendor declares 1532:110E; never observed, so not claimed here
+    flash_usb_id: "1532:02a2"  # single wired PID, flashed over USB HID in one stage
+    notes: >-
+      Wired membrane keyboard, the first razerkbd-family device indexed. OpenRazer
+      calls this PID ORNATA_V3_X_ALT; the non-ALT 0x0294 is a separate SKU that has
+      never enumerated here and is deliberately not indexed -- Razer's updater ships
+      a distinct image for it, so indexing it would mean pinning a hash for hardware
+      nobody here can check.
+
+      transaction_id 0xff is stronger evidence than the mouse entries' 0x1f:
+      razerkbd_driver.c's razer_attr_read_firmware_version hardcodes it for every
+      keyboard, with no switch on the PID, so it is a family constant rather than a
+      per-model lookup. It is also RazerDriver's class default, so this entry states
+      it explicitly to keep the index self-describing rather than relying on the
+      default silently agreeing.
+
+      Three HID interfaces. The control channel is interface 2 (typically
+      /dev/hidraw9) -- the only one declaring the 90-byte vendor Feature report, and
+      the node OpenRazer attaches its sysfs attrs to. Note OpenRazer *sends* its own
+      control transfers to interface 1 (razerkbd_driver.c's razer_get_report_params
+      has no case for this PID, so it takes the default report_index 0x01). Both
+      answer, but not equally well -- OpenRazer's path returns a bogus v0.0 on
+      roughly a quarter of reads while ours has not; see docs/known-issues.md.
+      The hidraw nodes are root-only here -- keyboards get no
+      uaccess ACL, unlike the mouse receiver -- so the direct read needs privilege
+      while the D-Bus and sysfs sources do not.
+
+      Delay tier is RAZER_BLACKWIDOW_CHROMA_WAIT_US (600 us), not the 31 ms the
+      DeathAdder receiver needs. StandardDriver waits the longer 31 ms for both,
+      which is safe in this direction: waiting past a device's minimum costs latency,
+      never correctness.
+
+      Razer's updater declares bootloader PID 1532:110E for this keyboard -- the same
+      value the DeathAdder receiver declares. Both stay null here until one is
+      actually seen on a bus.
+    firmware:
+      - version: "2.01.00"     # DevFWVer2, from the v2.01.00_r1 updater resources
+        url: "https://dl.razerzone.com/drivers/OrnataV3X/win/B9B632EB644177AA473FE43F59107BA6/OrnataV3X_029402A2_FirmwareUpdater_v2.01.00_r1.exe"
+        sha256: "34e7da0570ab765194b04b913bbde43652bf92e59e35e4b184601d15ed270617"  # the .exe as Razer ships it
+        blobs:
+          # One updater, two devices: DeviceNum=2, PID1=0294 and PID2=02A2, each with
+          # its own Intel-HEX line family. They are NOT the same image -- Dev1 is
+          # 19,616 bytes and Dev2 is 19,736 -- so the Dev2 keys below are specifically
+          # 02A2's, and a 0294 would need its own entry and its own hash. Reproduce
+          # with tools/extract-resources:
+          #
+          #   dotnet run --project tools/extract-resources -c Release -- \
+          #       intelhex ~/.cache/razerfw/ornata-extracted/DeviceUpdater.resources \
+          #                ~/.cache/razerfw/ornata-fw Dev2FWLine Dev2FWLineNum Dev2FW.bin
+          #
+          # Correctness oracle (same as the DeathAdder receiver's, and the same shared
+          # writer in the tool): every Intel-HEX record's own checksum byte validates,
+          # the data records are contiguous across 0x00002000..0x00006D18 with no gaps,
+          # and Dev2FWLineNum (1237) equals the number of line resources present, so
+          # len(Dev2FW.bin) == EndAddr - StartAddr == 19,736 exactly.
+          - role: keyboard
+            source: resource
+            transport: usb
+            encoding: intel_hex_lines   # Dev2FWLine0..Dev2FWLine1236, one Intel-HEX line each
+            line_key: "Dev2FWLine"
+            count_key: "Dev2FWLineNum"  # 1237 -- a LINE count, not a byte size
+            sha256: "abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a"

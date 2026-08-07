@@ -140,6 +140,57 @@ def test_deathadder_blob_hashes_are_pinned():
     assert entry.latest.sha256 == "bc58639e38149002d0dd456f925701fa0b4935c4750cc436a5e81b35fa8a06f2"
 
 
+def test_ornata_v3_x_is_indexed():
+    """The keyboard family's first entry. Transaction id 0xFF is not a mouse-style
+    per-model quirk: razerkbd_driver.c's razer_attr_read_firmware_version hardcodes
+    0xFF for every keyboard it supports, with no switch on the PID."""
+    entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:02a2")
+    assert entry.driver == "standard"
+    assert entry.transaction_id == 0xFF
+    assert entry.trust is Trust.UNTESTED
+    assert entry.bootloader_usb_id is None
+    assert entry.flash_usb_id == "1532:02a2"
+
+
+def test_ornata_release_indexes_only_the_02a2_image():
+    """Razer's updater is a two-device package (DeviceNum=2: PID1=0294, PID2=02A2)
+    and the two firmware images are NOT identical -- 19,616 vs 19,736 bytes. So the
+    blob must name the Dev2 resource keys specifically; Dev1 belongs to a PID this
+    project has never seen. Oracle-verified in docs/re/ornata-v3-x-updater.md:
+    every Intel-HEX record checksum validates and the records are contiguous, so the
+    image length is exactly EndAddr - StartAddr."""
+    entry = next(d for d in Index.load(shipped_path()).devices if d.usb_id == "1532:02a2")
+    release = entry.latest
+    assert release is not None
+    assert release.version == Version.parse("2.01.00")
+    assert release.url.endswith("_FirmwareUpdater_v2.01.00_r1.exe")
+    assert release.url.startswith("https://")
+    assert release.sha256 == "34e7da0570ab765194b04b913bbde43652bf92e59e35e4b184601d15ed270617"
+
+    blobs = {b.role: b for b in release.blobs}
+    assert set(blobs) == {"keyboard"}
+    blob = blobs["keyboard"]
+    assert blob.source is BlobSource.RESOURCE
+    assert blob.path is None
+    assert blob.transport is BlobTransport.USB
+    assert blob.encoding is BlobEncoding.INTEL_HEX_LINES
+    assert blob.line_key == "Dev2FWLine"
+    assert blob.count_key == "Dev2FWLineNum"
+    assert blob.sha256 == "abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a"
+
+
+def test_only_the_observed_ornata_pid_is_indexed():
+    """0x0294 is the non-ALT Ornata V3 X. OpenRazer supports both PIDs, but only
+    0x02A2 has ever been on this project's bus, and the index is the
+    write-authorization list (constraint 3) -- it records observed hardware, not
+    everything a vendor might ship. The BlackShark's two entries are not a
+    counter-precedent: those are two connection modes of one observed unit, and
+    the second carries real safety content (flash_usb_id pointing back at 0576).
+    Delete this test the day a 0x0294 enumerates here."""
+    ids = {d.usb_id for d in Index.load(shipped_path()).devices}
+    assert "1532:0294" not in ids
+
+
 def test_blackshark_usb_release_has_all_three_resource_images():
     """The 0576 v1.3.3 release must index all three flashed images -- dongle,
     headset-master, headset-slave -- ALL resource-generated (the shipped FW/*.bin
