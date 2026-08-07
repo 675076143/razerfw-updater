@@ -229,13 +229,6 @@ Keep this list current. Answering these changes the design.
   updater compares against?** The headset reads `1.0`; the updater targets `1.3.3`
   (3-part). `check` reports outdated — the safe direction — but the schemes may
   not be identical, and the capture that would have settled it is gone.
-- **Do the mouse updater and OpenRazer read the same version field?** They send
-  **different commands**: the updater's `GetFWVersion` is `command_class 0x00 /
-  command_id 0x93`, `data_size 0x08`, `transaction_id 0x00`, returning *two*
-  3-byte triples; OpenRazer sends `0x81`, `data_size 0x02`, `transaction_id 0x1f`.
-  So "probably the same field" is now unproven rather than merely uninspected.
-  Settleable by a **read-only** probe — send `0x93` from Linux and compare — with
-  no write and no bootloader entry. See `docs/known-issues.md`.
 - **Can the DeathAdder *mouse* (not the receiver) be flashed from Linux over
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
@@ -259,6 +252,16 @@ Keep this list current. Answering these changes the design.
   a USB ID. The mouse is flashed over stock Nordic Secure DFU via GATT, not any
   Razer protocol, so razerfw has **no read path to the mouse's own firmware** —
   only the receiver's.
+- **Do the mouse updater and OpenRazer read the same version field?** **Yes** —
+  settled 2026-08-07 by a maintainer-authorised **read-only** probe. `0x93`
+  returns `01 00 07` (nxp **`1.00.07`**), `0x81` returns `01 00`; the shared bytes
+  are identical, so OpenRazer's 2-byte read is the same field with the patch byte
+  dropped. The receiver is genuinely on `1.00.07` vs the index's `1.02.00`, so
+  `check`'s "outdated" is **correct on the merits**, not just the safe direction.
+  ⚠ The probe also found `0x93` answers identically at transaction id `0x00` and
+  `0x1f` — this firmware seems not to validate the tid. That is read-command
+  evidence and does *not* settle Gap 12, but it means the margin in constraint 7
+  may be the **mode byte alone**. See `docs/known-issues.md`.
 - Razer's BlackShark updater is **managed .NET** orchestrating **native Airoha**
   flash libraries — see `docs/re/blackshark-v3-updater.md`.
 

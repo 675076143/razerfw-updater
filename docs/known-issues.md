@@ -60,16 +60,43 @@ confirmed — `docs/re/razer-mouse-flash-protocol.md`).
 The `0x93` reply carries **two** independent 3-byte version triples (`args[0..2]`
 and `args[4..6]`); `args[3]` and `args[7]` are unexplained.
 
-**Why deferred / safe:** unchanged, and the evidence still favours the receiver
-genuinely being on `1.00.xx`: a device on `1.02.00` would plausibly answer `0x81`
-with `01 02`, which OpenRazer would render `v1.2`, and we observe `v1.0`. `check`
-errs outdated either way. But that reading now rests on the two commands agreeing,
-which is **not established** — it is unproven rather than merely uninspected.
+### ✅ RESOLVED 2026-08-07 — they read the same field
 
-**What forces a fix:** nothing urgent, and unlike the BlackShark it is cheap to
-settle: send `class 0x00 / id 0x93 / data_size 8 / transaction_id 0x00` to the
-device from Linux and compare `args[0..2]` against `0x81`'s `args[0..1]`. That is
-**read-only** — no write, no bootloader entry, no violation of constraint 7.
+Settled exactly as proposed, by a **read-only** probe on real hardware
+(maintainer-authorised; no write, no bootloader entry). Both commands sent to
+`/dev/hidraw6`, both answered `status 0x02`:
+
+| command | reply `args[0..7]` | rendered |
+|---|---|---|
+| `0x81`, `data_size 2`, tid `0x1f` | `01 00 …` | `v1.0` (OpenRazer) |
+| `0x93`, `data_size 8`, tid `0x00` | `01 00 07 00 00 00 00 00` | nxp **`1.00.07`**, flash `0.00.00` |
+
+**The shared bytes are identical (`01 00`).** OpenRazer's 2-byte read is simply
+the updater's 3-byte version with the patch byte dropped — the same field, read
+two ways. So:
+
+- **The receiver's real firmware is `1.00.07`**, and the index target is
+  `1.02.00`. `check`'s "outdated" is therefore **correct on the merits**, not
+  merely erring in the safe direction.
+- The second triple (`args[4..6]`) reads `0.00.00`, consistent with the RE's
+  finding that `IsUpdateFlash()` is False for this product and only the nxp
+  triple is used. `args[3]`/`args[7]` are `0x00` here and remain unexplained.
+
+**Also observed, and it matters for constraint 7:** `0x93` returned the *same*
+answer at transaction id `0x00` and `0x1f` — this device's firmware appears not
+to validate the transaction id at all. That is evidence from a **read** command
+and does **not** establish the same for `0x04` (`set_device_mode`), so Gap 12 in
+`docs/re/razer-mouse-flash-protocol.md` stays open. But it points the wrong way
+for safety: if the tid is ignored generally, then the margin between OpenRazer's
+routine `device_mode` write and irreversible bootloader entry is the **mode byte
+alone**, not two bytes. Treat constraint 7 as *more* absolute, not less.
+
+**Follow-up worth considering (not done):** `check` could read `0x93` and display
+the vendor-exact `1.00.07` instead of the truncated `1.0`, which is the
+vendor-exact display the maintainer preferred in the resolved phase-2 entry
+above. It needs a per-device capability marker — `0x93` is `devtype`-specific
+(other devtypes take `0x87`) — so it is a change to the index schema and the
+driver, not a one-liner.
 
 ## A HyperSpeed receiver returns status `0x04` when its mouse is asleep
 

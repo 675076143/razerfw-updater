@@ -208,3 +208,28 @@ No write path may treat a fallback node as a control interface.
 Unknown, and **deliberately not probed**. Entering bootloader mode is
 irreversible without a working flasher, and with no Windows machine there is no
 vendor updater to re-drive a stranded device. See the phase-3a′ spec.
+
+### Version-command probe (2026-08-07, read-only, maintainer-authorised)
+
+Sent both version commands to `/dev/hidraw6` directly. Both answered
+`status 0x02`. **No write, no bootloader entry** (constraint 7).
+
+| command | `data_size` | tid | reply `args[0..7]` |
+|---|---|---|---|
+| `0x81` (OpenRazer's) | 2 | `0x1f` | `01 00 …` |
+| `0x93` (updater's `GetFWVersion`) | 8 | `0x00` | `01 00 07 00 00 00 00 00` |
+| `0x93` again | 8 | `0x1f` | `01 00 07 00 00 00 00 00` |
+
+Results:
+
+- **The receiver's firmware is `1.00.07`.** The shared bytes (`01 00`) are
+  identical across both commands, so OpenRazer's 2-byte read is the updater's
+  3-byte version with the patch byte dropped — **the same field**. The
+  version-scheme question for this device is closed; see `docs/known-issues.md`.
+- The second triple reads `0.00.00`, matching the RE's finding that
+  `IsUpdateFlash()` is False here and only the nxp triple is used.
+- **The transaction id made no difference** to `0x93`. This firmware appears not
+  to validate it. Read-command evidence only — it does not settle whether `0x04`
+  behaves the same way — but if the tid is ignored generally, the margin between
+  a routine `device_mode` write and irreversible bootloader entry is the **mode
+  byte alone**. Constraint 7 gets stricter on this evidence, not looser.
