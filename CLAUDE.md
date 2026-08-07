@@ -304,30 +304,43 @@ hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **a usbfs round-trip — and it needs a maintainer decision, not code.**
-The transport, the detection sweep, `core/access.py` and the CI coverage all
-landed on 2026-08-07 under D1; the transport was then confirmed on the wire by
-the read-only EP0 probe, and `roundtrip`'s two gaps (EP0 descriptor capture,
-the false R1 alarm) were closed the same day. See the ⚠ block in Current state.
-What is left is to point them at the device, which means sending **identify**
-and **`DFUExit`** — the first DFU-mode commands ever to reach any Razer device
-from this project. **Ask whether the D2 already taken covers a usbfs re-run; do
-not infer it** — and note that the EP0 probe authorised nothing, being
-read-only and in application mode. D3 remains untaken and stage 5 unwritten.
+Next: **execute the stage 5 plan. It is written, it needs no decision, and none
+of it touches hardware.**
 
-Three things that experiment would settle beyond the obvious: **R2** (whether
-the ~36 ms retry budget is enough for a real erase), **R4** (whether the
-bootloader validates the transaction id) — both still standing, because the DFU
-rows remain RE-only — and **R1′**, the contents of the bootloader's 22-byte
-report descriptor, i.e. whether `recover` would accept the device it exists to
-rescue. R1′ is the one that is now actually *captured* rather than hoped for,
-and it is obtainable only while a device sits in the bootloader. And one design
-input the experiment should be planned around: the
-bootloader **self-exited at t+299 s**, and whether that is an inactivity
-watchdog or an absolute timer is unresolved at n=1. If it is absolute, a slow or
-heavily-retrying flash could have the device jump back to the application
-*mid-write*. A normal flash is seconds, so this is not a practical risk — but it
-is an input to stage 5's design rather than a footnote.
+- Spec: `docs/superpowers/specs/2026-08-07-razerfw-phase3b-stage5-flash-design.md`
+- Plan: `docs/superpowers/plans/2026-08-07-stage5-flash.md` — twelve TDD tasks,
+  each with the failing test first and exact code. All D1-class.
+
+⚠ **Task 8 is a live bug, not a nicety, and it is the one to do first if you do
+only one.** `_recover_locked` refuses any device whose `control_verified` is
+False; detection's usbfs sweep is passive, so a bootloader-mode device **always**
+arrives False. `recover` therefore refuses the exact device the usbfs round-trip
+proved it would accept — **the recovery path the whole flash safety argument
+rests on is unreachable in practice.** R1′ came back "recover would accept it"
+and the code says no anyway.
+
+The rest, in one line each: erase gets a 5 s wall-clock budget (it is the only
+unretried command, and `DFUExit` blocked EP0 for ~378 ms); a non-destructive
+`DFUVerify` read-back runs before the erase; the flash gets the round-trip's
+flush-to-disk record with every command's duration and every retry; `--confirm`
+becomes `--confirm-flash`, removed not aliased.
+
+**D3 is still untaken and stage 5 running is a separate decision from stage 5
+existing.** What remains genuinely unknowable without it: **R2** (whether the
+retry budget suits a real erase — the plan's 5 s is a hedge, and the first flash
+*measures* it), **R4** (bootloader tid validation — `identify` only ever went out
+at `0x00`, which validating and non-validating bootloaders both answer), and
+whether a device that failed *mid-program* still answers `identify` at all.
+
+One design input already folded into the spec: the bootloader **self-exited at
+t+299 s** after the *first* round-trip, and whether that is an inactivity
+watchdog or an absolute timer is unresolved at n=1 — the usbfs run exited
+deliberately after 0.9 s and never idled, so it settled nothing here. If it is
+absolute, a slow or heavily-retrying flash could jump back to the application
+*mid-write*. A normal flash is seconds, so it is an input rather than a live
+risk. ⚠ And the ~5-minute self-heal **does not extend to a flash**: it returned
+to an *intact* application image, and after an erase there is nothing to return
+to.
 
 The decision documents, updated post-run:
 
