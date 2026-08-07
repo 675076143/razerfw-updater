@@ -1,0 +1,142 @@
+"""The erase -> program -> verify -> exit sequence, against a recording driver.
+
+These tests pin the *order and content* of the write sequence. They cannot
+validate the protocol itself -- that comes from static RE of Razer's DLL and has
+never been seen on a wire.
+"""
+
+import pytest
+
+from razerfw.core.flash import FlashError, write_image
+from razerfw.drivers.base import DriverError
+
+START = 0x00002000
+
+
+class RecordingDriver:
+    """Accepts the whole sequence and remembers it. Programs are stored so
+    verify can answer from them, which is what a working device would do."""
+
+    def __init__(self):
+        self.calls = []
+        self.memory = {}
+        self.program_failures = 0
+        self.corrupt_at = None
+
+    def erase(self, start, end):
+        self.calls.append(("erase", start, end))
+        self.memory.clear()
+
+    def program(self, address, chunk):
+        if self.program_failures:
+            self.program_failures -= 1
+            raise DriverError("device returned status 0x03")
+        self.calls.append(("program", address, len(chunk)))
+        self.memory[address] = chunk
+
+    def verify_region(self, address, length):
+        self.calls.append(("verify", address, length))
+        stored = self.memory.get(address, b"\xff" * length)
+        if self.corrupt_at == address:
+            return bytes(length)
+        return stored[:length]
+
+    def exit_bootloader(self):
+        self.calls.append(("exit",))
+
+    def kinds(self):
+        return [c[0] for c in self.calls]
+
+
+def test_erases_the_exact_span_of_the_image():
+    driver = RecordingDriver()
+    write_image(driver, bytes(19_736), START)
+    assert driver.calls[0] == ("erase", 0x00002000, 0x00006D18)
+
+
+def test_runs_the_documented_phase_order():
+    driver = RecordingDriver()
+    write_image(driver, bytes(128), START)
+    assert driver.kinds() == [
+        "erase",
+        "program", "program",
+        "verify", "verify",
+        "exit",
+    ]
+
+
+def test_programs_every_chunk_of_the_real_image():
+    driver = RecordingDriver()
+    write_image(driver, bytes(19_736), START)
+    assert driver.kinds().count("program") == 309
+    assert driver.kinds().count("verify") == 309
+
+
+def test_writes_the_image_bytes_faithfully():
+    image = bytes((i * 13) % 256 for i in range(300))
+    driver = RecordingDriver()
+    write_image(driver, image, START)
+    assert b"".join(driver.memory[a] for a in sorted(driver.memory)) == image
+
+
+def test_exits_the_bootloader_last():
+    driver = RecordingDriver()
+    write_image(driver, bytes(64), START)
+    assert driver.calls[-1] == ("exit",)
+
+
+#: Deliberately not all-zero: the corruption double returns zeros, so an
+#: all-zero image would make a "corrupted" read-back identical to the expected
+#: one and the mismatch tests could never fail.
+NONZERO_128 = bytes((i % 255) + 1 for i in range(128))
+
+
+def test_a_verify_mismatch_does_not_exit_the_bootloader():
+    """The whole point. Exiting to a bad image is how a device becomes
+    unusable; staying in the bootloader is recoverable, because `recover` can
+    drive it again. On failure we must leave the device where help can reach
+    it."""
+    driver = RecordingDriver()
+    driver.corrupt_at = 0x00002040
+    with pytest.raises(FlashError):
+        write_image(driver, NONZERO_128, START)
+    assert "exit" not in driver.kinds()
+
+
+def test_a_verify_mismatch_names_recover_in_the_message():
+    driver = RecordingDriver()
+    driver.corrupt_at = START
+    with pytest.raises(FlashError, match="recover"):
+        write_image(driver, NONZERO_128[:64], START)
+
+
+def test_retries_a_failing_program_chunk():
+    """The 2025 updater retries each chunk up to 10 times; the 2022 mouse one
+    aborted on the first failure. A transient failure must not end the flash."""
+    driver = RecordingDriver()
+    driver.program_failures = 3
+    write_image(driver, bytes(64), START)
+    assert driver.kinds().count("program") == 1
+
+
+def test_gives_up_after_the_retry_budget_and_does_not_exit():
+    driver = RecordingDriver()
+    driver.program_failures = 99
+    with pytest.raises(FlashError, match="recover"):
+        write_image(driver, bytes(64), START)
+    assert "exit" not in driver.kinds()
+
+
+def test_reports_progress_per_chunk():
+    driver = RecordingDriver()
+    seen = []
+    write_image(driver, bytes(19_736), START, progress=lambda done, total: seen.append((done, total)))
+    assert seen[0] == (1, 309)
+    assert seen[-1] == (309, 309)
+
+
+def test_refuses_an_empty_image():
+    """An empty image would erase the span and write nothing -- the one way to
+    turn a working device into a blank one without any command failing."""
+    with pytest.raises(ValueError, match="empty"):
+        write_image(RecordingDriver(), b"", START)
