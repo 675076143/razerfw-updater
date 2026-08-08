@@ -187,7 +187,17 @@ def _assemble_concat_sectors(resources: dict[str, object], blob: Blob) -> bytes:
 # --- intel_hex_lines -------------------------------------------------------
 
 
-def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
+def intel_hex_image_and_span(
+    resources: dict[str, object], blob: Blob
+) -> tuple[bytes, int, int]:
+    """Assemble an INTEL_HEX_LINES blob and return (image, start, end).
+
+    Public because the contribute drafter needs the span: a drafted blob's
+    `start_address` is *derived* from the records, not declared by anyone.
+    All validation (`count`, per-record checksums, contiguity, span == length)
+    happens here; the `blob.start_address` cross-check stays in
+    `_assemble_intel_hex`, which is the index-driven path.
+    """
     _require(blob, line_key=blob.line_key, count_key=blob.count_key)
     count = resources.get(blob.count_key)
     if not isinstance(count, int):
@@ -226,6 +236,11 @@ def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
             f"blob {blob.role!r}: assembled {len(image)} bytes but the records "
             f"span {end - start} ({start:#010x}..{end:#010x})"
         )
+    return image, start, end
+
+
+def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
+    image, start, end = intel_hex_image_and_span(resources, blob)
     if blob.start_address is not None and start != blob.start_address:
         raise AssembleError(
             f"blob {blob.role!r}: records start at {start:#010x} but the index "

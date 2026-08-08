@@ -15,7 +15,13 @@ import struct
 
 import pytest
 
-from razerfw.fetch.assemble import AssembleError, assemble, find_resources_file
+from razerfw.fetch.assemble import (
+    AssembleError,
+    _assemble_intel_hex,
+    assemble,
+    find_resources_file,
+    intel_hex_image_and_span,
+)
 from razerfw.fetch.dotnet_resources import ResourceError, read_resources
 from razerfw.index.schema import Blob, BlobEncoding, BlobSource
 
@@ -188,6 +194,26 @@ def test_rejects_an_image_that_does_not_load_where_the_index_says(tmp_path):
     values["FWLineNum"] = len(lines)
     with pytest.raises(AssembleError, match="loads at"):
         assemble(values, hex_blob(start_address=0x8000))
+
+
+def test_intel_hex_image_and_span_returns_start_and_end():
+    """The contribute drafter derives a blob's start_address from the records
+    themselves, so it needs (image, start, end), not just the image. This must
+    agree exactly with `_assemble_intel_hex`, which wraps it and adds only the
+    blob.start_address cross-check."""
+    payload = bytes(range(64))
+    lines = [EXT_RECORD,
+             hex_record(0x2000, payload[:32]),
+             hex_record(0x2020, payload[32:]),
+             EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    blob = hex_blob()
+    image, start, end = intel_hex_image_and_span(values, blob)
+    assert image == _assemble_intel_hex(values, blob)
+    assert end - start == len(image)
+    assert start == 0x2000
+    assert end == 0x2000 + len(payload)
 
 
 # --- concat_sectors ---
