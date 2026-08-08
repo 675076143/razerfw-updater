@@ -228,6 +228,64 @@ def test_intel_hex_image_and_span_rejects_a_gap_between_records():
         intel_hex_image_and_span(values, hex_blob())
 
 
+def _hex_lines(lines):
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    return values
+
+
+def test_rejects_a_record_that_lies_about_its_data_length():
+    """`LL` must match the bytes actually present (`len(record) == LL + 5`).
+
+    A record claiming more data than it carries used to pass validation and
+    reach `_write_padded_image`, whose `int(line[...], 16)` then walked off the
+    end of the string and raised ValueError out of a "validated" assembler.
+    """
+    body = bytes([8, 0x20, 0x00, 0x00]) + b"\x01\x02"  # says 8, carries 2
+    bad = ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+    with pytest.raises(AssembleError, match="declares 8 data bytes but carries 2"):
+        intel_hex_image_and_span(_hex_lines([bad, EOF_RECORD]), hex_blob())
+
+
+def test_rejects_a_zero_length_extended_address_record():
+    """`:00000004FC` is self-consistent and checksums correctly, so only the
+    type-04 length rule catches it -- and the validator used to read record[5]
+    on a 5-byte record, raising IndexError rather than AssembleError."""
+    with pytest.raises(AssembleError, match="exactly 2"):
+        intel_hex_image_and_span(
+            _hex_lines([":00000004FC", hex_record(0x2000, b"\x01\x02"), EOF_RECORD]),
+            hex_blob(),
+        )
+
+
+def test_rejects_an_extended_address_record_with_a_non_standard_length():
+    """The validator and the writer disagree on where this field ends.
+
+    `_validate_hex_records` reads the upper address from fixed offsets
+    record[4:6]; `_write_padded_image` reads `count * 2` hex chars. A type-04
+    record declaring 4 data bytes made them disagree, so the writer acted on an
+    address jump the validator had approved -- assembling a ~16 MB image of
+    padding that passed every check, with a sha256 computed over it. Unbounded
+    at larger LL.
+    """
+    body = bytes([4, 0x00, 0x00, 0x04]) + bytes.fromhex("00000001")
+    bad = ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+    with pytest.raises(AssembleError, match="exactly 2"):
+        intel_hex_image_and_span(
+            _hex_lines([bad, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]), hex_blob()
+        )
+
+
+def test_still_accepts_the_standard_two_byte_extended_address_record():
+    """The guard above must not reject well-formed images: EXT_RECORD is one."""
+    image, start, _end = intel_hex_image_and_span(
+        _hex_lines([EXT_RECORD, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]),
+        hex_blob(),
+    )
+    assert image == b"\x01\x02"
+    assert start == 0x2000
+
+
 # --- concat_sectors ---
 
 

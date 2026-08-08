@@ -2,6 +2,8 @@
 
 import hashlib
 
+import pytest
+
 from razerfw.fetch.draft import DraftRefusal, draft_blobs, parse_family
 from razerfw.index.schema import BlobEncoding, BlobSource, BlobTransport
 
@@ -30,6 +32,8 @@ def family(pid="02A2", n=2, device_num=2, lines=None, **overrides):
         f"DevFWUpdate{n}": "1",
         f"ExtraFWUpdate{n}": "0",
         f"FlashFWUpdate{n}": "0",
+        f"BLVER{n}": "2.0",
+        f"FWType{n}": "2",
         f"Dev{n}FWLineNum": len(lines),
     }
     for i, line in enumerate(lines):
@@ -40,6 +44,7 @@ def family(pid="02A2", n=2, device_num=2, lines=None, **overrides):
         f"PID{other}": "0294", f"VID{other}": "1532",
         f"DevFWVer{other}": "2.01.00", f"DevFWUpdate{other}": "1",
         f"ExtraFWUpdate{other}": "0", f"FlashFWUpdate{other}": "0",
+        f"BLVER{other}": "2.0", f"FWType{other}": "2",
         f"Dev{other}FWLineNum": len(lines),
     })
     for i, line in enumerate(lines):
@@ -115,11 +120,92 @@ def test_refuses_when_the_device_declares_no_image():
     assert "multi-image" in result.reason
 
 
+@pytest.mark.parametrize("blver", ["1.0", "1.1", "3.0", "", None])
+def test_refuses_transports_other_than_stock_hid(blver):
+    """`BLVER` selects the vendor's transport; only 2.0 is the USB-HID branch.
+
+    Without this gate an updater declaring BLVER 3.0 (vendor-class WinUSB)
+    passes every other check and gets drafted `transport: usb` -- a USB write
+    authorization for a device that may not speak USB HID.
+    """
+    result = draft_blobs(family(**{"BLVER2": blver}), device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "BLVER2" in result.reason
+
+
+@pytest.mark.parametrize("fw_type", ["4", "0", "", None])
+def test_refuses_image_types_other_than_intel_hex(fw_type):
+    """`FWType` guards the image layout, and marks BLE devices (`MouseFWType=4`)."""
+    result = draft_blobs(family(**{"FWType2": fw_type}), device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "FWType2" in result.reason
+
+
+def test_the_transport_gate_is_checked_not_assumed():
+    """A device passing every other gate is still refused on BLVER alone."""
+    ok = draft_blobs(family(), device_pid="02a2")
+    assert not isinstance(ok, DraftRefusal)
+    assert ok.blobs[0].transport is BlobTransport.USB
+
+    winusb = draft_blobs(family(**{"BLVER2": "3.0"}), device_pid="02a2")
+    assert isinstance(winusb, DraftRefusal)
+
+
+def test_reports_the_offending_device_num():
+    result = draft_blobs({"DeviceNum": 0}, device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "DeviceNum=0" in result.reason
+
+
 def test_refuses_when_assembly_fails():
     bad = family(lines=[hex_line(0x2000, b"\x01\x02"), hex_line(0x3000, b"\x03")])
     result = draft_blobs(bad, device_pid="02a2")
     assert isinstance(result, DraftRefusal)
     assert "assembl" in result.reason.lower()
+
+
+def _record(data: bytes, address: int = 0x2000, kind: int = 0x00, declared=None) -> str:
+    """Build a HEX record, optionally lying about its data length."""
+    count = len(data) if declared is None else declared
+    record = bytes([count, (address >> 8) & 0xFF, address & 0xFF, kind]) + data
+    return ":" + (record + bytes([(-sum(record)) & 0xFF])).hex().upper()
+
+
+def test_refuses_a_zero_length_extended_address_record():
+    """`:00000004FC` used to raise IndexError straight out of draft_blobs.
+
+    The record is self-consistent (5 bytes, declaring 0 data bytes) and passes
+    its own checksum, so only the type-04 length rule catches it -- and the
+    validator then indexed record[5] on a 5-byte record. A contributor-facing
+    tool must refuse, not traceback.
+    """
+    result = draft_blobs(family(lines=[":00000004FC", _record(b"\x01\x02")]),
+                         device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "assembl" in result.reason.lower()
+
+
+def test_refuses_an_extended_address_record_of_the_wrong_length():
+    """The validator and the writer read this field differently.
+
+    `_validate_hex_records` reads record[4:6]; `_write_padded_image` reads
+    `count * 2` hex chars. For a type-04 record declaring 4 data bytes the two
+    disagree, so the writer acts on an address jump the validator approved --
+    which produced a ~16 MB image of padding that passed every check and had a
+    sha256 drafted onto it.
+    """
+    bad = _record(bytes.fromhex("00000001"), address=0, kind=0x04)
+    result = draft_blobs(family(lines=[bad, _record(b"\x01\x02")]), device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "exactly 2" in result.reason
+
+
+def test_refuses_a_data_record_that_lies_about_its_length():
+    """Declaring 8 data bytes while carrying 2 used to raise ValueError."""
+    bad = _record(b"\x01\x02", declared=8)
+    result = draft_blobs(family(lines=[bad]), device_pid="02a2")
+    assert isinstance(result, DraftRefusal)
+    assert "declares 8 data bytes but carries 2" in result.reason
 
 
 def test_parse_family_reports_declared_version():

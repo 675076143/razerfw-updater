@@ -21,7 +21,7 @@ image against it.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from razerfw.core.version import Version
 from razerfw.fetch.assemble import AssembleError, intel_hex_image_and_span
@@ -33,16 +33,28 @@ from razerfw.index.schema import Blob, BlobEncoding, BlobSource, BlobTransport
 _ROLE = "device"
 
 #: ⚠ **`transport` is the one field not derived from the resources**, so it is
-#: named here rather than buried in a constructor call. It is safe only because
-#: `parse_family`'s `DeviceNum`/`PID<N>` gate admits exactly the
-#: CustomerFWU2Point5 scheme, whose `BLVER 2.0` selects `FWUpdaterDLL`'s HID
-#: branch (`docs/re/ornata-v3-x-updater.md`, "Device metadata"). The updater
-#: that *does* carry BLE images -- the DeathAdder's `BLECustomerFWU` -- uses a
-#: wholly different table (`Dock*`/`Mouse*`, no `DeviceNum`) and is refused at
-#: that first gate; `tests/fetch/test_draft_oracle.py` pins that. If a future
-#: family is ever admitted through the gate, this must become derived, because
-#: razerfw must never push a BLE image over USB (CLAUDE.md, "Index").
+#: named here rather than buried in a constructor call. What makes it sound is
+#: not the scheme but the *checked* `BLVER<N>`/`FWType<N>` precondition below:
+#: `blver` is what selects the vendor's transport, and only `2.0` is the
+#: stock-HID branch razerfw implements. `draft_blobs` refuses anything else, so
+#: by the time this constant is used, USB HID has been established from the
+#: table rather than assumed. Were that gate removed, razerfw could draft a
+#: USB write authorization for a device that does not speak USB HID -- and it
+#: must never push a BLE image over USB (CLAUDE.md, "Index").
 _TRANSPORT = BlobTransport.USB
+
+#: The only `BLVER` that selects `FWUpdaterDLL`'s stock-HID branch. `1.0`,
+#: `1.1` and `3.0` select vendor-class WinUSB instead, which razerfw has no
+#: path to at all (`docs/re/ornata-v3-x-updater.md`, "The bootloader-mode
+#: protocol").
+_SUPPORTED_BLVER = "2.0"
+
+#: The only `FWType` whose image layout is the Intel-HEX writer this drafter
+#: assembles with. The vendor's own guard is
+#: `if (bLVer != 1f) { if (devFWType != 2) return; ... }`
+#: (`CustomerFWU2Point5/FormFWUStep1.cs:1301-1305`), i.e. it branches on both.
+#: It is also the BLE marker: the sibling BLE table declares `MouseFWType=4`.
+_SUPPORTED_FWTYPE = 2
 
 
 @dataclass(frozen=True)
@@ -90,10 +102,17 @@ def parse_family(
     """
     device_num = _as_int(resources.get("DeviceNum"))
     if device_num is None or device_num < 1:
+        found = (
+            "it declares none"
+            if "DeviceNum" not in resources
+            else f"it declares DeviceNum={resources['DeviceNum']!r}"
+        )
         return DraftRefusal(
-            "updater family unknown: no CustomerFWU2Point5 'DeviceNum' "
-            "metadata in the resources; the inventory report is the starting "
-            "point for a manual RE pass"
+            "updater family unknown: this drafter understands one updater "
+            "layout, which lists its devices with a positive 'DeviceNum' key, "
+            f"and {found}. Nothing here is wrong with your device -- razerfw "
+            "just cannot read this updater's images automatically. The "
+            "inventory report is the starting point for a manual RE pass."
         )
 
     matches: list[int] = []
@@ -164,6 +183,31 @@ def draft_blobs(
             "the part that needs human RE."
         )
 
+    # The transport check, and the reason `_TRANSPORT` may be a constant.
+    # `blver` is what selects the vendor's transport inside FWUpdaterDLL, so
+    # this establishes USB HID from the table rather than assuming it.
+    blver = resources.get(f"BLVER{n}")
+    if blver != _SUPPORTED_BLVER:
+        return DraftRefusal(
+            f"unsupported transport: BLVER{n}={blver!r}, but razerfw drafts "
+            f"only for BLVER {_SUPPORTED_BLVER}. The vendor's updater uses "
+            "this value to choose how it talks to the device, and only "
+            f"{_SUPPORTED_BLVER} selects the stock USB-HID path razerfw "
+            "implements; the others select a vendor-class (WinUSB) path it "
+            "has no route to. Drafting anyway would authorize a USB write to "
+            "a device that may not speak USB HID."
+        )
+
+    fw_type = _as_int(resources.get(f"FWType{n}"))
+    if fw_type != _SUPPORTED_FWTYPE:
+        return DraftRefusal(
+            f"unsupported image type: FWType{n}={resources.get(f'FWType{n}')!r}, "
+            f"but razerfw drafts only for FWType {_SUPPORTED_FWTYPE}, the "
+            "Intel-HEX layout it knows how to assemble. The vendor's own "
+            "assembler guards on this value alongside BLVER, and it is also "
+            "how BLE-flashed devices are marked."
+        )
+
     candidate = Blob(
         role=_ROLE,
         sha256="",
@@ -178,14 +222,9 @@ def draft_blobs(
     except AssembleError as exc:
         return DraftRefusal(f"assembly/validation failed: {exc}")
 
-    blob = Blob(
-        role=_ROLE,
-        sha256=hashlib.sha256(image).hexdigest(),
-        source=BlobSource.RESOURCE,
-        transport=_TRANSPORT,
-        encoding=BlobEncoding.INTEL_HEX_LINES,
-        start_address=start,
-        line_key=f"Dev{n}FWLine",
-        count_key=f"Dev{n}FWLineNum",
+    # `replace` rather than a second literal: two full constructor calls that
+    # must stay in sync diverge silently the day someone adds a `Blob` field.
+    blob = replace(
+        candidate, sha256=hashlib.sha256(image).hexdigest(), start_address=start
     )
     return DraftResult(blobs=(blob,), version=info.version)

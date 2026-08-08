@@ -271,12 +271,39 @@ def _validate_hex_records(lines: list[str], blob: Blob) -> None:
             raise AssembleError(
                 f"blob {blob.role!r}: {blob.line_key}{index} is not hex ({exc})"
             ) from exc
+        # The declared data length must match the bytes actually present
+        # (`LL` + address + type + checksum = LL + 5). Without this a record
+        # claiming more data than it carries reaches `_write_padded_image`,
+        # whose `int(line[...], 16)` walks off the end of the string and
+        # raises ValueError from inside what is supposed to be a validated
+        # assembler.
+        if len(record) != record[0] + 5:
+            raise AssembleError(
+                f"blob {blob.role!r}: {blob.line_key}{index} declares "
+                f"{record[0]} data bytes but carries {len(record) - 5} "
+                f"({line!r})"
+            )
         if sum(record) & 0xFF:
             raise AssembleError(
                 f"blob {blob.role!r}: {blob.line_key}{index} fails its own "
                 "Intel-HEX checksum"
             )
         if record[3] == 0x04:  # extended linear address
+            # Must be exactly 2 data bytes, per the Intel-HEX spec -- and this
+            # is load-bearing twice over, not pedantry. This validator reads
+            # the upper address from fixed offsets record[4:6] while
+            # `_write_padded_image` reads it as `int(line[9:9 + count * 2])`,
+            # so any other length makes the two disagree: the writer would act
+            # on an address jump this function had approved, producing a
+            # megabytes-long image of padding that passes every check and gets
+            # a sha256 drafted onto it. A zero-length type-04 record would
+            # also index past the end of `record` here.
+            if record[0] != 2:
+                raise AssembleError(
+                    f"blob {blob.role!r}: {blob.line_key}{index} is an "
+                    f"extended-linear-address record declaring {record[0]} "
+                    f"data bytes, but Intel-HEX requires exactly 2 ({line!r})"
+                )
             upper = (record[4] << 8) | record[5]
         elif record[3] == 0x00:  # data
             address = upper * 0x10000 + ((record[1] << 8) | record[2])

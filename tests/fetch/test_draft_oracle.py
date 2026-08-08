@@ -6,11 +6,13 @@ pass -- if the drafter cannot reproduce the one entry known to be correct,
 the feature does not ship.
 """
 
+import hashlib
 from pathlib import Path
 
 import pytest
 
 from razerfw.cli.main import load_shipped_index
+from razerfw.fetch.assemble import _assemble_intel_hex
 from razerfw.fetch.dotnet_resources import read_resources
 from razerfw.fetch.draft import DraftResult, draft_blobs
 
@@ -21,6 +23,9 @@ ORNATA_RESOURCES = (
 #: BLE images. See test_the_drafter_refuses_the_ble_updater below.
 DEATHADDER_RESOURCES = (
     Path.home() / ".cache/razerfw/deathadder-extracted/DeviceUpdater.resources"
+)
+BLACKSHARK_RESOURCES = (
+    Path.home() / ".cache/razerfw/updater-extracted/BSUpdater.resources"
 )
 
 
@@ -50,27 +55,42 @@ def test_drafter_reproduces_the_ornata_entry():
     # `role` is deliberately not compared: it is human semantics ("keyboard")
     # the metadata does not encode; the drafter emits the neutral "device".
 
+    # The drafted blob must survive the index-driven entry point that will
+    # actually consume it -- `_assemble_intel_hex` adds a `start_address`
+    # cross-check that `draft_blobs` never exercises on itself. Inside
+    # `draft_blobs` the agreement is tautological, so only a round trip can
+    # catch the two drifting apart.
+    reassembled = _assemble_intel_hex(resources, drafted)
+    assert hashlib.sha256(reassembled).hexdigest() == drafted.sha256
 
-@pytest.mark.skipif(
-    not DEATHADDER_RESOURCES.exists(), reason="needs the cached DeathAdder updater"
+
+@pytest.mark.parametrize(
+    "label, path, pids",
+    [
+        ("deathadder", DEATHADDER_RESOURCES, ["009c", "009d", "0099"]),
+        ("blackshark", BLACKSHARK_RESOURCES, ["0576", "0577"]),
+    ],
 )
-@pytest.mark.parametrize("pid", ["009c", "009d", "0099"])
-def test_the_drafter_refuses_the_ble_updater(pid):
+def test_the_drafter_refuses_the_other_cached_updaters(label, path, pids):
     """The drafter hardcodes `transport: usb`, so it must never reach a BLE image.
 
-    That hardcoding is only safe because the CustomerFWU2Point5 gate excludes
-    the DeathAdder's `BLECustomerFWU` table, whose two images are Nordic Secure
-    DFU over BLE and which razerfw must never push over USB (CLAUDE.md,
-    "Index"). It uses a wholly different scheme (`Dock*`/`Mouse*`, no
-    `DeviceNum`), so it is refused at the first gate -- this pins that, since
-    an accidental widening of the gate would turn a refusal into a
-    mis-transported write authorization.
+    The DeathAdder's `BLECustomerFWU` table is the one cached updater carrying
+    BLE images -- two Nordic Secure DFU blobs razerfw must never push over USB
+    (CLAUDE.md, "Index"). Both it and the BlackShark's `BSUpdater.resources`
+    use wholly different schemes (`Dock*`/`Mouse*`, no `DeviceNum`), so both
+    are refused at the first gate. Pinned here because an accidental widening
+    of that gate would turn a refusal into a mis-transported write
+    authorization -- and because the BLVER/FWType gate that now backs
+    `_TRANSPORT` is only ever reached by tables that get past this one.
     """
-    resources = read_resources(DEATHADDER_RESOURCES)
+    if not path.exists():
+        pytest.skip(f"needs the cached {label} updater")
+    resources = read_resources(path)
     # Guard against the refusal being an empty/failed read rather than a real one.
     assert len(resources) > 100
     assert "DeviceNum" not in resources
 
-    result = draft_blobs(resources, device_pid=pid)
-    assert not isinstance(result, DraftResult)
-    assert "family unknown" in result.reason
+    for pid in pids:
+        result = draft_blobs(resources, device_pid=pid)
+        assert not isinstance(result, DraftResult)
+        assert "family unknown" in result.reason
