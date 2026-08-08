@@ -6,6 +6,12 @@ description: >-
 title: "[flash report] "
 labels: ["flash-report"]
 body:
+  - type: markdown
+    attributes:
+      value: >-
+        Promoting a device to `community-tested` turns flashing that USB ID on
+        by default for everyone else, so this form asks for everything that
+        decision needs. It should take about two minutes.
   - type: input
     id: device
     attributes:
@@ -27,6 +33,54 @@ body:
     validations:
       required: true
   - type: input
+    id: distro-kernel
+    attributes:
+      label: Distribution and kernel
+      description: >-
+        `uname -r` plus the distro name and release. razerfw talks to devices
+        over hidraw and usbfs, and which of the two works — and whether the
+        bootloader is reachable at all — depends on the kernel's HID binding
+        behaviour.
+      placeholder: "Fedora 41, 6.11.5-300.fc41.x86_64"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How was the device connected during the flash?
+      description: >-
+        The index records a `flash_usb_id` for devices that must be flashed
+        over their cable, so cable-versus-dongle changes what the report means.
+      options:
+        - Wired, directly to the machine
+        - Wired, through a hub or dock
+        - 2.4 GHz wireless dongle or receiver
+        - Bluetooth
+        - Other (say so below)
+    validations:
+      required: true
+  - type: dropdown
+    id: openrazer
+    attributes:
+      label: Was OpenRazer installed?
+      description: >-
+        razerfw stops the daemon for the flash and restarts it afterwards, so
+        whether it was there at all is part of what your run tested.
+      options:
+        - Not installed
+        - Installed, daemon was running
+        - Installed, daemon was stopped or masked
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: The exact command you ran
+      placeholder: sudo razerfw update 1532:02a2 --confirm-flash --allow-untested
+    validations:
+      required: true
+  - type: input
     id: version-before
     attributes:
       label: Firmware version before the flash
@@ -38,13 +92,41 @@ body:
       label: Firmware version after (from `razerfw check`)
     validations:
       required: true
+  - type: checkboxes
+    id: still-works
+    attributes:
+      label: Confirmation
+      description: >-
+        A version number reading back is not the same as a working device.
+        This is the claim the promotion actually rests on.
+      options:
+        - label: >-
+            I have rebooted or power-cycled the device since the flash, and it
+            still works normally — it enumerates, all its keys/buttons/audio
+            behave as before, and nothing about it has regressed.
+          required: true
+        - label: >-
+            I understand this report may be used to enable flashing this USB ID
+            by default for other people.
+          required: true
   - type: textarea
     id: record
     attributes:
       label: Flash record
       description: >-
         Paste the flash record razerfw wrote under ~/.cache/razerfw/
-        (flash-YYYYMMDD-HHMMSS.md). It contains no personal data — only
-        command timings and device replies.
+        (flash-YYYYMMDD-HHMMSS.md). It holds no personal data beyond device
+        paths — command timings, addresses, device replies, and on a failed
+        run the text of the error, which can include a path from your home
+        directory. Skim it before pasting.
     validations:
       required: true
+  - type: textarea
+    id: anything-else
+    attributes:
+      label: Anything else
+      description: >-
+        Anything that surprised you: retries, a long pause, a device that
+        vanished and came back, a step you had to repeat.
+    validations:
+      required: false

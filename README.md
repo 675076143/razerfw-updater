@@ -180,10 +180,13 @@ whatever its tier; and `--confirm-flash` is required for any write.
 ### Getting your device trusted
 
 Flashed your device successfully with `--allow-untested`? Open a
-[successful-flash report](https://github.com/rashidmya/openrazer-firmware-updater/issues/new?template=flash-report.yml)
-with your `razerfw --version`, the USB ID, versions before/after, and the flash
-record from `~/.cache/razerfw/`. That is the evidence for promoting the device
-to `community-tested`, which unlocks it for everyone.
+[successful-flash report](https://github.com/rashidmya/openrazer-firmware-updater/issues/new?template=flash-report.yml).
+The form asks for the USB ID, versions before and after, your distro and
+kernel, how the device was connected, the exact command, the flash record from
+`~/.cache/razerfw/`, and — the part that actually matters — confirmation that
+the device still works normally after a reboot or power cycle. That is the
+evidence for promoting the device to `community-tested`, which unlocks flashing
+it by default for everyone.
 
 ## Contributing a device
 
