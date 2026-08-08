@@ -90,3 +90,34 @@ def test_download_unpinned_known_sha256_mismatch_redownloads(tmp_path):
     assert digest == real_digest
     assert path == tmp_path / f"{real_digest}.exe"
     assert path.read_bytes() == payload
+
+
+def test_download_unpinned_sets_mode_0644(tmp_path):
+    """tempfile.mkstemp creates 0600 regardless of umask, and restore_owner only
+    chowns -- never chmods. Left alone, a download_unpinned cache entry ends up
+    on a different mode than its download_firmware sibling in the same
+    directory, and stays root-owned-and-unreadable if the chown fallback in
+    restore_owner is ever hit."""
+    payload = b"exe bytes"
+    path, _ = download_unpinned(
+        "https://example.invalid/u.exe", cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(payload),
+    )
+    assert path.stat().st_mode & 0o777 == 0o644
+
+
+def test_download_unpinned_cleans_up_temp_file_on_error(tmp_path):
+    """The old fixed '.unpinned.part' name self-healed by truncating itself on
+    the next call. A per-call-unique temp name does not, so a failed download
+    must clean up after itself or every failure leaves permanent litter."""
+
+    class ExplodingStream(io.BytesIO):
+        def read(self, *args, **kwargs):
+            raise OSError("network dropped mid-stream")
+
+    with pytest.raises(OSError):
+        download_unpinned(
+            "https://example.invalid/u.exe", cache_dir=tmp_path,
+            opener=lambda url: ExplodingStream(b"partial"),
+        )
+    assert list(tmp_path.glob("*.part")) == []

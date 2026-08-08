@@ -105,13 +105,28 @@ def download_unpinned(
     fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".unpinned-", suffix=".part")
     tmp = Path(tmp_name)
     digest = hashlib.sha256()
-    with opener(url) as stream, os.fdopen(fd, "wb") as out:
-        while chunk := stream.read(_CHUNK):
-            digest.update(chunk)
-            out.write(chunk)
+    try:
+        with opener(url) as stream, os.fdopen(fd, "wb") as out:
+            while chunk := stream.read(_CHUNK):
+                digest.update(chunk)
+                out.write(chunk)
+    except BaseException:
+        # Unlike the fixed name this replaced, a unique temp name is never
+        # reused, so it would never self-heal by truncation on a later call --
+        # any failure here (network, disk, anything) has to clean up after
+        # itself or every failed attempt leaves permanent litter.
+        tmp.unlink(missing_ok=True)
+        raise
 
     final = cache_dir / f"{digest.hexdigest()}.exe"
     os.replace(tmp, final)
+    # mkstemp always creates 0600, ignoring umask, and restore_owner below only
+    # ever chowns -- never chmods. Left alone that puts a mode-0600 file next
+    # to download_firmware's 0644 ones in the same cache dir, and if the chown
+    # fallback below is ever hit (its own docstring: failures are ignored),
+    # this file stays root-owned *and* unreadable rather than just
+    # root-owned. Match download_firmware's sibling files explicitly.
+    os.chmod(final, 0o644)
     restore_owner(final)
     return final, digest.hexdigest()
 
