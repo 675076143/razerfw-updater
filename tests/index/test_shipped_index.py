@@ -150,7 +150,9 @@ def test_ornata_v3_x_is_indexed():
     # `recover` needs. Switched in phase 3b stage 1.
     assert entry.driver == "ornata"
     assert entry.transaction_id == 0xFF
-    assert entry.trust is Trust.UNTESTED
+    # Promoted 2026-08-08: the maintainer flashed 2.01.00 successfully and the
+    # device read it back (docs/hardware-notes.md, "The first flash").
+    assert entry.trust is Trust.MAINTAINER_VERIFIED
     # Observed on a bus 2026-08-07 (D2 round-trip) -- the only bootloader PID in
     # the index that is a fact rather than a vendor declaration.
     assert entry.bootloader_usb_id == "1532:110e"
@@ -215,3 +217,17 @@ def test_blackshark_usb_release_has_all_three_resource_images():
     assert blobs["headset_slave"].sha256 == "93760262c0f9703dd89e5b72d744213c63900f191c983da6407eb87ecedc29f0"
     assert blobs["dongle"].sha256 == "82774c32ebeea497c785f8193793484ab361ccd228d72b332f0687915ef051f6"
     assert blobs["headset_master"].sha256 == "1d19230be121ce0d4c40a66e8f18b3e1fe239b908644ca47d708ce264d477b8b"
+
+
+def test_only_the_ornata_is_trusted_above_untested():
+    """The default flash path permits exactly the devices with a wire-confirmed
+    successful flash. Today that is the Ornata V3 X alone (2026-08-08,
+    docs/hardware-notes.md, "The first flash"). Raising any other entry above
+    `untested` must be a conscious act here as well as in the YAML: update this
+    list with the new USB ID and cite the evidence in the index entry."""
+    trusted = [
+        d.usb_id
+        for d in Index.load(shipped_path()).devices
+        if d.trust is not Trust.UNTESTED
+    ]
+    assert trusted == ["1532:02a2"]
