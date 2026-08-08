@@ -35,9 +35,36 @@ class Recorder:
         restore_owner(path)
 
     def note(self, message: str) -> None:
+        """Append `message` to `notes`, then try to put it on disk and on screen.
+
+        The in-memory append happens first and unconditionally, so a caller
+        reading `.notes` afterwards sees everything that was ever noted, even if
+        every I/O attempt below failed.
+
+        The disk write and the `print` are wrapped in one broad `except
+        Exception`, not narrower. `Recorder` exists precisely for operations
+        that may lose the terminal they were started from -- a flash outliving
+        its shell, an `EnterDeviceMode` that never comes back -- so `print` to a
+        closed stdout raising `BrokenPipeError` here is not hypothetical, it is
+        the exact scenario this class was built to survive. A logging call that
+        can abort the operation it is merely describing would defeat the class's
+        own purpose: every caller (`roundtrip`, the flash) is mid-sequence when
+        it calls `note`, often between a destructive step and the one that
+        undoes it, and a broken pipe is not a reason to abandon a device in that
+        state. `except Exception`, not `BaseException`: a `KeyboardInterrupt`
+        must still be able to stop things.
+
+        Deliberately silent on failure -- reporting the swallowed error would
+        mean printing or writing again, which is the very thing that may be
+        broken. Losing this one line of the record is the correct trade against
+        losing the operation it was describing.
+        """
         line = f"- `t+{self._monotonic() - self._start:7.3f}s`  {message}"
         self.notes.append(line)
-        with self.path.open("a") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-        print(line, flush=True)
+        try:
+            with self.path.open("a") as handle:
+                handle.write(line + "\n")
+                handle.flush()
+            print(line, flush=True)
+        except Exception:
+            pass

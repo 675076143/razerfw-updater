@@ -306,3 +306,17 @@ def test_an_unexpected_version_after_a_clean_flash_is_reported_but_not_a_failure
 
     assert result.flashed
     assert "unexpected" in result.message.lower()
+
+
+def test_a_two_byte_version_read_is_not_an_unexpected_version(tmp_path):
+    """razerfw's version read for this family returns only two bytes (M.NN), so
+    a device on the index's target "2.01.00" reads back as "2.1" -- not a typo,
+    a truncation. `Version` right-pads the shorter side with zeros before
+    comparing ((2, 1) vs (2, 1, 0), both pad to (2, 1, 0)), so this must compare
+    equal and raise no warning. A naive string comparison ("2.1" != "2.01.00")
+    would flag every single clean flash on this family as unexpected."""
+    kwargs, _driver, _calls = harness(tmp_path, confirm=True, version_after="2.1")
+    result = run_recover(**kwargs)
+
+    assert result.flashed
+    assert "unexpected" not in result.message.lower()

@@ -29,3 +29,25 @@ def test_notes_are_also_kept_in_memory_for_the_result_object(tmp_path):
     record = Recorder(tmp_path / "obs.md", monotonic=iter([0.0, 1.0]).__next__)
     record.note("hello")
     assert len(record.notes) == 1 and "hello" in record.notes[0]
+
+
+def test_a_broken_terminal_or_disk_does_not_abort_the_operation_being_recorded(tmp_path):
+    """`Recorder` exists precisely for runs that may lose their terminal -- a
+    flash outliving its shell, a device that never re-enumerates. If `note`
+    itself dies of that (e.g. `print` raising `BrokenPipeError` on a closed
+    stdout), the class that exists to survive the loss would be the thing that
+    fails because of it. `notes` must still see the message even when every
+    I/O attempt underneath fails."""
+    record = Recorder(tmp_path / "obs.md", monotonic=iter([0.0, 1.0]).__next__)
+
+    class ExplodingPath:
+        """Stands in for `record.path`: any attempt to open it blows up."""
+
+        def open(self, *_args, **_kwargs):
+            raise OSError("disk is gone")
+
+    record.path = ExplodingPath()
+
+    record.note("still recorded")  # must not raise
+
+    assert len(record.notes) == 1 and "still recorded" in record.notes[0]

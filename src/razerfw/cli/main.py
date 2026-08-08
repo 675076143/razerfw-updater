@@ -218,6 +218,10 @@ def _recover(args) -> int:
         return EXIT_ATTENTION
 
     print(result.message)
+    # `None` on a dry run -- no `Recorder` is opened until `--confirm`, so
+    # there is nothing to point at.
+    if result.record_path is not None:
+        print(f"\nObservations: {result.record_path}")
     return EXIT_OK
 
 

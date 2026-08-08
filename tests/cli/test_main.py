@@ -284,6 +284,7 @@ def test_recover_passes_confirm_through(monkeypatch):
         flashed = True
         message = "done"
         reported_usb_id = "1532:02a2"
+        record_path = None
 
     def fake(**kw):
         called.append(kw)

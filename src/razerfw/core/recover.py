@@ -45,6 +45,11 @@ class RecoverResult:
     reported_usb_id: str
     flashed: bool
     message: str
+    #: `None` for a dry run, which never opens a `Recorder` -- there is nothing
+    #: to point at. Set to the record's path once a confirmed run creates one,
+    #: mirroring `RoundTripResult.record_path` so the CLI can tell the operator
+    #: where the observations went.
+    record_path: Path | None = None
 
 
 def _open_driver(device: DetectedDevice, entry: IndexEntry):
@@ -64,26 +69,6 @@ def _verify_control_interface(device: DetectedDevice) -> DetectedDevice:
     from razerfw.core.access import verify_control_interface
 
     return verify_control_interface(device)
-
-
-def _note_safely(record: Recorder, message: str) -> None:
-    """Call `record.note(message)`, swallowing anything it raises.
-
-    Mirrors `flash.py`'s `_observe_safely` (deliberately reimplemented rather
-    than imported -- that one is private to `flash.py`, which is the write
-    sequence, not the recovery orchestration this module owns). The same
-    justification applies here: `Recorder.note` ends in `print(..., flush=True)`,
-    and `Recorder` exists precisely because a flash may lose the terminal it was
-    started from. Every note this module adds gets the same protection as the
-    ones `write_image` already makes through `observe` -- there is no principled
-    reason the target/image lines before the erase, or the version-confirmation
-    lines after it, deserve less defense against a broken pipe than the DFUErase
-    line sitting between them.
-    """
-    try:
-        record.note(message)
-    except Exception:
-        pass
 
 
 def run_recover(
@@ -232,16 +217,26 @@ def _recover_locked(
     # applied to the longer and more dangerous operation.
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     record = Recorder(record_path or cache_dir / f"flash-{stamp}.md")
-    _note_safely(record, f"target {entry.usb_id} on {device.hidraw_path or device.usbfs}")
-    _note_safely(
-        record,
-        f"image {len(image)} bytes, sha256 {blob.sha256.lower()}, verified on disk",
-    )
+    record.note(f"target {entry.usb_id} on {device.hidraw_path or device.usbfs}")
+    record.note(f"image {len(image)} bytes, sha256 {blob.sha256.lower()}, verified on disk")
 
     stopped_daemon = stop()
     restart_warning = ""
     try:
-        write_image(driver, image, blob.start_address, progress=progress, observe=record.note)
+        try:
+            write_image(driver, image, blob.start_address, progress=progress, observe=record.note)
+        except Exception as exc:  # noqa: BLE001 - record the failure, then let it propagate unchanged
+            # Without this, a flash that dies mid-write leaves a record that
+            # just stops after the last successful observation -- silent on
+            # the one run where the record matters most. The exception itself
+            # is not altered or swallowed; this only makes sure it is written
+            # down before it unwinds past `record`.
+            record.note(
+                f"FAILED: {exc}. The device has been left in bootloader mode "
+                "deliberately -- it was not told to start a half-written "
+                "image. Re-run `razerfw recover` to drive it again."
+            )
+            raise
     finally:
         # Restart only what was stopped, including on failure: a machine left
         # with OpenRazer stopped is a bad outcome, and the flash is over either
@@ -257,7 +252,7 @@ def _recover_locked(
                 )
 
     returned = wait(entry.usb_id, detect=detect)
-    _note_safely(record, f"returned as {returned.usb_id}")
+    record.note(f"returned as {returned.usb_id}")
 
     version_note = ""
     if read_version is not None:
@@ -269,7 +264,7 @@ def _recover_locked(
             # out against a device that is, in fact, working fine.
             flashable = wait_flashable(entry.usb_id, detect=detect)
             version = read_version(flashable, entry)
-            _note_safely(record, f"version after flash: {version}")
+            record.note(f"version after flash: {version}")
             if version != release.version:
                 version_note = (
                     f"; WARNING: unexpected version after a clean flash: read "
@@ -278,7 +273,7 @@ def _recover_locked(
                     "brick -- do NOT retry the flash on the strength of it"
                 )
         except Exception as exc:  # noqa: BLE001 - a failed confirmation is not a failed flash
-            _note_safely(record, f"version after flash could not be read: {exc}")
+            record.note(f"version after flash could not be read: {exc}")
 
     return RecoverResult(
         device, entry, reported_usb_id, flashed=True,
@@ -286,6 +281,7 @@ def _recover_locked(
             f"wrote {len(image)} bytes; device returned as {returned.usb_id}"
             f"{restart_warning}{version_note}"
         ),
+        record_path=record.path,
     )
 
 
