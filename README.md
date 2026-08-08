@@ -1,90 +1,141 @@
 # razerfw
 
-Linux firmware tooling for Razer peripherals.
+Linux firmware updater for Razer peripherals.
 
 Razer ships Windows-only firmware updaters, is absent from LVFS/fwupd, and
-OpenRazer has no firmware write path. `razerfw` aims to close that gap.
+OpenRazer has no firmware write path. `razerfw` closes that gap: it detects
+connected Razer devices, reports whether their firmware is outdated, and — for
+devices with a proven flash path — updates them.
 
-**Status: `check` is usable; flashing is written but not usable.**
-
-`razerfw check` works — it detects Razer devices, reads the running firmware
-version, and reports whether it's outdated against a bundled device index. It
-also flags a device stranded in bootloader mode. It is strictly read-only and
-makes no network requests.
-
-**Do not attempt to flash anything with this yet.** `razerfw update` and
-`razerfw recover` are implemented, tested against a simulated device, and
-deliberately unproven: every byte they send was reverse-engineered from Razer's
-Windows updater and **none of it has ever been observed on a real wire**. They
-have not been run against hardware even once, and a failed flash on a Razer
-peripheral is not obviously recoverable. They are dry runs by default and write
-only behind `--confirm-flash`; that flag guards against a slip, not against the risk.
-Treat them as unreleased.
+**Status:** `check` works broadly. Flashing is implemented end to end and has
+been wire-proven on exactly **one** device: the Razer Ornata V3 X keyboard
+(`1532:02a2`), flashed successfully on 2026-08-08. Every other device in the
+index is `untested` and refused by default.
 
 ## Install
 
+From PyPI:
+
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e .
+pipx install razerfw
 ```
 
-Reading a device's firmware version uses a HID *feature report*, which requires
-opening the hidraw node read-write — so even the read-only `check` needs device
-access. Grant it with the shipped udev rule:
+On Arch and derivatives, the AUR package installs the udev rule and the
+`razerfw` group automatically:
+
+```bash
+# via your AUR helper, e.g.:
+paru -S razerfw
+sudo usermod -aG razerfw "$USER"   # then log out and back in
+```
+
+On other distros, reading a device version needs read-write access to its
+hidraw node (HID feature reports require `O_RDWR` even for reads). Either run
+under `sudo`, or install the shipped udev rule from the repo:
 
 ```bash
 sudo groupadd -f razerfw && sudo usermod -aG razerfw "$USER"
-sudo cp packaging/udev/99-razerfw.rules /etc/udev/rules.d/
+sudo curl -sSf -o /etc/udev/rules.d/99-razerfw.rules \
+  https://raw.githubusercontent.com/rashidmya/openrazer-firmware-updater/master/packaging/udev/99-razerfw.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 # log out and back in for the group change to take effect
 ```
 
-Without this you'll see `unreadable` rows; you can also run under `sudo` as a
-one-off.
+Without the rule, keyboards are the awkward case: they get no uaccess ACL on
+most distros, so their hidraw nodes are root-only and even a read needs `sudo`.
+Flashing needs root in any case — the machine-wide lock lives in `/run/lock`.
 
-## Usage
+## Checking firmware
 
 ```bash
 razerfw check
 ```
 
-Illustrative output (a real `CURRENT` version requires the per-device protocol id
-to be confirmed against hardware — see `docs/hardware-notes.md`):
-
 ```
-DEVICE                   USB ID     CURRENT  LATEST  STATUS
------------------------  ---------  -------  ------  -----------------
-Razer BlackShark V3 Pro  1532:0577  2.05     -       no firmware known
+DEVICE                       USB ID     CURRENT  LATEST   STATUS
+---------------------------  ---------  -------  -------  -----------------
+Razer Razer Ornata V3 X      1532:02a2  2.1      2.01.00  up-to-date
+Razer Inc BlackShark V3 Pro  1532:0577  1.0      -        no firmware known
 ```
 
-Exit codes: `0` all current (or nothing to check) · `1` something outdated ·
-`2` no devices found · `3` error · `4` a device is unreadable or stranded in
-bootloader mode.
+`check` is strictly read-only and makes no network requests — the device index
+ships with the package. Exit codes: `0` every device current (or none has known
+firmware) · `1` something outdated · `2` no devices found · `3` error · `4` a
+device is unreadable or stranded in bootloader mode.
 
-Set `RAZERFW_DEBUG=1` to get a full traceback instead of a one-line error, for
-bug reports.
+If OpenRazer is installed, `check` reads through it first (D-Bus, then sysfs)
+and falls back to talking to the device directly. It works fine without it.
+Versions read through OpenRazer carry only two components (`2.1`), where a
+direct read of the same field gives all three (`2.01.00`); razerfw compares
+them zero-padded, so those two are equal and the row above really is current.
 
-## Notes on Razer hardware
+## Flashing
 
-- Some devices present **different USB product IDs by connection mode** and switch
-  live. The BlackShark V3 Pro is `1532:0576` on its USB cable and `1532:0577` on
-  the 2.4 GHz wireless dongle — the same headset. Both are in the index so `check`
-  recognises it either way; firmware (a later phase) is flashed over the cable PID.
-- `razerfw` talks to `/dev/hidraw*` directly and does **not** depend on OpenRazer.
-  If the OpenRazer daemon is running it polls the same device, which can interfere
-  with a read; stop it if results look inconsistent.
+**Read this section before flashing anything.**
 
-## Design
+`razerfw update` is a dry run by default: it reads the running version off the
+device, downloads Razer's official updater, verifies it against a pinned
+sha256, extracts and verifies the firmware image, and tells you what it *would*
+do. Nothing is written to the device.
 
-See `docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md` for the
-full design, and `docs/hardware-notes.md` for empirical per-device findings.
+```bash
+sudo razerfw update          # dry run — always do this first
+sudo razerfw update --confirm-flash
+```
 
-`razerfw check` is read-only and makes no network requests — the device index
-ships with the package.
+A real flash stops the OpenRazer daemon, puts the device in bootloader mode,
+erases, programs, verifies, reboots the device, and confirms the new version.
+A per-run record is written under `~/.cache/razerfw/` — keep it; it is what a
+bug report needs.
+
+### The safety model
+
+Every indexed device carries a trust tier:
+
+| tier | meaning | default |
+|---|---|---|
+| `maintainer-verified` | a maintainer flashed this exact USB ID successfully | flashable |
+| `community-tested` | a user reported a successful flash | flashable |
+| `untested` | nobody has flashed this with razerfw | **refused** |
+
+`--allow-untested` overrides the refusal. Understand what it signs you up for:
+the flash protocol was reverse-engineered from Razer's Windows updater, and on
+an untested device **you are the first person to try it**. A failed flash may
+leave the device in bootloader mode; `razerfw recover` exists and has been
+proven on a healthy bootloader, but **recovery from a genuinely failed flash
+has never been exercised** — nothing has ever failed mid-write. A bricked
+device is a real possibility.
+
+Independent structural gates (no flag relaxes these): firmware images are
+sha256-verified against the index before any device is touched; `update`
+refuses any device family whose bootloader-entry path razerfw has not reversed,
+whatever its tier; and `--confirm-flash` is required for any write.
+
+### Getting your device trusted
+
+Flashed your device successfully with `--allow-untested`? Open a
+[successful-flash report](https://github.com/rashidmya/openrazer-firmware-updater/issues/new?template=flash-report.yml)
+with your `razerfw --version`, the USB ID, versions before/after, and the flash
+record from `~/.cache/razerfw/`. That is the evidence for promoting the device
+to `community-tested`, which unlocks it for everyone.
 
 ## Contributing a device
 
-Add an entry to `src/razerfw/index/devices.yaml`. Leave `trust: untested` unless
-you have actually flashed the device successfully. A device that presents a
-separate wireless/USB PID gets one entry per PID (see the BlackShark V3 Pro).
-Never commit firmware blobs.
+Add an entry to `src/razerfw/index/devices.yaml`: the device's USB ID, its
+family driver, and the vendor updater's URL and sha256. Leave
+`trust: untested` — tiers are only raised with flash evidence. A device that
+presents separate wireless/USB PIDs gets one entry per PID (see the BlackShark
+V3 Pro). **Never commit firmware blobs** — images are downloaded from Razer
+and rebuilt locally at runtime, and are never redistributed.
+
+## Troubleshooting
+
+- `unreadable` rows → device access; see Install for the udev rule, or `sudo`.
+- `RAZERFW_DEBUG=1` prints a full traceback instead of a one-line error.
+- A device stuck showing a `1532:110e`-style bootloader ID → `razerfw check`
+  will flag it and print the exact `recover` command.
+
+## Design
+
+Full design: `docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`.
+Empirical per-device findings: `docs/hardware-notes.md`. License: GPL-2.0-or-later.
