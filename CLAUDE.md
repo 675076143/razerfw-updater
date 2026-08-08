@@ -274,6 +274,17 @@ see the delay-tier note below.
     Its target is `ROUNDTRIP_USB_ID`, a **module constant** — deliberately not
     an index field, because whether `expendable` belongs in the index is still
     an open question.
+    Since 2026-08-08 all four device-touching commands share one selection
+    rule (`core/select.py`, strict: 2+ detected devices require an explicit
+    selector; spec `docs/superpowers/specs/2026-08-08-device-selection-design.md`) --
+    `roundtrip` and `recover` gained the same optional positional selector
+    `update`/`extract` had, `roundtrip`'s constant now acts as an allowlist
+    the selector cannot override, `recover` refuses a selected device that
+    is not in bootloader mode instead of auto-finding one, and `update`
+    passes the freshly-entered bootloader's node path as the selector for
+    its delegated `run_recover` call (without which a second connected
+    device would make the inner selection refuse AFTER the irreversible
+    entry command).
   - `tests/fakes/fake_bootloader.py` is the DFU state machine as a `Transport`,
     so the real driver, sequence and orchestration run end to end in CI. **Read
     its docstring before trusting it** — it was built from the same RE as the

@@ -107,9 +107,13 @@ If that is not an acceptable bet on the device in front of you, stop here.
 
 ## Step 1 — the free rehearsal (do this even if you skip step 2)
 
+(since 2026-08-08 every device-touching command requires an explicit
+selector whenever a second Razer device is connected — the commands below
+already include the Ornata's usb id, `1532:02a2`, for that reason)
+
 ```bash
 cd /home/buga/Dev/openrazer-firmware-updater
-sudo .venv/bin/razerfw update --allow-untested
+sudo .venv/bin/razerfw update 1532:02a2 --allow-untested
 ```
 
 No `--confirm-flash`. This runs every gate, reads the version off the device,
@@ -211,7 +215,7 @@ exercises the net's accept-path for real anyway, via `update`'s delegation to
 **Terminal 1** — enter the bootloader and pause in it:
 
 ```bash
-sudo .venv/bin/razerfw roundtrip --confirm-bootloader-entry --pause-in-bootloader
+sudo .venv/bin/razerfw roundtrip 1532:02a2 --confirm-bootloader-entry --pause-in-bootloader
 ```
 
 It runs exactly like the plain round-trip up through `identify`, then prints
@@ -219,7 +223,7 @@ something like:
 
 ```
 >>> Paused in the bootloader. In another terminal, run:
-        sudo .venv/bin/razerfw recover --allow-untested
+        sudo .venv/bin/razerfw recover 1532:110e --allow-untested
     (a dry run -- it writes nothing) to see whether recover reaches this device.
     Press Enter here -- or Ctrl-C -- to release the pause and send DFUExit.
 ```
@@ -229,7 +233,7 @@ and blocks. Leave it there.
 **Terminal 2** — while terminal 1 is paused, run the dry run:
 
 ```bash
-sudo .venv/bin/razerfw recover --allow-untested
+sudo .venv/bin/razerfw recover 1532:110e --allow-untested
 ```
 
 ### What a good result looks like
@@ -244,10 +248,18 @@ dry run: would write 19736 bytes to 1532:02a2 at 0x00002000. Re-run with --confi
 ```
 
 No `--confirm-flash` was given, so nothing is written. That message — not an
-error — is "the net reaches the device," the thing Step 2 exists to check. If
-`recover` instead exits with *"no device is in bootloader mode,"* terminal 1
-is not actually paused (check it didn't error out before reaching the pause)
-or the device already self-exited (see the clock below). If it exits with
+error — is "the net reaches the device," the thing Step 2 exists to check.
+**The diagnostic `recover` used to give here, *"no device is in bootloader
+mode,"* was retired by the 2026-08-08 selection rework** (`core/select.py`)
+and no longer appears; its successors are *"no Razer devices found"* (no
+Razer device is connected at all), *"multiple devices present; pass a USB
+id (1532:02a2), /dev/hidrawN, or /dev/bus/usb/BBB/DDD"* (a second Razer
+device is connected and no selector was given — should not happen with the
+command above, which already passes `1532:110e`), and *"1532:110e is not
+in bootloader mode"* (the selected device exists but has already left the
+bootloader). If `recover` exits with that last message, the device already
+self-exited (see the clock below) or terminal 1 is not actually paused
+(check it didn't error out before reaching the pause). If it exits with
 *"could not be verified as declaring the standard 90-byte control report,"*
 **check terminal 1's log for `releasing the bootloader's usb interface claim`
 first** — a busy interface (terminal 2 running before that line, or before
@@ -276,7 +288,7 @@ as part of the rehearsal's success criteria.
 ## Step 3 — the flash
 
 ```bash
-sudo .venv/bin/razerfw update --confirm-flash --allow-untested
+sudo .venv/bin/razerfw update 1532:02a2 --confirm-flash --allow-untested
 ```
 
 `--allow-untested` is required: the index entry's `trust` is `untested`.
