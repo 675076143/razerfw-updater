@@ -6,4 +6,15 @@
 #   sudo cp packaging/udev/99-razerfw.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 #   # log out and back in for the group change to take effect
+#
+# SECURITY: this matches EVERY hidraw node of any Razer device, not only the
+# vendor control interface razerfw actually talks to -- the control interface
+# is identified from the HID report descriptor at runtime, which udev cannot
+# do here. On a Razer keyboard that includes the interface carrying keystrokes,
+# so any member of the 'razerfw' group can read raw HID input reports from it,
+# i.e. what you type. Put yourself in the group and nobody else, or skip the
+# rule and run razerfw under sudo. Narrowing the match is a deliberate design
+# decision, not a drive-by edit: it would have to reproduce the descriptor-based
+# interface pick, and getting it wrong silently removes access to the one node
+# that matters.
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", MODE="0660", GROUP="razerfw"

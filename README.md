@@ -12,13 +12,46 @@ been wire-proven on exactly **one** device: the Razer Ornata V3 X keyboard
 (`1532:02a2`), flashed successfully on 2026-08-08. Every other device in the
 index is `untested` and refused by default.
 
+Not affiliated with, authorised by, or endorsed by Razer Inc. "Razer" and the
+device names below are their trademarks, used here only to say which hardware
+this talks to. razerfw downloads Razer's own updater binaries from Razer's
+servers at runtime and redistributes nothing. Firmware flashing can permanently
+destroy hardware; there is no warranty (see the License section).
+
+## Supported devices
+
+Everything razerfw knows about ships in
+[`src/razerfw/index/devices.yaml`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/src/razerfw/index/devices.yaml).
+If your device is not here, `check` will list it as unknown and no flash is
+possible.
+
+| device | USB ID | latest indexed firmware | trust |
+|---|---|---|---|
+| Razer Ornata V3 X | `1532:02a2` | 2.01.00 | `maintainer-verified` |
+| Razer BlackShark V3 Pro (USB cable) | `1532:0576` | 1.3.3 | `untested` |
+| Razer BlackShark V3 Pro (wireless) | `1532:0577` | — (flash over `1532:0576`) | `untested` |
+| Razer DeathAdder V2 X HyperSpeed (receiver) | `1532:009c` | 1.02.00 | `untested` |
+
+`untested` means nobody has ever completed a flash of that device with razerfw
+— see "The safety model" below before you volunteer.
+
 ## Install
+
+Requires Linux and Python 3.11 or newer.
 
 From PyPI:
 
 ```bash
 pipx install razerfw
 ```
+
+⚠ `pipx` installs to `~/.local/bin`, which `sudo` drops from `PATH` via its
+`secure_path` default on essentially every distro — so plain `sudo razerfw`
+after a `pipx install` fails with `command not found`. The flashing examples
+below use `sudo "$(command -v razerfw)"`, which resolves the path in your own
+shell before `sudo` sees it. A system-wide install (the AUR package, or
+`sudo pip install --break-system-packages razerfw`) puts `razerfw` on
+`secure_path` and needs no such dance.
 
 On Arch and derivatives, the AUR package installs the udev rule and the
 `razerfw` group automatically:
@@ -44,6 +77,14 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 Without the rule, keyboards are the awkward case: they get no uaccess ACL on
 most distros, so their hidraw nodes are root-only and even a read needs `sudo`.
 Flashing needs root in any case — the machine-wide lock lives in `/run/lock`.
+
+⚠ Know what that group grants. The rule matches *every* hidraw node of any
+Razer device (`KERNEL=="hidraw*", ATTRS{idVendor}=="1532"`), not just the
+vendor control interface — so on a Razer keyboard it also covers the interface
+that carries your keystrokes, and any member of the `razerfw` group can read
+them. Joining that group is therefore a real trust decision: put yourself in it
+and nobody else, and if you would rather not, use `sudo` for every razerfw
+command instead and skip the rule entirely.
 
 ## Checking firmware
 
@@ -79,14 +120,39 @@ sha256, extracts and verifies the firmware image, and tells you what it *would*
 do. Nothing is written to the device.
 
 ```bash
-sudo razerfw update          # dry run — always do this first
-sudo razerfw update --confirm-flash
+sudo "$(command -v razerfw)" update 1532:02a2                   # dry run — always do this first
+sudo "$(command -v razerfw)" update 1532:02a2 --confirm-flash
 ```
 
 A real flash stops the OpenRazer daemon, puts the device in bootloader mode,
 erases, programs, verifies, reboots the device, and confirms the new version.
 A per-run record is written under `~/.cache/razerfw/` — keep it; it is what a
 bug report needs.
+
+### Saying which device
+
+`update`, `recover`, `extract` and `roundtrip` all take the same optional
+selector. The rule is strict: **with two or more Razer devices connected, a
+selector is required** — even when only one of them could possibly be the
+target. These commands can write to hardware, so razerfw would rather refuse
+than guess. With exactly one device connected you can leave it off.
+
+A selector is a USB ID (`1532:02a2`), a hidraw node (`/dev/hidraw9`) or a usbfs
+node (`/dev/bus/usb/001/013`); it must match exactly one connected device. The
+usbfs form is the one to reach for when a device is stranded in bootloader
+mode, since it then has no hidraw node and several Razer models share the same
+bootloader PID. `razerfw check` prints the USB IDs, and any refusal lists every
+device it saw.
+
+### Gates that can refuse a flash
+
+Beyond the trust tier below, `update` refuses to write when the device reports
+a battery level under 50% (read from OpenRazer's `charge_level`; skipped when
+no level is available, as on wired hardware), and when the index says the
+family must be flashed over its USB cable (`flash_usb_id`) but the device is
+currently enumerated on its wireless PID. The BlackShark V3 Pro is the live
+example: connected on the 2.4 GHz dongle as `1532:0577`, it is told to connect
+the cable and come back as `1532:0576`.
 
 ### The safety model
 
@@ -128,6 +194,21 @@ presents separate wireless/USB PIDs gets one entry per PID (see the BlackShark
 V3 Pro). **Never commit firmware blobs** — images are downloaded from Razer
 and rebuilt locally at runtime, and are never redistributed.
 
+To build and test a checkout (no hardware needed — the whole suite runs against
+fakes):
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e . pytest
+pytest
+```
+
+A green run does not mean everything ran. `tests/fetch/test_shipped_index_hashes.py`
+rebuilds every indexed firmware image and checks it against the index hashes —
+the project's only oracle — and it *skips* unless the vendor updaters are
+already unpacked under `~/.cache/razerfw/` (the exact directories are listed at
+the top of that file). Nothing in it is committed, per the no-blobs rule above.
+
 ## Troubleshooting
 
 - `unreadable` rows → device access; see Install for the udev rule, or `sudo`.
@@ -137,8 +218,10 @@ and rebuilt locally at runtime, and are never redistributed.
 
 ## Design
 
-Full design: `docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`.
-Empirical per-device findings: `docs/hardware-notes.md`.
+Full design:
+[`docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md).
+Empirical per-device findings:
+[`docs/hardware-notes.md`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/docs/hardware-notes.md).
 
 ## License
 
@@ -153,4 +236,5 @@ This program is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-The full text of version 2 is in [`LICENSE`](LICENSE).
+The full text of version 2 is in
+[`LICENSE`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/LICENSE).
