@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
-from razerfw.fetch.extract import extract_firmware, verify_blob
+from razerfw.fetch.extract import extract_firmware, unpack_updater, verify_blob
 from razerfw.index.schema import Blob, BlobEncoding, BlobSource
 
 BLOB_BYTES = b"headset firmware image"
@@ -123,6 +123,20 @@ def test_present_unpacker_that_fails_does_not_blame_a_missing_package(tmp_path, 
     message = str(excinfo.value)
     assert "7z is installed but failed to open it" in message
     assert "pacman" not in message
+
+
+def test_unpack_updater_runs_runner_without_blob_claims(tmp_path):
+    calls = []
+
+    def runner(exe_path, dest_dir):
+        calls.append((exe_path, dest_dir))
+        (dest_dir / "some.file").write_bytes(b"x")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    unpack_updater(tmp_path / "u.exe", dest, runner=runner)
+    assert calls == [(tmp_path / "u.exe", dest)]
+    assert (dest / "some.file").exists()
 
 
 @pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")

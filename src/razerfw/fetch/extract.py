@@ -123,6 +123,23 @@ def verify_blob(dest_dir: Path, blob: Blob) -> Path:
     return path
 
 
+def unpack_updater(
+    exe_path: Path,
+    dest_dir: Path,
+    runner: Runner = _default_runner,
+) -> None:
+    """Unpack the updater with no blob expectations.
+
+    `extract_firmware` verifies declared blobs as it goes; `contribute` has no
+    blobs yet -- it unpacks to inventory what is there.
+    """
+    check_owner(dest_dir)
+    runner(exe_path, dest_dir)
+    # The unpack creates a whole tree; hand it back before anything is written
+    # into it, so a later unprivileged run is not locked out of its own cache.
+    restore_owner(dest_dir)
+
+
 def extract_firmware(
     exe_path: Path,
     dest_dir: Path,
@@ -130,9 +147,5 @@ def extract_firmware(
     runner: Runner = _default_runner,
 ) -> list[tuple[Blob, Path]]:
     """Unpack exe_path into dest_dir and return each (blob, verified path)."""
-    check_owner(dest_dir)
-    runner(exe_path, dest_dir)
-    # The unpack creates a whole tree; hand it back before anything is written
-    # into it, so a later unprivileged run is not locked out of its own cache.
-    restore_owner(dest_dir)
+    unpack_updater(exe_path, dest_dir, runner)
     return [(blob, verify_blob(dest_dir, blob)) for blob in blobs]
