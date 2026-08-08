@@ -429,6 +429,13 @@ The decision documents, updated post-run:
   bootloader over hidraw at all (section C assumed it could), and an idle
   bootloader **self-heals in ~5 minutes** (n=1), so "stranded" is less
   permanent than the plan assumed — wait before escalating.
+- `docs/ornata-d3-runbook.md` — the flash runbook, drafted 2026-08-08 and **not
+  yet executed**. Two rehearsals before the write (the no-flag `update`, then a
+  dry-run `recover` against a bootloader-mode device — the only way to confirm
+  the recovery net without erasing), every record line the run should emit, and
+  a failure table keyed on what the record actually says. ⚠ Its existence is not
+  D3: **that decision is still untaken**, and the runbook is explicit that the
+  authorisation belongs to the operator at the keyboard, never an agent.
 
 The ground truth ledger after all three runs:
 
