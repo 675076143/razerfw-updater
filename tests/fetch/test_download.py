@@ -3,6 +3,7 @@ import io
 
 import pytest
 
+from razerfw.fetch import download as download_module
 from razerfw.fetch.download import download_firmware, download_unpinned
 from razerfw.fetch.errors import ChecksumMismatch
 
@@ -119,5 +120,26 @@ def test_download_unpinned_cleans_up_temp_file_on_error(tmp_path):
         download_unpinned(
             "https://example.invalid/u.exe", cache_dir=tmp_path,
             opener=lambda url: ExplodingStream(b"partial"),
+        )
+    assert list(tmp_path.glob("*.part")) == []
+
+
+def test_download_unpinned_cleans_up_temp_file_when_replace_fails(tmp_path, monkeypatch):
+    """Streaming isn't the only way this can fail -- the rename onto the final
+    {hash}.exe path can too (EACCES, EROFS, EDQUOT). That call has to sit
+    inside the same guarded region as the streaming loop, or a rename-time
+    failure orphans the temp file: the exact bug this cleanup exists to
+    prevent, just reached through a different failure point."""
+
+    def failing_replace(src, dst):
+        raise OSError("simulated rename failure")
+
+    monkeypatch.setattr(download_module.os, "replace", failing_replace)
+
+    payload = b"exe bytes"
+    with pytest.raises(OSError):
+        download_unpinned(
+            "https://example.invalid/u.exe", cache_dir=tmp_path,
+            opener=lambda url: io.BytesIO(payload),
         )
     assert list(tmp_path.glob("*.part")) == []

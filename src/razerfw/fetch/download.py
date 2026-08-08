@@ -110,16 +110,18 @@ def download_unpinned(
             while chunk := stream.read(_CHUNK):
                 digest.update(chunk)
                 out.write(chunk)
+        final = cache_dir / f"{digest.hexdigest()}.exe"
+        os.replace(tmp, final)
     except BaseException:
         # Unlike the fixed name this replaced, a unique temp name is never
         # reused, so it would never self-heal by truncation on a later call --
-        # any failure here (network, disk, anything) has to clean up after
-        # itself or every failed attempt leaves permanent litter.
+        # any failure here (network, disk, or the rename itself) has to clean
+        # up after itself or every failed attempt leaves permanent litter.
+        # Once os.replace above has succeeded, tmp no longer exists, so this
+        # is a harmless no-op on the success path.
         tmp.unlink(missing_ok=True)
         raise
 
-    final = cache_dir / f"{digest.hexdigest()}.exe"
-    os.replace(tmp, final)
     # mkstemp always creates 0600, ignoring umask, and restore_owner below only
     # ever chowns -- never chmods. Left alone that puts a mode-0600 file next
     # to download_firmware's 0644 ones in the same cache dir, and if the chown
