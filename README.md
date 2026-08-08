@@ -18,7 +18,7 @@ deliberately unproven: every byte they send was reverse-engineered from Razer's
 Windows updater and **none of it has ever been observed on a real wire**. They
 have not been run against hardware even once, and a failed flash on a Razer
 peripheral is not obviously recoverable. They are dry runs by default and write
-only behind `--confirm`; that flag guards against a slip, not against the risk.
+only behind `--confirm-flash`; that flag guards against a slip, not against the risk.
 Treat them as unreleased.
 
 ## Install

@@ -36,8 +36,8 @@ erases nothing** — enforced structurally, by a test that walks
 
 **What D2 does not authorise:**
 
-- `update --confirm` or `recover --confirm` as a *deliberate* act. That is D3,
-  which has not been taken.
+- `update --confirm-flash` or `recover --confirm-flash` as a *deliberate* act.
+  That is D3, which has not been taken.
 - The same command on any other device. `ROUNDTRIP_USB_ID` is a module constant
   and the command refuses anything else, but the authorisation is narrower than
   the code anyway.
@@ -46,7 +46,7 @@ erases nothing** — enforced structurally, by a test that walks
   nothing that cannot see the desk should be starting that.
 
 **What taking D2 already accepted:** if the device does not come back,
-`recover --confirm --allow-untested` is the response, and that is a **full
+`recover --confirm-flash --allow-untested` is the response, and that is a **full
 flash** — erase, program, verify, exit. There is no "just exit the bootloader"
 command. `DFUAbort` exists in Razer's DLL but is dead code with unknown wire
 semantics, and razerfw does not implement it.

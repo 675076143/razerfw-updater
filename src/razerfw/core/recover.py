@@ -207,7 +207,7 @@ def _recover_locked(
             device, entry, reported_usb_id, flashed=False,
             message=(
                 f"dry run: would write {len(image)} bytes to {entry.usb_id} at "
-                f"{blob.start_address:#010x}. Re-run with --confirm to write."
+                f"{blob.start_address:#010x}. Re-run with --confirm-flash to write."
             ),
         )
 

@@ -41,7 +41,8 @@ _PREFLIGHT_LENGTH = 16
 #: operator can be told at this moment is that the device is not lost.
 _RECOVERY_HINT = (
     "the device has been left in bootloader mode on purpose -- it was not told "
-    "to start a half-written image. Re-run `razerfw recover` to drive it again."
+    "to start a half-written image. Re-run `razerfw recover --confirm-flash` "
+    "to drive it again."
 )
 
 

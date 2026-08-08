@@ -1447,7 +1447,7 @@ them wrong is worse than no rename."
 ## Definition of done
 
 - [ ] All tests pass with no hardware attached.
-- [ ] `grep -rn -- "--confirm\b" docs/ CLAUDE.md src/ | grep -v confirm-flash | grep -v confirm-bootloader-entry` returns nothing.
+- [ ] `grep -rn -- "--confirm\b" docs/ CLAUDE.md src/ | grep -v confirm-flash | grep -v confirm-bootloader-entry` returns nothing **that is a stale invocation or a user-facing string**. As written this grep is unachievable and should not be run literally: it also matches `cli/main.py`'s rejection message and comments (which must keep saying `--confirm` — that is the string being rejected), this plan's own record of Task 11's rename, and the design specs' historical record of what was decided. Those are correct and must not be edited to satisfy the grep. Everything else — actual commands an operator would type, and strings razerfw prints — must not survive.
 - [ ] `_ERASE_BUDGET_S` is a module constant with the divergence documented at its definition.
 - [ ] The pre-flight cannot be skipped by any flag.
 - [ ] `recover` verifies a usbfs bootloader's interface rather than refusing it — without this the recovery path is unreachable and the flash has no net.

@@ -12,12 +12,21 @@ these corrections into any future incident:
 - **Section C assumed `recover` can reach a device at `1532:110e`. It
   cannot, over hidraw, ever:** the bootloader is EP0-only, Linux `usbhid`
   refuses to bind it, and no hidraw node exists.
-  ⚠ **Updated 2026-08-07: razerfw now has the usbfs/EP0 transport**, detection
-  finds endpoint-less devices, and `recover` goes through `core/access.py`, so
-  it will pick usbfs automatically. The transport is wire-confirmed in
-  application mode (the EP0 probe). **It has never been pointed at a
-  bootloader**, so treat section C as plausible-but-unexercised rather than
-  as the known-good path it was written to be.
+  ⚠ **Updated 2026-08-07, twice more, the same day.** First, the usbfs/EP0
+  transport landed: detection finds endpoint-less devices and `recover` goes
+  through `core/access.py`, so it picks usbfs automatically. Second, the
+  **usbfs round-trip actually pointed it at the bootloader** — `identify` and
+  `DFUExit` both answered, and the bootloader's own EP0 descriptor came back
+  byte-identical to the application's, so R1′ is answered: `recover` would
+  accept this device. Third, a live bug in `recover` itself was fixed
+  (stage 5, Task 8): it used to refuse any `control_verified=False` device,
+  which detection's passive sweep always reports for a bootloader — so it
+  would have refused the exact device section C is about, regardless of the
+  transport working. `recover` now verifies the interface itself (one EP0
+  `GET_DESCRIPTOR`) before deciding. ⚠ None of this means `recover` has run
+  against real hardware — the round-trip's checks were made directly, not
+  through `recover` — but section C is the known-good path again, not merely
+  plausible. Erase/program/verify have still never been sent to this device.
 - **The compensating discovery: an idle bootloader self-heals.** With an
   intact application image it exited on its own at ~t+299 s (n=1). So the
   first move when stranded *after a clean entry* is now: **wait five
@@ -154,7 +163,7 @@ for first.
 
 ```
 sudo .venv/bin/razerfw recover                      # dry run: identifies, verifies, writes nothing
-sudo .venv/bin/razerfw recover --confirm --allow-untested
+sudo .venv/bin/razerfw recover --confirm-flash --allow-untested
 ```
 
 Run the dry run first. It asks the bootloader which device it is, resolves the
@@ -162,12 +171,13 @@ index entry from the answer, and checksums the image — every step except the
 write. If the dry run cannot identify the device, the confirmed run will not
 help.
 
-⚠ **If it says `the control interface was guessed, not identified from its
-report descriptor`, that is a known gap, not a device fault.** No bootloader's
-report descriptor has ever been read, so razerfw's interface check is an
-assumption there — see R1′ in `docs/re/ornata-conformance-review.md`. Capture
-the descriptor before doing anything else, because it is the fix and it is also
-new information.
+⚠ **Updated 2026-08-07.** The dry run now verifies the interface itself (one
+EP0 `GET_DESCRIPTOR`) before deciding, and R1′ is answered — a healthy
+bootloader's descriptor is known to match, so a clean dry run should succeed
+outright. If it instead says `could not be verified as declaring the standard
+90-byte control report`, that is a real finding, not the known gap this
+paragraph used to describe: capture the descriptor by hand (below) and treat
+it as new information.
 
 ⚠ **Do not reach for the hidraw sweep here.** The bootloader has **no hidraw
 node**, so `/sys/class/hidraw/*` will show you every other device on the
@@ -252,7 +262,7 @@ this project will ever collect.
 - **Do not unplug the device during a program or erase sequence.** Everything
   else on this list is recoverable in principle; this is how you get a device
   that answers nothing.
-- **Do not re-run `update --confirm` on a device in bootloader mode.** razerfw
+- **Do not re-run `update --confirm-flash` on a device in bootloader mode.** razerfw
   refuses, but the instinct is wrong for a reason worth internalising: entering
   the bootloader from the bootloader is undefined.
 - **Do not send `DFUAbort` (`0x10`/`0x04`).** Its wire semantics are unknown and

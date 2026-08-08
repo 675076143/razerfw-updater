@@ -34,7 +34,8 @@ is unharmed, on `2.0`, and `EnterDeviceMode` provably sets **no sticky
 "update pending" state** — the assumption D2's safety case rested on, now
 observed to hold. Full account: `docs/hardware-notes.md`, "The D2 round-trip";
 raw record `~/.cache/razerfw/roundtrip-20260807-215943.md`.
-**554 tests, all passing with no device attached.**
+**579 tests, all passing with no device attached** (stage 5 landed
+2026-08-08 — see below; still D1-class, nothing run against hardware).
 
 ⚠ **That gap is closed in code, and the transport is now WIRE-CONFIRMED**
 (2026-08-07). `transport/usbfs.py` sends the same 90-byte reports as EP0
@@ -193,15 +194,15 @@ see the delay-tier note below.
   encodings and all three families. It **skips without `~/.cache/razerfw`**, so
   a green CI run has *not* run it. Note the scope: it is an oracle for the image
   bytes, and says nothing about the flash protocol, which still has none.
-- **Write path — phase 3b stages 1 and 2 are implemented; nothing is authorised
+- **Write path — phase 3b stages 1–5 are implemented; nothing is authorised
   to run against hardware.** `drivers/ornata.py` speaks all six flash commands
   (`DFUErase`/`Program`/`Verify`/`Exit`, the `0x10`/`0x80` identify, and — new
   in stage 2 — `EnterDeviceMode`, `class 0x00 / id 0x04`); `core/bootloader.py`
   does chunking and re-enumeration; `core/flash.py` is the
   erase→program→verify→exit sequence; `core/payload.py` picks the blob and
   enforces the constraint-3 checksum for both write commands;
-  `core/recover.py` + `razerfw recover --confirm` drive a device already in
-  bootloader mode, and `core/update.py` + `razerfw update --confirm` are that
+  `core/recover.py` + `razerfw recover --confirm-flash` drive a device already
+  in bootloader mode, and `core/update.py` + `razerfw update --confirm-flash` are that
   plus bootloader entry and a re-enumeration wait in front — **one delegation,
   literally `run_recover`**, so there is one write sequence and one checksum.
   Both commands are dry runs by default; `update`'s `--dry-run` flag is gone.
@@ -234,8 +235,12 @@ see the delay-tier note below.
     does not nest, even within one process.
   - **`core/roundtrip.py` + `razerfw roundtrip --confirm-bootloader-entry`** is
     stage 4: enter, identify, exit, **erase nothing**. A separate command so the
-    flash path cannot be fat-fingered into, and the flag shares no prefix with
-    `--confirm`. Its no-erase guarantee is structural — a test walks the
+    flash path cannot be fat-fingered into. It shares the `--confirm-` stem
+    with `update`/`recover`'s `--confirm-flash` (stage 5 renamed the old bare
+    `--confirm`), so `main()` rejects the bare `--confirm` explicitly, before
+    `parse_args`, naming the right flag per subcommand — that is what actually
+    keeps argparse's abbreviation matching from picking the wrong one, not the
+    flags' spelling. Its no-erase guarantee is structural — a test walks the
     module's syntax tree for calls to or imports of `erase`/`program`/
     `write_image`/`run_recover`. Observations are flushed to disk line by line
     as they happen, because the device being driven is the operator's keyboard
@@ -250,6 +255,41 @@ see the delay-tier note below.
     so the real driver, sequence and orchestration run end to end in CI. **Read
     its docstring before trusting it** — it was built from the same RE as the
     implementation, so it is a regression harness, not an oracle.
+  - **Stage 5 (2026-08-08) added the operational hardening a first real flash
+    needs — still D1-class, none of it run against hardware.**
+    `_ERASE_BUDGET_S = 5.0` gives erase its own wall-clock retry budget rather
+    than the fixed per-command allowance every other command gets: it is the
+    one unretried DFU command, and `DFUExit` alone blocked EP0 for ~378 ms on
+    the usbfs round-trip, so "a DFU command finishes fast" is not safe to
+    assume going into the command where running out strands the device. A
+    non-destructive `DFUVerify` read-back (`_preflight_verify`, four regions)
+    now runs before the erase.
+    ⚠ **It records and continues on failure rather than aborting, overruling
+    the written spec.** Reason: the fake bootloader models `DFUVerify` as
+    failing before any erase has happened, so an aborting pre-flight would
+    leave the flasher structurally unable to flash anything in CI. Its bytes
+    are forensic only until a real erase makes them meaningful, and its
+    **success path has no end-to-end coverage** — against the fake it always
+    takes the failure branch, so a green suite is not evidence `DFUVerify`
+    works; see `_preflight_verify`'s docstring, which says the same thing.
+    `wait_for_flashable_device` (`core/bootloader.py`) closes the race
+    `wait_for_usb_id` leaves open: the latter returns the instant a USB ID
+    enumerates, ahead of `usbhid`/the family driver binding, so code that
+    wants to *talk* to the device right after entry or a flash must wait for
+    a hidraw node, not just the PID. `Recorder.note` (`core/record.py`) now
+    swallows I/O and `print` failures (e.g. `BrokenPipeError` from a closed
+    terminal) — a class built to survive an operator losing their terminal
+    must not die of it; this also closed a dozen previously-unguarded `note`
+    calls in `roundtrip.py`. `flash.py`'s `_observe_safely` is a separate,
+    deliberate wrapper for a generic injected `observe` callable that need
+    not be a `Recorder` — do not collapse the two. A flash that fails
+    mid-write now records why before the exception propagates;
+    `RecoverResult` carries `record_path` and the CLI prints it. The
+    post-flash version check uses `Version` equality, not a string compare —
+    razerfw reads two version bytes, so an index target of `2.01.00` reads
+    back as `2.1`, and `Version` right-pads with zeros so the two compare
+    equal; a naive string compare would warn on every successful flash.
+    Pinned by a test.
 - **Write scaffolding** — `core/preflight.py` gates (battery ≥ 50%, trust,
   USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl stop/start);
   `core/lock.py` (flock).
@@ -304,29 +344,33 @@ hidraw/sysfs read. Not *run*: everything in the write path. The
 **BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
 it where phase 3a stopped, and the mouse protocol doc does not cover it.
 
-Next: **execute the stage 5 plan. It is written, it needs no decision, and none
-of it touches hardware.**
+Next: **D3 — a deliberate full flash on the Ornata. That is the maintainer's
+decision, not a task, and no further implementation work is queued ahead of
+it.**
 
-- Spec: `docs/superpowers/specs/2026-08-07-razerfw-phase3b-stage5-flash-design.md`
-- Plan: `docs/superpowers/plans/2026-08-07-stage5-flash.md` — twelve TDD tasks,
-  each with the failing test first and exact code. All D1-class.
+**Stage 5 landed 2026-08-08** (`docs/superpowers/plans/2026-08-07-stage5-flash.md`,
+twelve TDD tasks, all D1-class, none run against hardware; spec:
+`docs/superpowers/specs/2026-08-07-razerfw-phase3b-stage5-flash-design.md`).
 
-⚠ **Task 8 is a live bug, not a nicety, and it is the one to do first if you do
-only one.** `_recover_locked` refuses any device whose `control_verified` is
-False; detection's usbfs sweep is passive, so a bootloader-mode device **always**
-arrives False. `recover` therefore refuses the exact device the usbfs round-trip
-proved it would accept — **the recovery path the whole flash safety argument
-rests on is unreachable in practice.** R1′ came back "recover would accept it"
-and the code says no anyway.
+✅ **Task 8's live bug is fixed.** `recover` used to refuse any device whose
+`control_verified` was False; detection's usbfs sweep is passive, so a
+bootloader-mode device **always** arrived False, and `recover` refused the
+exact device the usbfs round-trip proved it would accept. It now calls
+`verify_control_interface` itself (one EP0 `GET_DESCRIPTOR`) before deciding —
+detail under "Write path" above. **The recovery path is reachable in code now;
+it has still never been exercised against real hardware.**
 
-The rest, in one line each: erase gets a 5 s wall-clock budget (it is the only
-unretried command, and `DFUExit` blocked EP0 for ~378 ms); a non-destructive
-`DFUVerify` read-back runs before the erase; the flash gets the round-trip's
-flush-to-disk record with every command's duration and every retry; `--confirm`
-becomes `--confirm-flash`, removed not aliased.
+The rest, in one line each (detail under "Write path" above): erase gets a 5 s
+wall-clock budget (it is the only unretried command, and `DFUExit` blocked EP0
+for ~378 ms); a non-destructive `DFUVerify` read-back runs before the erase,
+and — a deliberate deviation from the written spec — records and continues on
+failure rather than aborting; `wait_for_flashable_device` closes a
+re-enumeration race; the flash gets the round-trip's flush-to-disk record with
+every command's duration and every retry; `--confirm` became `--confirm-flash`,
+removed not aliased.
 
-**D3 is still untaken and stage 5 running is a separate decision from stage 5
-existing.** What remains genuinely unknowable without it: **R2** (whether the
+**D3 is still untaken and stage 5 existing is a separate fact from stage 5
+running.** What remains genuinely unknowable without it: **R2** (whether the
 retry budget suits a real erase — the plan's 5 s is a hedge, and the first flash
 *measures* it), **R4** (bootloader tid validation — `identify` only ever went out
 at `0x00`, which validating and non-validating bootloaders both answer), and
@@ -374,9 +418,10 @@ The ground truth ledger after all three runs:
 | `DFUVerify` `0x10`/`0x03` | ❌ RE-only, never sent |
 
 The fake bootloader got the protocol plausibly right and the transport wrong —
-trust it accordingly. ⚠ Note it also models `DFUExit` as *not* answering, which
-the hardware contradicts; harmless because nothing gates on it, but it is a
-place where a green test does not mean a correct model.
+trust it accordingly. Its `DFUExit` model was corrected in stage 5 (Task 3,
+2026-08-08): it now defaults to *answering* with `status 0x01` (BUSY) before
+exiting, matching what the usbfs round-trip actually observed, rather than the
+silence the original RE predicted.
 
 Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
 `updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
@@ -453,13 +498,14 @@ without the maintainer explicitly saying so in the conversation.
 
    ⚠ **As of phase 3b stage 2 (2026-08-07) razerfw contains that command.**
    `OrnataDriver.enter_bootloader` sends class `0x00` / id `0x04` / mode `0x01`,
-   and `razerfw update --confirm` reaches it. The mode byte is
+   and `razerfw update --confirm-flash` reaches it. The mode byte is
    `_BOOTLOADER_MODE`, a module constant; the method takes no argument; a test
    fails the build if any call site passes one. **The constraint is unchanged by
    its existence** — D1 authorised writing the code and explicitly did not
-   authorise running it. Do not run `update --confirm` or `recover --confirm`
-   against hardware, and do not treat "the flasher is reviewed" as satisfied
-   until stage 3 has actually happened and the maintainer has taken D2.
+   authorise running it. Do not run `update --confirm-flash` or
+   `recover --confirm-flash` against hardware, and do not treat "the flasher is
+   reviewed" as satisfied until stage 3 has actually happened and the
+   maintainer has taken D2.
 
 ## Hardware context
 
@@ -603,21 +649,27 @@ Keep this list current. Answering these changes the design.
   ⚠ **The usbfs round-trip did not settle it**: it exited the bootloader
   deliberately after 0.9 s and never idled, so there was nothing to observe.
   Settling it costs a deliberate ~5-minute wait in the bootloader.
-- **Latent: `wait_for_usb_id` returns before the hidraw nodes exist.** The
-  round-trip logged `returned as 1532:02a2 on None` — it matched the USB device
-  the instant it enumerated, ahead of `usbhid`/`razerkbd` binding. Harmless
-  today (`recover` uses only `returned.usb_id`, for a message), but any code
-  that wants to *talk* to a device right after a flash must wait for a node,
-  not just a PID.
+- ✅ **`wait_for_usb_id` returns before the hidraw nodes exist — fixed in code
+  by stage 5's `wait_for_flashable_device` (Task 9), unverified on hardware.**
+  The round-trip logged `returned as 1532:02a2 on None` — it matched the USB
+  device the instant it enumerated, ahead of `usbhid`/`razerkbd` binding.
+  `recover`'s post-flash version read now waits for a verified control
+  interface over an actual hidraw node before reading, rather than racing
+  it — but this has only run against the fake bootloader; `wait_for_usb_id`
+  itself is unchanged and still returns on the PID alone, so any *other* new
+  caller must still choose the right one deliberately.
 - **Do `DFUErase`/`DFUProgram`/`DFUVerify` work as reversed?** The three
   remaining RE-only rows, and the only way to find out is a real flash (D3,
   untaken). `identify` and `DFUExit` both worked, which is evidence the method
   producing the rows is sound — not evidence about these three.
-- **Is the ~36 ms per-command retry budget enough for a real erase (R2)?** Now
-  the highest-value unknown. `DFUExit` blocked EP0 for **~378 ms**, ~10× the
-  whole budget — it is the one command expected to be slow, but it means "a DFU
-  command finishes in 36 ms" is no longer safe to assume going into an erase,
-  which is the command where running out strands the device.
+- **Is erase's 5 s wall-clock budget enough for a real erase (R2)?** Now the
+  highest-value unknown. Stage 5 gave `DFUErase` its own `_ERASE_BUDGET_S = 5.0`
+  (`core/flash.py`) rather than sharing the ~36 ms per-command allowance every
+  other DFU command gets, precisely because `DFUExit` alone blocked EP0 for
+  **~378 ms** on the usbfs round-trip — ~10× that allowance, on the one command
+  expected to be slow. The 5 s figure is a hedge, not a measurement: only a
+  real erase (D3) settles whether it is enough, on the command where running
+  out strands the device.
 - **Is the DeathAdder receiver's bootloader also EP0-only?** Its updater
   declares the same `1532:110E` and the same framework; if its bootloader is
   also endpoint-less, the usbfs transport is a family requirement, not an

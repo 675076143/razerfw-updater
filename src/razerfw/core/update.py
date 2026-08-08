@@ -23,8 +23,8 @@ Everything before that delegation is refusal. In order:
 
 ⚠ **Nothing here is authorised to run against a device.** CLAUDE.md constraint 7
 forbids sending the bootloader-entry command to any device until the maintainer
-says otherwise, and implementing it does not grant that. `--confirm` is a gate
-against accident, not a substitute for the decision.
+says otherwise, and implementing it does not grant that. `--confirm-flash` is a
+gate against accident, not a substitute for the decision.
 """
 
 from __future__ import annotations
@@ -250,7 +250,7 @@ def _update_locked(
             message=(
                 f"dry run: would enter the bootloader and write {len(image)} bytes "
                 f"to {entry.usb_id} at {blob.start_address:#010x}, taking it from "
-                f"{current} to {release.version}. Re-run with --confirm to write."
+                f"{current} to {release.version}. Re-run with --confirm-flash to write."
             ),
         )
 
