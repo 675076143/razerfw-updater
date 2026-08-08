@@ -19,7 +19,7 @@ from razerfw.fetch.assemble import (
     AssembleError,
     _assemble_intel_hex,
     assemble,
-    find_resources_file,
+    find_resources_files,
     intel_hex_image_and_span,
 )
 from razerfw.fetch.dotnet_resources import ResourceError, read_resources
@@ -352,11 +352,37 @@ def test_finds_the_resources_file_by_the_keys_it_carries(tmp_path):
     write_resources(tmp_path / "unrelated.resources", {"Icon": b"\x00"})
     wanted = write_resources(tmp_path / "sub" / "DeviceUpdater.resources",
                              {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    assert find_resources_file(tmp_path, hex_blob()) == wanted
+    assert find_resources_files(tmp_path, hex_blob()) == [wanted]
 
 
-def test_refuses_when_two_files_carry_the_same_keys(tmp_path):
-    write_resources(tmp_path / "a.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    write_resources(tmp_path / "b.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    with pytest.raises(AssembleError, match="refusing to guess"):
-        find_resources_file(tmp_path, hex_blob())
+def test_reports_every_file_that_carries_the_same_keys(tmp_path):
+    """Returned rather than refused here: "none" and "several" are unrelated
+    situations and only the caller knows what each means to it. `extract.py`
+    refuses; `index/verify.py` needs to tell a refusal apart from an absence,
+    because an absence is what makes the oracle skip."""
+    a = write_resources(tmp_path / "a.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    b = write_resources(tmp_path / "b.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    assert find_resources_files(tmp_path, hex_blob()) == [a, b]
+
+
+def test_finds_nothing_rather_than_raising_when_no_file_carries_the_keys(tmp_path):
+    write_resources(tmp_path / "unrelated.resources", {"Icon": b"\x00"})
+    assert find_resources_files(tmp_path, hex_blob()) == []
+
+
+def test_a_malformed_resources_file_is_skipped_not_fatal(tmp_path):
+    """`read_resources` parses offsets straight out of the file, so a corrupt
+    header used to answer with `struct.error` -- neither a `ResourceError` nor
+    an `OSError`, and so caught by nobody. One stray bad file anywhere under a
+    root aborted the whole verification run."""
+    (tmp_path / "stray.resources").write_bytes(struct.pack("<Iii", 0xBEEFCACE, 1, 0x7FFFFFF0))
+    wanted = write_resources(tmp_path / "good.resources",
+                             {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    assert find_resources_files(tmp_path, hex_blob()) == [wanted]
+
+
+def test_read_resources_reports_a_corrupt_header_as_a_resource_error(tmp_path):
+    path = tmp_path / "x.resources"
+    path.write_bytes(struct.pack("<Iii", 0xBEEFCACE, 1, 0x7FFFFFF0))
+    with pytest.raises(ResourceError, match="malformed .resources file"):
+        read_resources(path)

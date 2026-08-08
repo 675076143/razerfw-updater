@@ -9,6 +9,7 @@ after it -- the same isolation rule `run_check` follows for devices.
 
 import hashlib
 import io
+import struct
 from dataclasses import replace
 from http.client import IncompleteRead
 
@@ -29,11 +30,18 @@ from razerfw.index.schema import (
 )
 from razerfw.index.verify import (
     Finding,
+    FindingKind,
     changed_entries,
     verify_network_entry,
     verify_release_from_roots,
 )
-from tests.fetch.test_assemble import EOF_RECORD, hex_record, write_resources
+from tests.fetch.test_assemble import EOF_RECORD, write_resources
+
+#: Valid `.resources` magic followed by a `skipBytes` that runs off the end of
+#: the file. The reader gets past the magic check and then blows up in
+#: `struct.unpack_from` -- a `struct.error`, which is neither a `ResourceError`
+#: nor an `OSError`.
+CORRUPT_RESOURCES = struct.pack("<Iii", 0xBEEFCACE, 1, 0x7FFFFFF0)
 
 
 def entry_with(*releases):
@@ -79,6 +87,7 @@ def test_network_verify_flags_a_hash_mismatch(tmp_path):
     )
     assert findings and "sha256" in findings[0].message
     assert findings[0].usb_id == "1532:aaaa"
+    assert findings[0].kind is FindingKind.MISMATCH
 
 
 def test_network_verify_passes_a_correct_provenance_pin(tmp_path):
@@ -104,6 +113,7 @@ def test_network_verify_turns_an_unreachable_url_into_a_finding(tmp_path):
         runner=lambda exe, dest: None,
     )
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNAVAILABLE
     assert "download failed" in findings[0].message
 
 
@@ -121,6 +131,7 @@ def test_network_verify_turns_a_malformed_url_into_a_finding(tmp_path):
         opener=refuse, runner=lambda exe, dest: None,
     )
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNAVAILABLE
     assert "unknown url type" in findings[0].message
 
 
@@ -136,6 +147,7 @@ def test_network_verify_turns_a_truncated_response_into_a_finding(tmp_path):
         runner=lambda exe, dest: None,
     )
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNAVAILABLE
     assert "download failed" in findings[0].message
 
 
@@ -152,6 +164,7 @@ def test_network_verify_turns_an_unpack_failure_into_a_finding(tmp_path):
         opener=lambda url: io.BytesIO(payload), runner=refuse,
     )
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNAVAILABLE
     assert "unpack failed" in findings[0].message
 
 
@@ -175,6 +188,7 @@ def test_network_verify_survives_a_cache_it_does_not_own(tmp_path, monkeypatch):
         runner=lambda exe, dest: None,
     )
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNAVAILABLE
     assert "owned by uid 4242" in findings[0].message
 
 
@@ -198,6 +212,70 @@ def test_network_verify_keeps_going_after_a_bad_release(tmp_path):
     assert "3.00.00" in findings[1].message
 
 
+def test_a_re_uploaded_installer_is_not_verified_against_the_old_extract(tmp_path):
+    """The unpack directory must be keyed by the updater's hash, not its version.
+
+    `7z x -y -o<dest>` **merges** into an existing tree rather than replacing
+    it, so a destination keyed by `(usb_id, version)` accumulates. Re-pinning
+    the same version at a different installer -- the exact "re-uploaded
+    installer" case this module exists to catch -- would then rebuild the blob
+    from the *previous* installer's leftovers and report green. Content
+    addressing makes that impossible by construction: different exe, different
+    directory.
+    """
+    image = b"the firmware that used to ship"
+    honest = b"installer one"
+    replacement = b"installer two, same version, different bytes"
+    blob = raw_blob(hashlib.sha256(image).hexdigest())
+    unpacked_into = []
+
+    def carries_the_firmware(exe_path, dest_dir):
+        unpacked_into.append(dest_dir)
+        write_resources(dest_dir / "DeviceUpdater.resources", {"DevXFWData": image})
+
+    def carries_nothing(exe_path, dest_dir):
+        # The replacement archive simply does not hold the resources any more.
+        # Nothing overwrites the previous tree's file; it just survives.
+        unpacked_into.append(dest_dir)
+        (dest_dir / "readme.txt").write_bytes(b"no firmware here")
+
+    first = release(sha256=hashlib.sha256(honest).hexdigest(), blobs=(blob,))
+    assert verify_network_entry(
+        entry_with(first), cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(honest), runner=carries_the_firmware,
+    ) == []
+
+    second = release(sha256=hashlib.sha256(replacement).hexdigest(), blobs=(blob,))
+    findings = verify_network_entry(
+        entry_with(second), cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(replacement), runner=carries_nothing,
+    )
+    assert unpacked_into[0] != unpacked_into[1], "two installers shared one tree"
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.NOT_CHECKED
+
+
+def test_the_same_installer_reuses_its_extracted_tree(tmp_path):
+    """The other half of content addressing: an unchanged index must not
+    re-unpack every updater on every run. Same exe, same directory."""
+    payload = b"an exe carrying resources"
+    image = b"\xa5" * 64
+    rel = release(sha256=hashlib.sha256(payload).hexdigest(),
+                  blobs=(raw_blob(hashlib.sha256(image).hexdigest()),))
+    unpacked_into = []
+
+    def unpack(exe_path, dest_dir):
+        unpacked_into.append(dest_dir)
+        write_resources(dest_dir / "DeviceUpdater.resources", {"DevXFWData": image})
+
+    for _ in range(2):
+        assert verify_network_entry(
+            entry_with(rel), cache_dir=tmp_path,
+            opener=lambda url: io.BytesIO(payload), runner=unpack,
+        ) == []
+    assert unpacked_into[0] == unpacked_into[1]
+
+
 def test_network_verify_rebuilds_blobs_from_what_it_unpacked(tmp_path):
     """The full oracle loop, offline: download, unpack, rebuild, compare."""
     payload = b"an exe carrying resources"
@@ -218,13 +296,13 @@ def test_network_verify_rebuilds_blobs_from_what_it_unpacked(tmp_path):
 # --- rebuilding from already-extracted trees --------------------------------
 
 
-def test_release_blob_verify_from_roots_flags_wrong_hash(tmp_path):
-    blob = hex_blob("22" * 32)
-    rel = release(blobs=(blob,))
-    findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
-    assert findings and (
-        "no root" in findings[0].message or "sha256" in findings[0].message
-    )
+# The plan's `test_release_blob_verify_from_roots_flags_wrong_hash` is
+# deliberately absent. It passed an empty `tmp_path`, so no hash was ever
+# rebuilt and the "sha256" half of its `or` was unreachable -- it asserted only
+# the not-found path under a name promising a mismatch.
+# `test_release_blob_verify_reports_a_rebuilt_hash_that_differs` and
+# `test_release_blob_verify_names_the_missing_key` below cover both paths, each
+# strictly and under an accurate name.
 
 
 def test_release_blob_verify_accepts_a_reproducible_hash(tmp_path):
@@ -242,6 +320,7 @@ def test_release_blob_verify_reports_a_rebuilt_hash_that_differs(tmp_path):
     rel = release(blobs=(blob,))
     findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
     assert len(findings) == 1
+    assert findings[0].kind is FindingKind.MISMATCH
     assert hashlib.sha256(image).hexdigest() in findings[0].message
     assert "does not match" in findings[0].message
 
@@ -280,7 +359,7 @@ def test_a_root_that_carries_the_keys_but_will_not_assemble_is_a_hard_finding(tm
     rel = release(blobs=(blob,))
     findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
     assert len(findings) == 1
-    assert "no root contains" not in findings[0].message
+    assert findings[0].kind is FindingKind.UNREBUILDABLE
     assert "could not be rebuilt" in findings[0].message
 
 
@@ -288,8 +367,59 @@ def test_release_blob_verify_names_the_missing_key(tmp_path):
     blob = hex_blob("22" * 32)
     rel = release(blobs=(blob,))
     findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
+    assert findings[0].kind is FindingKind.NOT_CHECKED
     assert "no root contains" in findings[0].message
     assert "DevXFWLine" in findings[0].message
+
+
+def test_a_corrupt_resources_file_nearby_does_not_stop_the_good_one(tmp_path):
+    """`find_resources_files` rglobs **every** `*.resources` under the root, so
+    the file that has to be malformed is not the blob's own -- any stray one in
+    an unpacked vendor tree will do. `read_resources`' header parse was
+    unguarded, and `struct.error` is neither a `ResourceError` nor an
+    `OSError`, so it escaped every catch between here and the caller."""
+    (tmp_path / "stray.resources").write_bytes(CORRUPT_RESOURCES)
+    image = b"firmware bytes, verbatim"
+    write_resources(tmp_path / "DeviceUpdater.resources", {"DevXFWData": image})
+    blob = raw_blob(hashlib.sha256(image).hexdigest())
+    rel = release(blobs=(blob,))
+    assert verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path]) == []
+
+
+def test_a_corrupt_resources_file_alone_is_a_finding_not_a_crash(tmp_path):
+    (tmp_path / "stray.resources").write_bytes(CORRUPT_RESOURCES)
+    blob = raw_blob("22" * 32)
+    rel = release(blobs=(blob,))
+    findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.NOT_CHECKED
+
+
+def test_two_files_carrying_the_same_keys_is_a_refusal_not_a_skip(tmp_path):
+    """`find_resources_files` finding several matches means the bytes are
+    present and we declined to guess between them. Reporting that as
+    NOT_CHECKED would make the oracle skip -- silently, because Razer renames
+    `DeviceUpdater.resources` between installers, so two cached trees are
+    enough to trigger it."""
+    image = b"firmware bytes, verbatim"
+    write_resources(tmp_path / "a.resources", {"DevXFWData": image})
+    write_resources(tmp_path / "b.resources", {"DevXFWData": image})
+    blob = raw_blob(hashlib.sha256(image).hexdigest())
+    rel = release(blobs=(blob,))
+    findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNREBUILDABLE
+    assert "refusing to guess" in findings[0].message
+
+
+def test_a_blob_the_index_describes_incompletely_is_unrebuildable(tmp_path):
+    """No encoding means no way to lay the bytes out. That is the index being
+    wrong, not the cache being empty, and it is true of every root."""
+    blob = Blob(role="device", sha256="22" * 32, source=BlobSource.RESOURCE)
+    rel = release(blobs=(blob,))
+    findings = verify_release_from_roots(entry_with(rel), rel, roots=[tmp_path])
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNREBUILDABLE
 
 
 def test_release_blob_verify_ignores_sfx_blobs(tmp_path):
@@ -358,9 +488,32 @@ def test_changed_entries_ignores_a_removal():
     assert changed_entries([gone], []) == []
 
 
-def test_finding_is_hashable_and_comparable():
-    """CI de-duplicates and sorts these; a mutable record would not do."""
-    assert Finding("1532:aaaa", "x") == Finding("1532:aaaa", "x")
-    assert len({Finding("1532:aaaa", "x"), Finding("1532:aaaa", "x")}) == 1
+def test_findings_can_be_deduplicated_and_sorted():
+    """CI does both, so both are pinned by calling them rather than by saying
+    so in a docstring: `sorted()` on a frozen dataclass without `order=True`
+    raises `TypeError`, and nothing here would have noticed."""
+    one = Finding("1532:aaaa", "x", FindingKind.MISMATCH)
+    same = Finding("1532:aaaa", "x", FindingKind.MISMATCH)
+    other = Finding("1532:0009", "y", FindingKind.UNAVAILABLE)
+    assert one == same
+    assert len({one, same, other}) == 2
+    assert sorted([one, other]) == [other, one]
     with pytest.raises(AttributeError):
-        Finding("1532:aaaa", "x").message = "y"
+        one.message = "y"
+
+
+def test_findings_sort_even_when_only_their_kind_differs():
+    """`order=True` compares every field in turn, so a plain `Enum` in the last
+    position would make `sorted()` raise once the earlier fields tied."""
+    same_text = [
+        Finding("1532:aaaa", "x", FindingKind.UNREBUILDABLE),
+        Finding("1532:aaaa", "x", FindingKind.MISMATCH),
+    ]
+    assert sorted(same_text) == list(reversed(same_text))
+
+
+def test_finding_kind_requires_an_explicit_category():
+    """No default: a Finding whose category nobody thought about is exactly the
+    bug that made the ambiguity refusal read as a skip."""
+    with pytest.raises(TypeError):
+        Finding("1532:aaaa", "x")

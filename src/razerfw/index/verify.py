@@ -20,35 +20,43 @@ index sha256 checked in `core/payload.py` immediately before device I/O.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from http.client import HTTPException
 from pathlib import Path
 
-from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
+from razerfw.fetch.assemble import (
+    AssembleError,
+    ambiguous_resources_message,
+    assemble_from_file,
+    find_resources_files,
+    required_keys,
+)
 from razerfw.fetch.cache import CacheError
 from razerfw.fetch.download import _default_opener, download_firmware
-from razerfw.fetch.errors import FetchError
+from razerfw.fetch.errors import ChecksumMismatch, FetchError
 from razerfw.fetch.extract import _default_runner, unpack_updater
-from razerfw.index.schema import BlobSource, FirmwareRelease, IndexEntry
+from razerfw.index.schema import Blob, BlobSource, FirmwareRelease, IndexEntry
 
 __all__ = [
     "Finding",
+    "FindingKind",
     "changed_entries",
     "verify_network_entry",
     "verify_release_from_roots",
 ]
 
-#: Everything the cache layer can refuse with. `CacheError` is deliberately
-#: named alongside `FetchError` rather than folded under it: `check_owner`
-#: raises it to refuse writing firmware into a directory that is not the
-#: invoking user's, which is a safety refusal, not a download that went wrong,
-#: and it should stay a distinct type for anyone who later wants to tell them
-#: apart. What matters here is only that neither escapes as an exception --
-#: `CacheError` subclasses plain `Exception`, so catching `FetchError` alone
-#: would let a `sudo` run against an unowned cache abort the whole batch on its
-#: first entry.
-_CACHE_AND_FETCH = (FetchError, CacheError)
+#: Refusals that are the *cache layer's*, not a download's. `CacheError` is
+#: deliberately named alongside `FetchError` rather than reparented under it:
+#: `check_owner` raises it to refuse writing firmware into a directory that is
+#: not the invoking user's, which is a safety refusal, not a download that went
+#: wrong, and folding it into the generic fetch bucket would make it catchable
+#: by accident. What matters here is only that neither escapes -- `CacheError`
+#: subclasses plain `Exception`, so catching `FetchError` alone would let a
+#: `sudo` run against an unowned cache abort the whole batch on its first entry.
+_UNUSABLE_ARTIFACT = (FetchError, CacheError)
 
 #: Everything fetching a URL can fail with that is *not* a razerfw error.
 #: Enumerated rather than caught as a bare `Exception`, because a real bug in
@@ -65,13 +73,52 @@ _CACHE_AND_FETCH = (FetchError, CacheError)
 #:   aborts the whole CI batch instead of failing one line.
 _TRANSPORT_FAILURES = (OSError, HTTPException, ValueError)
 
+#: `devices.yaml` validates `sha256` as a string and nothing more.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
-@dataclass(frozen=True)
+
+class FindingKind(StrEnum):
+    """What sort of problem a `Finding` records.
+
+    Consumers must branch on this rather than on the message text. There are
+    three of them now -- the oracle, `razerfw index verify`, and the PR CI job
+    -- and CI's mapping in particular ("a CDN blip is not the contributor's
+    fault") fails *silently* if it matches substrings and the wording later
+    drifts, unlike the oracle's, which fails loudly.
+
+    A `StrEnum` rather than a plain `Enum` only because `Finding` is orderable
+    and a plain `Enum` member cannot be compared with `<`.
+    """
+
+    #: The rebuilt image's hash disagrees with the index. Hard failure: the
+    #: index no longer describes what the vendor ships.
+    MISMATCH = "mismatch"
+    #: The bytes are present and an image could not be produced from them --
+    #: corrupt records, or several candidate files we declined to guess
+    #: between. Hard failure, and not the same as having found nothing.
+    UNREBUILDABLE = "unrebuildable"
+    #: The artifact could not be obtained or opened: dead or malformed URL,
+    #: network trouble, a cache we may not write, no working unpacker. May be
+    #: transient and may be nobody's fault.
+    UNAVAILABLE = "unavailable"
+    #: Nothing was checked -- no cached tree carries this blob's keys. Not
+    #: evidence of a bad index; this is the oracle's skip.
+    NOT_CHECKED = "not_checked"
+
+
+@dataclass(frozen=True, order=True)
 class Finding:
-    """One thing wrong with one index entry. Never raised, always collected."""
+    """One thing wrong with one index entry. Never raised, always collected.
+
+    Ordered as well as frozen because CI de-duplicates and sorts these, and
+    `sorted()` on a frozen dataclass without `order=True` raises `TypeError`.
+    `kind` carries no default on purpose: a Finding whose category nobody
+    considered is how an ambiguity refusal came to be reported as a skip.
+    """
 
     usb_id: str
     message: str
+    kind: FindingKind
 
 
 def verify_release_from_roots(
@@ -85,15 +132,16 @@ def verify_release_from_roots(
     keys wins -- Razer reuses `DeviceUpdater.resources` across products, so the
     keys, not a filename, are what identify the right tree.
 
-    Three outcomes per blob, and the difference between the first two is
-    load-bearing for the oracle, which treats "not found" as a skip:
+    Four outcomes per blob, distinguished by `Finding.kind`, and the line
+    between `NOT_CHECKED` and everything else is load-bearing: the oracle
+    treats `NOT_CHECKED` as a skip, so anything misfiled under it turns the
+    only oracle in the project green by not running.
 
-    - **no root carries the keys** -- nothing was checked. Reported so a caller
-      can tell it apart from a pass, but it is not evidence of a bad index.
-    - **a root carries the keys and the rebuild failed** -- a real finding. The
-      bytes are there and the assembler could not turn them into an image.
-    - **rebuilt, hash differs** -- the index no longer describes the vendor's
-      output.
+    - **no root carries the keys** -- `NOT_CHECKED`. Nothing was examined.
+    - **several files carry them** -- `UNREBUILDABLE`. The bytes are present
+      and we declined to guess between candidates. A refusal, not an absence.
+    - **the keys are there and the rebuild failed** -- `UNREBUILDABLE`.
+    - **rebuilt, hash differs** -- `MISMATCH`.
     """
     findings: list[Finding] = []
     for blob in release.blobs:
@@ -108,39 +156,59 @@ def verify_release_from_roots(
     return findings
 
 
-def _verify_blob_from_roots(entry, blob, roots: Sequence[Path]) -> Finding | None:
+def _verify_blob_from_roots(
+    entry: IndexEntry, blob: Blob, roots: Sequence[Path]
+) -> Finding | None:
+    try:
+        # A property of the blob, not of any root: if the index describes this
+        # image incompletely, no tree can rebuild it, so ask once and call it
+        # what it is rather than reporting an absence from every root in turn.
+        wanted = required_keys(blob)
+    except AssembleError as exc:
+        return Finding(entry.usb_id, f"blob {blob.role!r}: {exc}",
+                       FindingKind.UNREBUILDABLE)
+
+    matches: list[Path] = []
     for root in roots:
         if not root.is_dir():
             continue
-        try:
-            source = find_resources_file(root, blob)
-        except AssembleError:
-            # This tree does not carry the blob's keys (or carries them
-            # ambiguously). Neither is this blob's problem -- try the next.
-            continue
-        try:
-            image = assemble_from_file(source, blob)
-        except (AssembleError, OSError) as exc:
-            # The keys are right here and the image would not come out. That is
-            # a real failure and must not be softened into "not found": the
-            # oracle skips on not-found, so reporting it that way would turn an
-            # assembler regression green.
-            return Finding(
-                entry.usb_id,
-                f"blob {blob.role!r}: could not be rebuilt from {source}: {exc}",
-            )
-        reproduced = hashlib.sha256(image).hexdigest()
-        if reproduced == blob.sha256.lower():
-            return None
+        matches = find_resources_files(root, blob)
+        if matches:
+            break
+
+    if not matches:
         return Finding(
             entry.usb_id,
-            f"blob {blob.role!r}: rebuilt sha256 {reproduced} does not match "
-            f"the indexed {blob.sha256.lower()}",
+            f"blob {blob.role!r}: no root contains its resource keys "
+            f"({', '.join(sorted(wanted))})",
+            FindingKind.NOT_CHECKED,
         )
+    if len(matches) > 1:
+        # One tree holding two files with the same keys: an updater shipping a
+        # spare copy, or two products' resources unpacked over each other.
+        # Declining to guess is right -- but reporting the refusal as
+        # NOT_CHECKED would make the oracle skip instead of fail.
+        return Finding(entry.usb_id, ambiguous_resources_message(blob, matches),
+                       FindingKind.UNREBUILDABLE)
+
+    source = matches[0]
+    try:
+        image = assemble_from_file(source, blob)
+    except (AssembleError, OSError) as exc:
+        return Finding(
+            entry.usb_id,
+            f"blob {blob.role!r}: could not be rebuilt from {source}: {exc}",
+            FindingKind.UNREBUILDABLE,
+        )
+
+    reproduced = hashlib.sha256(image).hexdigest()
+    if reproduced == blob.sha256.lower():
+        return None
     return Finding(
         entry.usb_id,
-        f"blob {blob.role!r}: no root contains its resource keys "
-        f"({blob.line_key or blob.sector_key or blob.key})",
+        f"blob {blob.role!r}: rebuilt sha256 {reproduced} does not match "
+        f"the indexed {blob.sha256.lower()}",
+        FindingKind.MISMATCH,
     )
 
 
@@ -163,30 +231,62 @@ def verify_network_entry(
     return findings
 
 
-def _verify_one_release(entry, release, cache_dir, opener, runner) -> list[Finding]:
+def _verify_one_release(
+    entry: IndexEntry,
+    release: FirmwareRelease,
+    cache_dir: Path,
+    opener: Callable,
+    runner: Callable,
+) -> list[Finding]:
     where = f"release {release.version}"
+    pin = release.sha256.lower()
+    if not _SHA256.fullmatch(pin):
+        # `devices.yaml` types this field as a plain string, so "is it even a
+        # digest" is a real thing to tell a contributor -- and it has to be
+        # settled before `pin` is used as a path component below.
+        return [Finding(entry.usb_id,
+                        f"{where}: sha256 {release.sha256!r} is not a sha256 digest",
+                        FindingKind.MISMATCH)]
     try:
         exe = download_firmware(
             release.url, release.sha256, cache_dir=cache_dir, opener=opener
         )
-    except _CACHE_AND_FETCH as exc:
-        return [Finding(entry.usb_id, f"{where}: updater sha256/download failed: {exc}")]
+    except ChecksumMismatch as exc:
+        # Split out from the rest of `FetchError`: this one says the vendor
+        # re-uploaded the installer, which is the contributor's problem and the
+        # whole point of pinning. An unowned cache or a missing 7z below is
+        # neither, and CI needs to tell them apart.
+        return [Finding(entry.usb_id, f"{where}: updater sha256 changed: {exc}",
+                        FindingKind.MISMATCH)]
+    except _UNUSABLE_ARTIFACT as exc:
+        return [Finding(entry.usb_id, f"{where}: download failed: {exc}",
+                        FindingKind.UNAVAILABLE)]
     except _TRANSPORT_FAILURES as exc:
-        return [Finding(entry.usb_id, f"{where}: download failed: {exc}")]
+        return [Finding(entry.usb_id, f"{where}: download failed: {exc}",
+                        FindingKind.UNAVAILABLE)]
 
     if not release.blobs:
         # Provenance tier: the pinned updater hash was the whole claim, and it
         # just held. Nothing to unpack.
         return []
 
-    # Safe as a path component: `usb_id` is regex-gated to `xxxx:xxxx` and
-    # `Version.raw` to dotted-numeric, so neither can carry a separator.
-    dest = cache_dir / f"verify-{entry.usb_id.replace(':', '')}-{release.version}"
+    # Keyed by the updater's **content**, not by (usb_id, version). The tree's
+    # contents are decided by which exe was unpacked, so that is what the name
+    # has to say. `7z x -y -o<dest>` merges into an existing directory rather
+    # than replacing it, so a version-keyed name accumulates across installers:
+    # re-pin the same version at a different exe whose archive no longer
+    # carries the firmware resources, and the blob rebuilds from the previous
+    # installer's leftovers and reports green -- the re-uploaded-installer case
+    # this module exists to catch. Same exe means the same directory, so reuse
+    # stays correct by construction and an unchanged index still does no work.
+    # `pin` is gated to 64 hex above, so it is safe as a path component.
+    dest = cache_dir / f"verify-{pin}"
     try:
         dest.mkdir(parents=True, exist_ok=True)
         unpack_updater(exe, dest, runner)
-    except (*_CACHE_AND_FETCH, OSError) as exc:
-        return [Finding(entry.usb_id, f"{where}: unpack failed: {exc}")]
+    except (*_UNUSABLE_ARTIFACT, OSError) as exc:
+        return [Finding(entry.usb_id, f"{where}: unpack failed: {exc}",
+                        FindingKind.UNAVAILABLE)]
 
     return verify_release_from_roots(entry, release, roots=[dest])
 

@@ -26,7 +26,7 @@ import pytest
 
 from razerfw.cli.main import load_shipped_index
 from razerfw.index.schema import BlobSource
-from razerfw.index.verify import verify_release_from_roots
+from razerfw.index.verify import FindingKind, verify_release_from_roots
 
 #: Where the updaters were unpacked. Searched in order; the first one carrying a
 #: blob's resource keys wins. Several hold a `DeviceUpdater.resources` — Razer
@@ -69,7 +69,9 @@ def test_the_shipped_hash_is_reproducible_from_the_real_updater(indexed):
     findings = verify_release_from_roots(
         entry, replace(release, blobs=(blob,)), roots=available
     )
-    if findings and "no root contains" in findings[0].message:
+    # On `kind`, never on the wording: this is the one consumer whose mapping
+    # would fail loudly if the message drifted, and the other two would not.
+    if findings and findings[0].kind is FindingKind.NOT_CHECKED:
         pytest.skip(f"no cached updater carries {blob.role!r}; see this module's docstring")
     assert findings == [], (
         f"{blob.role}: {findings[0].message}. The port does not reproduce what "

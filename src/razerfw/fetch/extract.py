@@ -74,11 +74,24 @@ def _materialise_resource(dest_dir: Path, blob: Blob) -> Path:
     which is also what the vendor does -- `ParseFWFile` opens its output
     `FileMode.Create` before every flash.
     """
-    from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
+    from razerfw.fetch.assemble import (
+        AssembleError,
+        ambiguous_resources_message,
+        assemble_from_file,
+        find_resources_files,
+        required_keys,
+    )
 
     try:
-        source = find_resources_file(dest_dir, blob)
-        image = assemble_from_file(source, blob)
+        matches = find_resources_files(dest_dir, blob)
+        if not matches:
+            raise ExtractError(
+                f"blob {blob.role!r}: no .resources file under {dest_dir} "
+                f"carries {', '.join(sorted(required_keys(blob)))}"
+            )
+        if len(matches) > 1:
+            raise ExtractError(ambiguous_resources_message(blob, matches))
+        image = assemble_from_file(matches[0], blob)
     except AssembleError as exc:
         raise ExtractError(str(exc)) from exc
 

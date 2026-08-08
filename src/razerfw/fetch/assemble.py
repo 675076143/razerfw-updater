@@ -34,6 +34,7 @@ malformed.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from razerfw.fetch.dotnet_resources import ResourceError, read_resources
@@ -47,38 +48,49 @@ class AssembleError(Exception):
     """Raised when an image cannot be rebuilt from the updater's resources."""
 
 
-def find_resources_file(root: Path, blob: Blob) -> Path:
-    """Locate the `.resources` file in an extracted SFX that carries this blob.
+def find_resources_files(root: Path, blob: Blob) -> list[Path]:
+    """Every `.resources` file under `root` that carries this blob's keys.
 
     Chosen by *content* rather than by a name in the index: the three updaters
     name theirs differently (`BSUpdater.resources`, `DeviceUpdater.resources`)
     and the file that matters is simply the one holding the keys this blob
     names. That is self-validating, and it means a new device needs no extra
     index field.
+
+    Returns the matches and judges none of them, because "no file carries these
+    keys" and "several do" are unrelated situations and only the caller knows
+    what each means to it. Searching a second cache tree after finding nothing
+    is right; searching on after *declining to guess between two candidates* is
+    not -- the bytes were there. Callers that conflate them report a refusal as
+    an absence, and an absence is what makes the oracle skip.
+
+    Raises `AssembleError` only when the blob's own index metadata is unusable
+    (no encoding, or an encoding whose key names are missing), which is a
+    property of the blob and so is true of every root.
     """
-    required = _required_keys(blob)
+    required = required_keys(blob)
     matches = []
     for candidate in sorted(root.rglob("*.resources")):
         try:
             resources = read_resources(candidate)
         except (ResourceError, OSError):
+            # An updater tree holds unrelated `.resources` files, and a
+            # malformed one is not this blob's problem.
             continue
         if required <= resources.keys():
             matches.append(candidate)
-    if not matches:
-        raise AssembleError(
-            f"blob {blob.role!r}: no .resources file under {root} carries "
-            f"{', '.join(sorted(required))}"
-        )
-    if len(matches) > 1:
-        raise AssembleError(
-            f"blob {blob.role!r}: {len(matches)} .resources files carry the same "
-            f"keys ({', '.join(str(m) for m in matches)}); refusing to guess"
-        )
-    return matches[0]
+    return matches
 
 
-def _required_keys(blob: Blob) -> set[str]:
+def ambiguous_resources_message(blob: Blob, matches: Sequence[Path]) -> str:
+    """The shared wording for "several files carry the same keys"."""
+    return (
+        f"blob {blob.role!r}: {len(matches)} .resources files carry the same "
+        f"keys ({', '.join(str(m) for m in matches)}); refusing to guess"
+    )
+
+
+def required_keys(blob: Blob) -> set[str]:
     if blob.encoding is BlobEncoding.INTEL_HEX_LINES:
         _require(blob, line_key=blob.line_key, count_key=blob.count_key)
         return {blob.count_key, f"{blob.line_key}0"}
