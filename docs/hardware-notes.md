@@ -653,3 +653,117 @@ validates the id), and the self-exit trigger — the bootloader was exited
 deliberately after 0.9 s and never idled, so the ~299 s question is untouched.
 **Erase, program and verify remain RE-only.** Three of the five DFU rows have
 still never been sent.
+
+### A third round-trip, then the first flash (2026-08-08)
+
+**The round-trip was re-run once more, the morning of the flash**, mostly to
+reconfirm R1′ was not a fluke and to get a second `DFUExit` timing:
+`sudo .venv/bin/razerfw roundtrip --confirm-bootloader-entry`, record
+`~/.cache/razerfw/roundtrip-20260808-124143.md`, **closed in 1.689 s** (the
+2026-08-07 run closed in 1.693 s).
+
+| t+ | event |
+|---|---|
+| 0.000 | target `1532:02a2` on `/dev/hidraw9`, `control_verified=True` |
+| 0.032 | application-mode version read: `2.0` |
+| 0.048 | `EnterDeviceMode(mode=1)` sent — the irreversible command |
+| 0.051 | entry acknowledged, `status 0x02` |
+| 0.803 | re-enumerated as `1532:110e` on `None` |
+| 0.804 | bootloader's 22-byte report descriptor read over EP0 — same bytes as 2026-08-07 (`05010903a1010600ff0902150025017508955ab101c0`) |
+| 0.804 | `control_verified=True` — `recover` would accept this device, again |
+| 0.808 | `identify` (`0x10`/`0x80`) → `0x02a2` |
+| 0.808 | `DFUExit` (`0x10`/`0x05`) sent |
+| 1.187 | exit answered, `status 0x01` (BUSY), after **379 ms** |
+| 1.689 | back as `1532:02a2` |
+
+Nothing new here: R1′ reconfirmed byte-for-byte, `identify` correct again,
+`DFUExit` answering BUSY on a good exit again. The one new data point is
+timing — **`DFUExit` has now been measured three times: 378, 379, 378 ms**,
+tight enough to read as a property of the command (the device stalls EP0
+while rebooting), not noise from one run.
+
+### The first flash (2026-08-08, D3, maintainer-authorised and executed)
+
+`sudo .venv/bin/razerfw update --confirm-flash --allow-untested`, following
+`docs/ornata-d3-runbook.md`. Record:
+`~/.cache/razerfw/flash-20260808-124355.md`. **It succeeded end to end in
+4.111 s** — the first firmware write in the project's history, and the first
+time `DFUErase`, `DFUProgram` and `DFUVerify` have ever been sent to a device.
+
+| t+ | event |
+|---|---|
+| 0.000 | target `1532:02a2` on `UsbfsDevice(usb_id='1532:110e', node=/dev/bus/usb/001/021, interface=0, bcd_device=674)` |
+| 0.000 | image 19736 bytes, sha256 `abb2f88b…`, verified on disk |
+| 0.005 | pre-flight `DFUVerify 0x00002000` → `280c00109d210000a1210000a3210000`, 5 ms |
+| 0.009 | pre-flight `DFUVerify 0x00003000` → `03d022290cd000207047c1000d4a4118`, 5 ms |
+| 0.014 | pre-flight `DFUVerify 0x00005000` → `4f8f1c491a48c860bff34f8ffee7002c`, 5 ms |
+| 0.019 | pre-flight `DFUVerify 0x00006d00` → `ffffffffffffffffffffffffffffffff`, 5 ms |
+| 0.225 | `DFUErase 0x00002000..0x00006d18` → `ok`, **206 ms** |
+| 1.705 | program walk: 309 commands, min 4 ms, max 22 ms, mean 5 ms, **0 retries** |
+| 3.229 | verify walk: 309 commands, min 4 ms, max 123 ms, mean 5 ms, **0 retries** |
+| 3.608 | `DFUExit` → returned in **378 ms** (status is never a gate) |
+| 4.111 | returned as `1532:02a2` |
+
+Afterwards, `razerfw check` reported the device **up-to-date**, reading `2.1`
+against the indexed `2.01.00`. (`2.1` is what the pre-fix `0x81` read renders
+this firmware as; the pre-flash read the same session captured was `2.0`, so
+the minor byte genuinely changed. `OrnataDriver.read_version`'s `0x87`
+override, which shows the full `2.01.00`, landed *after* this run — `check`
+run today shows `2.01.00` directly.)
+
+**1. `0x00002000` is a live ARM Cortex-M vector table, not an echo.**
+Little-endian: initial stack pointer `0x10000c28`, reset handler `0x0000219d`,
+then two more handler addresses (`0x000021a1`, `0x000021a3`). `0x00006d00`
+reading all-`0xff` is the blank tail beyond the written image. Together these
+are the first bytes anyone has read out of this device's flash that are
+obviously *flash contents* rather than a canned or looped-back reply.
+
+**2. `DFUExit` now has three measurements: 378, 379, 378 ms.** Consistent
+enough to treat as characteristic of the command, not an artifact of one run.
+
+**3. The erase took 206 ms.** ⚠ **Do not overclaim this.** It is comfortably
+inside the 5 s wall-clock budget stage 5 gave `DFUErase`, and it is roughly 6×
+the vendor's own ~36 ms per-command allowance (3 sends × (2 ms + 5 polls ×
+2 ms)) — but the record cannot distinguish *why*: 206 ms of the device
+blocking EP0 for the whole erase (the mechanism `DFUExit` already
+demonstrates) and 206 ms of BUSY-and-retry polling look identical from here.
+State the number and the ambiguity. This is R2, answered as a measurement,
+not as proof the 5 s hedge was necessary.
+
+**4. Zero retries, across all 618 program+verify commands.** Nothing in this
+run exercised the retry machinery: no individual `retry N/10 …` line was ever
+emitted, no partial-walk summary, no mid-write-failure record, and — because
+nothing failed — no use of the recovery path this whole safety design exists
+to protect. **A clean flash is not evidence any of that machinery works.**
+
+**5. The verify walk's outlier is worth noting, not worrying about.** One
+chunk took 123 ms against a 5 ms mean — a 25× spike, on a command that
+otherwise behaved identically 308 other times. Nothing went wrong. It is the
+first evidence this device can occasionally take far longer than typical for
+an otherwise-ordinary command, which matters for choosing future timeouts.
+
+**6. The post-flash version confirmation did not fire — a real bug, now
+fixed.** The record's "should now be on 2.01.00" is a hedge, not a read-back,
+because `update`'s delegation to the inner `recover` call silently dropped
+`read_version`, which defaults to `None` ("skip the confirmation"). Fixed the
+same day, `21066ed`. The bug did not affect the flash itself — only whether it
+told you, at the end, what it should already have checked.
+
+**What this run did not test**, plainly:
+
+- **The retry machinery.** Zero retries means the individual retry log lines,
+  the partial-walk summaries, and the mid-write-failure record path were
+  never exercised.
+- **Recovery from an actual failure.** The recovery net's *accept*-path was
+  exercised for real — `update` delegates the write to `recover` on the
+  freshly-entered bootloader, and it worked — but nothing ever failed, so
+  recovering a device stranded mid-erase or mid-program has still never
+  happened.
+- **Whether a device that fails mid-`program` still answers `identify`.**
+  Unchanged; nothing failed.
+- **R4, bootloader transaction-id validation.** Every DFU command in this
+  run, like every one before it, went out at `0x00`.
+- **The bootloader's self-exit trigger.** The whole flash took 4.111 s and
+  never idled.
+- **Whether the DeathAdder receiver's bootloader is also EP0-only.** A
+  different device, untouched by this run.

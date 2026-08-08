@@ -1,8 +1,18 @@
 # D3 runbook — the Ornata V3 X flash
 
-The first real firmware write in this project's history. Read the whole thing
-before you start; most of it is about telling *slow* from *stuck*, and you will
-not want to be reading it for the first time while the keyboard is dark.
+**Executed 2026-08-08 — it succeeded.**
+`~/.cache/razerfw/flash-20260808-124355.md`, 4.111 s end to end,
+`DFUErase`/`DFUProgram`/`DFUVerify` all wire-confirmed for the first time,
+zero retries, device now reads `2.01.00`. Full account:
+`docs/hardware-notes.md`, "The first flash". **Before reusing this runbook
+for a different flash — this device again, or another one — read the
+correction to Step 2 below first**: it describes a rehearsal that does not
+work as written, and that was true on this run too.
+
+This was the first real firmware write in this project's history. Read the
+whole thing before you start the next one; most of it is about telling *slow*
+from *stuck*, and you will not want to be reading it for the first time while
+the keyboard is dark.
 
 Companions, both still current:
 
@@ -11,17 +21,25 @@ Companions, both still current:
 - `docs/ornata-d2-runbook.md` — the round-trip. D3 subsumes it: the flash enters
   the bootloader the same way, with the same command.
 
-## What D3 authorises, exactly
+## What D3 authorised, exactly
 
 **One flash of the Ornata V3 X (`1532:02a2`) from `2.00.02` to `2.01.00`**, by
-the operator at the keyboard, using `razerfw update --confirm-flash`.
+the operator at the keyboard, using `razerfw update --confirm-flash` — **done,
+2026-08-08, successfully.**
 
-It does **not** authorise: a second attempt after a failure (that is a fresh
-decision — see "If it fails" below), a flash of any other device, or an agent
-running any of this autonomously. CLAUDE.md's rule that this authorisation
-belongs to the person at the keyboard does not change for D3.
+It did **not** authorise, and still does not: a second attempt (a re-flash,
+even to the same target, is a fresh decision), a flash of any other device, or
+an agent running any of this autonomously. CLAUDE.md's rule that this
+authorisation belongs to the person at the keyboard did not change for D3 and
+does not change for whatever comes next.
 
 ## What you are actually betting
+
+*(This section describes the bet as it stood before 2026-08-08, on the
+Ornata. It is kept because the same shape of bet applies to any future flash
+— translate it: has *that* device's `DFUErase`/`Program`/`Verify` been sent?
+Is *its* recovery path rehearsed? For the Ornata specifically, the answers
+below are no longer the risk; a new device's are.)*
 
 Be clear-eyed about this, because the tests cannot tell you:
 
@@ -29,17 +47,25 @@ Be clear-eyed about this, because the tests cannot tell you:
   device.** They come from static disassembly of `FWUpdaterDLL.dll`. Both DFU
   rows that *have* been exercised diverged from the RE in some detail — entry
   was acknowledged where silence was predicted, `DFUExit` answered BUSY on a
-  successful exit. The method is sound; it has not been exact.
+  successful exit. The method is sound; it has not been exact. **(Resolved for
+  the Ornata 2026-08-08: all three worked, no divergence from the RE beyond
+  what the earlier two rows had already shown. See "What this run answered"
+  at the bottom.)**
 - **`tests/fakes/fake_bootloader.py` is not an oracle.** It was built from the
-  same RE as the implementation, so 594 green tests prove the two agree with
-  each other, not that either matches the device.
+  same RE as the implementation, so a green suite proves the two agree with
+  each other, not that either matches the device. **Two of its behaviours
+  were corrected from this exact flash's observations** (`DFUExit`'s BUSY
+  reply, `DFUVerify` succeeding before any erase) — it is a better model now,
+  still not an oracle.
 - **The recovery path has never been executed.** Stage 5 fixed it from provably
   broken to reachable. Reachable is not the same as working. If you have not
   run the rehearsal in step 2 below, this is the largest untested thing in the
-  system, and it is the net under everything else.
+  system, and it is the net under everything else. **(Partially resolved: the
+  2026-08-08 flash exercised the net's *accept* path for real, since `update`
+  delegates the write to `recover` after entry, and it worked. Recovery from
+  an actual mid-flash *failure* is still untested — nothing has failed yet.)**
 
-If that is not an acceptable bet on this keyboard, stop here. It remains a
-working keyboard on `2.00.02`.
+If that is not an acceptable bet on the device in front of you, stop here.
 
 ## Before you touch anything
 
@@ -78,30 +104,28 @@ nobody had noticed. Expect it to end with a line naming the byte count and the
 target address; if it does not, you have found something, and that is the
 rehearsal working.
 
-## Step 2 — rehearse the net (strongly recommended, costs one bootloader entry)
+## Step 2 — rehearse the net (does not currently work as written)
 
-This is the step that converts "the recovery path is reachable in code" into
-"we watched it reach the device." It erases nothing.
+⚠ **This step is broken, and was found broken on the 2026-08-08 run: there is
+no window to run `recover` in.** `roundtrip --confirm-bootloader-entry` enters,
+identifies, and exits in a single call — there is no flag to stop partway —
+so by the time a second terminal could run `recover`, the device has already
+left `1532:110e`. The maintainer's attempt at exactly this returned *"no
+device is in bootloader mode."* **Do not attempt this rehearsal as written**;
+it will not show you anything, and it spends a bootloader entry for nothing.
 
-```bash
-sudo .venv/bin/razerfw roundtrip --confirm-bootloader-entry   # enters, identifies, exits
-```
+The fix would be a `--pause-in-bootloader` flag on `roundtrip` that enters,
+identifies, and then waits for the operator — instead of immediately calling
+`DFUExit` — so a `recover --allow-untested` dry run in a second terminal has
+an actual device to find, and the operator decides when to let `roundtrip`
+proceed to exit. **That flag does not exist yet.** Until it does, the
+recovery net's *accept*-path can only be rehearsed the way the 2026-08-08
+flash actually exercised it: for real, via `update`'s delegation to `recover`
+after entry — which is what a full flash does anyway, so there is currently
+no cheaper way to test the net than to use it.
 
-…or, to exercise `recover` specifically, enter the bootloader and then, **while
-the device is still at `1532:110e`**:
-
-```bash
-sudo .venv/bin/razerfw recover --allow-untested   # NO --confirm-flash: dry run
-```
-
-That drives detection's endpoint-less sweep, `verify_control_interface` over
-EP0, the driver open, `identify`, index resolution and the checksum — then
-stops. If it reports the device and the image without an error, the net exists.
-If it refuses, **do not proceed to step 3**: you would be flashing with no
-recovery.
-
-⚠ You are on a clock. The bootloader self-exited at **t+299 s** on the one
-occasion it was left idle. Have the command ready to paste before you enter.
+⚠ You are on a clock regardless of whether you attempt this step: the
+bootloader self-exited at **t+299 s** on the one occasion it was left idle.
 
 ## Step 3 — the flash
 
@@ -130,38 +154,57 @@ program walk: 309 commands, min N ms, max N ms, mean N ms, R retries
 verify walk: 309 commands, min N ms, max N ms, mean N ms, R retries
 DFUExit -> returned in N ms (status is never a gate)
 returned as 1532:02a2
-version after flash: 2.1
+version after flash: 2.01.00
 ```
 
 Notes on reading it:
 
-- **The four pre-flight lines may say `FINDING, not a verdict: failed …`.**
-  That is expected and is **not** a reason to stop — `DFUVerify` may simply be
-  undefined before a `DFUProgram` in the same session, which is exactly what
-  the project's own fake models. The flash continues deliberately. Record which
-  way it went: this is the first time that command has ever been sent.
-- **`version after flash: 2.1` is correct, not a truncation bug.** razerfw reads
-  two version bytes, so the indexed `2.01.00` reads back as `2.1`. The comparison
-  is component-wise with zero-padding, so it will not warn.
-- **Retries are logged individually** as `retry N/10 programming 0x…`. A handful
-  is unremarkable. Dozens is the R2 answer arriving.
+- **The four pre-flight lines may say `FINDING, not a verdict: failed …`, but
+  on 2026-08-08 they didn't — all four succeeded**, in 5 ms each, reading real
+  flash contents (one a recognisable ARM Cortex-M vector table). A failure is
+  still not a reason to stop if you see one on a *different* device:
+  `DFUVerify` may be undefined before any `DFUProgram` on that device's
+  firmware, and the flash continues deliberately either way. The fake
+  bootloader's model of this was wrong for the Ornata and has been corrected
+  to match what was observed.
+- **`version after flash: 2.01.00` is the current behaviour** — as of
+  `OrnataDriver.read_version`'s `0x87` override (landed 2026-08-08, *after*
+  the flash this runbook records), the family reads all three version bytes.
+  The 2026-08-08 run's own record shows `version after flash: 2.1` (the
+  pre-fix two-byte `0x81` rendering) — and, because of a separate bug fixed
+  the same day (`update` not threading `read_version` into its delegation to
+  `recover`), that line was actually a hedge ("should now be on 2.01.00"),
+  not a real read-back. Both are fixed now; expect an actual `2.01.00`
+  read-back on the next run.
+- **Retries are logged individually** as `retry N/10 programming 0x…`. A
+  handful is unremarkable. Dozens is worth writing up — R2 (see below) came
+  back with zero, so this device's baseline is clean.
 
 ### Timings — telling slow from stuck
 
-| Phase | Expect | Worry at |
-|---|---|---|
-| Pre-flight (4 reads) | milliseconds | > 2 s total |
-| `DFUErase` | **unknown — this is R2** | it has a 5 s internal budget; if it fails it fails *fast*, it will not hang |
-| Program walk (309) | seconds | > 2 min |
-| Verify walk (309) | seconds | > 2 min |
-| `DFUExit` | ~380 ms observed | > 5 s |
-| Re-enumeration | ~1 s | 50 s timeout, then it reports |
+| Phase | Expect | Worry at | Observed 2026-08-08 |
+|---|---|---|---|
+| Pre-flight (4 reads) | milliseconds | > 2 s total | 5 ms each, 19 ms total |
+| `DFUErase` | (see R2, now answered below) | it has a 5 s internal budget; if it fails it fails *fast*, it will not hang | **206 ms** |
+| Program walk (309) | seconds | > 2 min | 1.48 s, 4–22 ms/command, 0 retries |
+| Verify walk (309) | seconds | > 2 min | 1.52 s, 4–123 ms/command, 0 retries |
+| `DFUExit` | ~380 ms observed | > 5 s | 378 ms — third measurement in a row within 1 ms of the first two |
+| Re-enumeration | ~1 s | 50 s timeout, then it reports | ~0.5 s |
 
-The erase is the one with no prior. That is the whole reason for the
-instrumentation — whatever number appears there is the deliverable of this run,
-whether it succeeds or not.
+The erase had no prior going into the 2026-08-08 run; that is why the whole
+timing table exists. **206 ms, against the 5 s budget — but be careful what
+that proves.** From the record alone you cannot tell whether the *old*
+~36 ms per-command allowance would have failed: 206 ms of the device blocking
+EP0 for the whole erase (the mechanism `DFUExit` already demonstrates) and
+206 ms of BUSY-and-retry polling read identically in a log. Treat this as
+"erase took 206 ms and the 5 s budget was nowhere near tested," not "the
+budget saved the flash." On a future device, expect no prior again unless
+that device is also this Ornata.
 
 ## If it fails
+
+*(None of this triggered on 2026-08-08 — the flash succeeded outright. Kept
+below, unchanged, for the next flash where it might.)*
 
 **The single most important fact: a failed flash leaves the device in the
 bootloader on purpose.** Every failure path declines to `exit_bootloader`,
@@ -190,32 +233,46 @@ unknown.** If `recover` cannot see it, you are in genuinely uncharted territory
 
 ## Afterwards, whatever happened
 
+*(Completed for the 2026-08-08 run as part of writing this update — kept
+below as the checklist for next time, on this device or another.)*
+
 - [ ] **Copy the record out**: `~/.cache/razerfw/flash-<stamp>.md`. It is owned
       by you (razerfw restores ownership after the sudo write), so no second
       escalation is needed.
 - [ ] **Write up the run in `docs/hardware-notes.md`**, in the style of "The D2
       round-trip" and "The usbfs round-trip". Include the erase duration even —
       especially — if it failed.
-- [ ] **Update the ground-truth ledger in `CLAUDE.md`.** Three rows should move
-      off `❌ RE-only, never sent`, and the note that no DFU-mode write has ever
-      happened stops being true.
-- [ ] **Answer or re-file the open questions** this run touches: R2 (the erase
-      budget), whether `DFUVerify` answers before a program, and — only if it
-      failed mid-write — whether a half-programmed device still answers
-      `identify`.
+- [ ] **Update the ground-truth ledger in `CLAUDE.md`.** Any row still marked
+      RE-only for the device you just flashed should move to wire-confirmed.
+- [ ] **Answer or re-file the open questions** this run touches: the erase
+      budget for *that* device, whether `DFUVerify` answers before a program,
+      and — only if it failed mid-write — whether a half-programmed device
+      still answers `identify`.
 - [ ] **Restart the OpenRazer daemon** if razerfw reported it could not
       (`sg input -c 'openrazer-daemon'` is the working invocation here).
 
-## What this run answers
+## What this run answered (2026-08-08)
 
-- **R2** — the erase budget. The number lands in the record either way.
-- **Three DFU rows** — `DFUErase`, `DFUProgram`, `DFUVerify`, on the wire for
-  the first time.
-- **Whether the pre-flight `DFUVerify` works before an erase** — its success
-  path has never been exercised, even in simulation.
-- **Whether the recovery net actually catches anything** — but only if it has
-  to, which is not something to hope for.
+- **R2** — 206 ms. See the caveat under Step 3's timing table before treating
+  that as more than a measurement.
+- **Three DFU rows** — `DFUErase`, `DFUProgram`, `DFUVerify` all went out on
+  the wire for the first time and all worked, with zero retries.
+- **The pre-flight `DFUVerify` works before an erase** — all four reads
+  succeeded, correcting the fake bootloader's RE-derived guess that it would
+  fail.
+- **The recovery net's accept-path** — exercised for real, since `update`
+  delegates the actual write to `recover` after entering the bootloader
+  itself, and it worked. **Not** exercised: recovery *from a genuine
+  failure* — this flash never failed, so a device stranded mid-write has
+  still never been reached.
 
-It does **not** answer R4 (bootloader transaction-id validation): every DFU
-command still goes out at `0x00`, which validating and non-validating
-bootloaders both accept.
+It did **not** answer R4 (bootloader transaction-id validation): every DFU
+command in this run, like every one before it, still went out at `0x00`,
+which validating and non-validating bootloaders both accept. Nor did it
+answer whether a device that fails *mid-program* still answers `identify` —
+nothing failed, so there was nothing to observe.
+
+**For the next flash, on this device or another:** re-read "What you are
+actually betting" above with the new device in mind, and remember Step 2 is
+still broken as written — the accept-path can only be rehearsed by using the
+flasher for real.
