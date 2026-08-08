@@ -224,6 +224,58 @@ def test_draft_without_an_updater_url_refuses_before_the_read(tmp_path):
     assert "--updater-url" in str(excinfo.value)
 
 
+def test_a_forgotten_sudo_is_not_diagnosed_as_a_wrong_transaction_id(tmp_path):
+    """Every /dev/hidraw* is root-owned `crw-------`, so this is the single
+    most likely first run of the command. Folded in with DriverError it was
+    reported as "the driver or the transaction id is likely wrong", which
+    sends a contributor off to re-read OpenRazer's source over a permission
+    bit -- and buried the udev/sudo advice mid-sentence between two wrong
+    diagnoses."""
+    from razerfw.transport.base import TransportError
+
+    def read_denied(dev, entry):
+        raise TransportError(
+            "cannot open /dev/hidraw9: Permission denied. Install "
+            "packaging/udev/99-razerfw.rules and join the 'razerfw' group, "
+            "or run with sudo."
+        )
+
+    with pytest.raises(ContributeError) as excinfo:
+        run_contribute(
+            devices=[device()], index=empty_index(tmp_path),
+            selector="1532:aaaa", driver="standard", transaction_id=0x1F,
+            name=None, updater_url=None, updater_version=None, draft=False,
+            read_version=read_denied, cache_dir=tmp_path,
+        )
+    message = str(excinfo.value)
+    assert "run with sudo" in message
+    assert "not about what you passed" in message
+    # The two wrong diagnoses, neither of which may appear.
+    assert "transaction id is likely wrong" not in message
+    assert "try the other drivers" not in message.lower()
+    assert ".." not in message  # `...sudo.` + `. Nothing` used to collide
+
+
+def test_a_device_that_answers_wrongly_is_still_blamed_on_the_pairing(tmp_path):
+    from razerfw.drivers.base import DriverError
+
+    def read_garbage(dev, entry):
+        raise DriverError("status 0x00, no clean reply")
+
+    with pytest.raises(ContributeError) as excinfo:
+        run_contribute(
+            devices=[device()], index=empty_index(tmp_path),
+            selector="1532:aaaa", driver="standard", transaction_id=0x55,
+            name=None, updater_url=None, updater_version=None, draft=False,
+            read_version=read_garbage, cache_dir=tmp_path,
+        )
+    message = str(excinfo.value)
+    assert "0x55" in message
+    assert "The device node opened fine" in message
+    assert "kraken, ornata, standard" in message
+    assert ".." not in message  # DriverError text carries no trailing stop
+
+
 def test_a_dead_updater_url_is_a_refusal_not_a_traceback(tmp_path):
     def opener(url):
         raise OSError("Name or service not known")
@@ -239,11 +291,11 @@ def test_a_dead_updater_url_is_a_refusal_not_a_traceback(tmp_path):
     assert "download failed" in str(excinfo.value)
 
 
-def test_an_unopenable_updater_is_a_refusal_not_a_traceback(tmp_path):
+def _unpack_error(tmp_path, message):
     from razerfw.fetch.errors import ExtractError
 
     def unpack(exe_path, dest_dir, runner=None):
-        raise ExtractError("7z is installed but failed to open it")
+        raise ExtractError(message)
 
     with pytest.raises(ContributeError) as excinfo:
         run_contribute(
@@ -254,7 +306,39 @@ def test_an_unopenable_updater_is_a_refusal_not_a_traceback(tmp_path):
             read_version=read_ok, cache_dir=tmp_path,
             opener=lambda url: io.BytesIO(b"fake exe"), unpack=unpack,
         )
-    assert "unpack failed" in str(excinfo.value)
+    return str(excinfo.value)
+
+
+def test_an_unopenable_updater_blames_the_url_not_the_cache(tmp_path):
+    """`--updater-url` is contributor-supplied and a product page returns 200,
+    so it downloads fine and then is not an archive -- the most likely mistake
+    with this flag, and one that never reaches the download-failure branch.
+    `extract.py`'s generic advice ("delete it from the cache and let razerfw
+    download it again") is written for `index verify`, where the URL is pinned
+    and known-good, and is wrong here."""
+    message = _unpack_error(
+        tmp_path,
+        "could not unpack /cache/x.exe: 7z is installed but failed to open it. "
+        "The file may be truncated or not the archive the index expects; "
+        "delete it from the cache and let razerfw download it again.",
+    )
+    assert "unpack failed" in message
+    assert "landing page" in message
+    assert "--updater-url" in message
+
+
+def test_a_missing_unpacker_is_not_blamed_on_the_url(tmp_path):
+    """No 7z on the machine is about the operator's system, not their link;
+    `extract.py` keeps its install hint in a constant so it is identifiable."""
+    from razerfw.fetch.extract import _INSTALL_HINT
+
+    message = _unpack_error(
+        tmp_path,
+        f"could not unpack /cache/x.exe: neither is installed. {_INSTALL_HINT}",
+    )
+    assert "unpack failed" in message
+    assert "pacman -S 7zip" in message  # the install hint survives verbatim
+    assert "landing page" not in message
 
 
 # --- version derivation ----------------------------------------------------
@@ -308,6 +392,87 @@ def test_an_updater_version_that_really_disagrees_refuses(tmp_path):
             updater_version="3.00.00",
         )
     assert "disagrees" in str(excinfo.value)
+
+
+def test_a_pid_miss_names_the_wrong_updater_not_an_unknown_layout(tmp_path):
+    """The layout is not unknown -- `parse_family` read `DeviceNum` and
+    enumerated the PIDs perfectly well, and simply found none of them is this
+    device. Almost always that means the wrong updater was downloaded, and
+    telling that reader to reverse-engineer a format razerfw already fully
+    understands is the worst available advice."""
+    with pytest.raises(ContributeError) as excinfo:
+        _run_with_resources(
+            tmp_path, {"DeviceUpdater.resources": family(pid="02A2")},
+            devices=[device(0xBBBB)], selector="1532:bbbb",
+        )
+    message = str(excinfo.value)
+    assert "layout is unknown" not in message
+    assert "no declared PID matches the connected device (bbbb)" in message
+    assert "0294, 02A2" in message           # what it does declare
+    assert "not the updater for your device" in message
+    assert "--updater-version" in message    # and the escape hatch, second
+
+
+def test_a_pid_miss_with_an_explicit_version_still_emits(tmp_path):
+    """Criterion 3b: a named refusal, and the entry survives with blobs: []."""
+    result = _run_with_resources(
+        tmp_path, {"DeviceUpdater.resources": family(pid="02A2")},
+        devices=[device(0xBBBB)], selector="1532:bbbb",
+        updater_version="1.02.00", draft=True,
+    )
+    loaded = loaded_entry(tmp_path, result)
+    assert str(loaded.latest.version) == "1.02.00"
+    assert loaded.latest.blobs == ()
+    assert "no declared PID matches" in result.messages_text
+
+
+def test_an_unwritable_report_never_costs_the_entry(tmp_path):
+    """The entry and every message exist only in memory until run_contribute
+    returns, so raising here threw away the whole run's output -- after a
+    download, an unpack and possibly a successful draft -- and replaced it
+    with one bare errno. ENOSPC right after unpacking a large tree is the
+    realistic trigger."""
+    payload = b"fake exe"
+    blocker = tmp_path / f"contribute-15320f1e-{hashlib.sha256(payload).hexdigest()}.md"
+    blocker.mkdir()  # write_text onto a directory raises IsADirectoryError
+
+    def unpack(exe_path, dest_dir, runner=None):
+        (dest_dir / "Something.dll").write_bytes(b"dll")
+
+    result = run_contribute(
+        devices=[device(0x0F1E)], index=empty_index(tmp_path),
+        selector="1532:0f1e", driver="standard", transaction_id=0x1F,
+        name=None, updater_url="https://example.invalid/u.exe",
+        updater_version="1.02.00", draft=False,
+        read_version=read_ok, cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(payload), unpack=unpack,
+    )
+    assert result.report_path is None
+    assert loaded_entry(tmp_path, result).latest.sha256 == (
+        hashlib.sha256(payload).hexdigest()
+    )
+    assert "1.00.00" in result.messages_text  # the proof survived too
+    (warning,) = result.warnings
+    assert "report could not be written" in warning
+    assert "entry below is unaffected" in warning
+
+
+def test_a_hostile_device_name_round_trips_through_the_emitter(tmp_path):
+    """The USB product string is attacker-controlled and lands in YAML. A name
+    that closes the document and opens a new one must come back as itself, not
+    as structure."""
+    hostile = "Razer\n---\ndevices: []\n"
+    result = run_contribute(
+        devices=[device()], index=empty_index(tmp_path),
+        selector="1532:aaaa", driver="standard", transaction_id=0x1F,
+        name=hostile, updater_url=None, updater_version=None, draft=False,
+        read_version=read_ok, cache_dir=tmp_path,
+    )
+    check = tmp_path / "hostile.yaml"
+    check.write_text("schema_version: 1\ndevices:\n" + result.entry_yaml)
+    loaded = Index.load(check)
+    assert len(loaded.devices) == 1          # the injected document did not take
+    assert loaded.devices[0].name == hostile
 
 
 def test_an_unparseable_updater_version_refuses(tmp_path):
@@ -450,9 +615,18 @@ def test_an_unknown_updater_family_refuses_to_draft_but_still_inventories(tmp_pa
 
 
 def test_two_resources_files_claiming_the_device_refuse_to_draft(tmp_path):
-    """A real shape: the DeathAdder receiver's updater carries a USB table and
-    a sibling BLE one. Taking whichever `rglob` yielded first would authorize
-    a USB write from a table that may not describe a USB device at all."""
+    """Not a shape any examined updater has -- every cached real one ships a
+    single `.resources` -- which is exactly why razerfw refuses rather than
+    picks. Whichever table it drafted from would be decided by filename
+    ordering rather than by anything the updater states, and a blob entry is a
+    write authorization. This guards an unfamiliar layout, and the cost of the
+    refusal is one flag the contributor did not have to pass anyway.
+
+    (An earlier version of this docstring claimed the DeathAdder's updater
+    carries a sibling BLE table. It does not: its `Mouse*` BLE keys live in
+    the same file, that table declares no `DeviceNum`, and `parse_family`
+    refuses it, so it can never be a second match. Determinism is the whole
+    argument here; nothing rests on a transport claim.)"""
     result = _run_with_resources(
         tmp_path,
         {

@@ -426,6 +426,39 @@ def _run_contribute(args, devices):
     )
 
 
+def _write_entry(out: Path, entry_yaml: str) -> bool:
+    """Write the entry to `-o`, or say why not. True when it landed.
+
+    A failed write must not destroy the entry, which is the whole product of a
+    run that may have included a large download: the caller falls back to
+    stdout, and the exit code stays EXIT_OK because the contribution succeeded
+    and only the filing failed. `-o ~/entries/new.yaml` with no `entries/`
+    directory is an ordinary typo, and the top-level guard used to render it as
+    `error: [Errno 2] ...`, which reads as a razerfw bug rather than a bad path.
+    """
+    from razerfw.fetch.cache import restore_owner
+
+    existed = out.exists()
+    try:
+        out.write_text(entry_yaml)
+    except OSError as exc:
+        print(
+            f"contribute: could not write the entry to {out}: {exc}. "
+            "Printing it below instead -- nothing has been lost.",
+            file=sys.stderr,
+        )
+        return False
+    # Reading a hidraw node usually needs sudo, so this file is written by root
+    # into a directory the contributor owns. Hand it back, or the one file they
+    # have to paste from is one they cannot edit.
+    restore_owner(out)
+    # Overwriting silently is defensible for a CLI, but saying so costs one
+    # word and this is the only copy of a previous run's entry.
+    note = " (overwrote the existing file)" if existed else ""
+    print(f"# entry written to {out}{note}")
+    return True
+
+
 def _contribute(args) -> int:
     """Emit a ready-to-PR index entry for a device the index does not know.
 
@@ -435,7 +468,6 @@ def _contribute(args) -> int:
     traceback.
     """
     from razerfw.core.contribute import ContributeError
-    from razerfw.fetch.cache import restore_owner
 
     devices = detect_devices()
     if not devices:
@@ -454,15 +486,9 @@ def _contribute(args) -> int:
 
     for message in result.messages:
         print(f"# {message}")
-    if args.output:
-        out = Path(args.output)
-        out.write_text(result.entry_yaml)
-        # Reading a hidraw node usually needs sudo, so this file is written by
-        # root into a directory the contributor owns. Hand it back, or the one
-        # file they have to paste from is one they cannot edit.
-        restore_owner(out)
-        print(f"# entry written to {out}")
-    else:
+    for warning in result.warnings:
+        print(f"contribute: {warning}", file=sys.stderr)
+    if not args.output or not _write_entry(Path(args.output), result.entry_yaml):
         print(result.entry_yaml, end="")
     if result.report_path is not None:
         print(f"# inventory report: {result.report_path}")

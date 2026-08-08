@@ -1374,3 +1374,89 @@ def test_contribute_passes_the_parsed_transaction_id_through(monkeypatch):
     assert seen["updater_version"] == "1.02.00"
     assert seen["draft"] is True
     assert seen["devices"] == ["dev"]
+
+
+def _fake_contribute(monkeypatch, **overrides):
+    """Stub `_run_contribute` with a real, loadable entry."""
+    from razerfw.core.contribute import ContributeResult
+    from razerfw.index.emit import entry_to_yaml
+    from razerfw.index.schema import IndexEntry, Trust
+
+    entry_yaml = entry_to_yaml(IndexEntry(
+        name="Razer Test Thing", usb_id="1532:aaaa", driver="standard",
+        trust=Trust.UNTESTED, bootloader_usb_id=None, notes="contributed",
+        firmware=(), transaction_id=0x1F,
+    ))
+    fields = dict(entry_yaml=entry_yaml, report_path=None, messages=["verified: fake"])
+    fields.update(overrides)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(**fields),
+    )
+    return fields["entry_yaml"]
+
+
+def _contribute_argv(*extra):
+    return [
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0x1f", *extra,
+    ]
+
+
+def test_contribute_stdout_appends_straight_into_devices_yaml(monkeypatch, capsys, tmp_path):
+    """Everything on stdout is either the entry or a `# ` comment, so the whole
+    stream concatenates onto devices.yaml and still loads. The prefixes are
+    load-bearing -- one bare print() would break the affordance silently."""
+    from razerfw.index.schema import Index
+
+    _fake_contribute(monkeypatch, report_path=tmp_path / "report.md")
+    assert main(_contribute_argv()) == EXIT_OK
+    target = tmp_path / "devices.yaml"
+    target.write_text("schema_version: 1\ndevices:\n" + capsys.readouterr().out)
+    loaded = Index.load(target)
+    assert [entry.usb_id for entry in loaded.devices] == ["1532:aaaa"]
+
+
+def test_contribute_warnings_go_to_stderr_and_keep_the_exit_code(monkeypatch, capsys):
+    """A report that could not be written did not stop the contribution, and
+    it must not pollute the pipeable stdout either."""
+    _fake_contribute(monkeypatch, warnings=["the inventory report could not be written"])
+    assert main(_contribute_argv()) == EXIT_OK
+    captured = capsys.readouterr()
+    assert "contribute: the inventory report could not be written" in captured.err
+    assert "inventory report" not in captured.out
+
+
+def test_contribute_falls_back_to_stdout_when_the_output_path_is_unwritable(
+    monkeypatch, capsys, tmp_path
+):
+    """`-o ~/entries/new.yaml` with no `entries/` is an ordinary typo, and it
+    used to surface as `error: [Errno 2] ...` -- which reads as a razerfw bug
+    -- while destroying the entry the run had just earned."""
+    entry_yaml = _fake_contribute(monkeypatch)
+    missing = tmp_path / "nope" / "entry.yaml"
+    assert main(_contribute_argv("-o", str(missing))) == EXIT_OK
+    captured = capsys.readouterr()
+    assert "contribute: could not write the entry to" in captured.err
+    assert "nothing has been lost" in captured.err
+    assert entry_yaml in captured.out
+    assert "razerfw index verify" in captured.out  # the next steps still print
+
+
+def test_contribute_says_when_the_output_file_was_overwritten(monkeypatch, capsys, tmp_path):
+    entry_yaml = _fake_contribute(monkeypatch)
+    out_path = tmp_path / "entry.yaml"
+    out_path.write_text("an earlier run's entry\n")
+    assert main(_contribute_argv("-o", str(out_path))) == EXIT_OK
+    assert "overwrote the existing file" in capsys.readouterr().out
+    assert out_path.read_text() == entry_yaml
+
+
+def test_contribute_does_not_claim_an_overwrite_for_a_new_file(monkeypatch, capsys, tmp_path):
+    _fake_contribute(monkeypatch)
+    out_path = tmp_path / "fresh.yaml"
+    assert main(_contribute_argv("-o", str(out_path))) == EXIT_OK
+    out = capsys.readouterr().out
+    assert f"# entry written to {out_path}\n" in out
+    assert "overwrote" not in out

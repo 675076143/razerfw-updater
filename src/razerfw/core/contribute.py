@@ -33,7 +33,7 @@ from razerfw.fetch.dotnet_resources import ResourceError, read_resources
 from razerfw.fetch.download import download_unpinned
 from razerfw.fetch.draft import DraftRefusal, FamilyInfo, draft_blobs, parse_family
 from razerfw.fetch.errors import FetchError
-from razerfw.fetch.extract import unpack_updater
+from razerfw.fetch.extract import _INSTALL_HINT, unpack_updater
 from razerfw.fetch.inventory import inventory_markdown
 from razerfw.index.emit import entry_to_yaml
 from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
@@ -74,10 +74,28 @@ class ContributeResult:
     entry_yaml: str
     report_path: Path | None
     messages: list[str] = field(default_factory=list)
+    #: Things that went wrong *after* the contribution succeeded -- today only
+    #: a report that could not be written. Separate from `messages` because
+    #: those are the record of what was proven and are printed as `# ` comment
+    #: lines that a contributor pipes straight into `devices.yaml`; a warning
+    #: is for the human, belongs on stderr, and must not change the exit code.
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def messages_text(self) -> str:
         return "\n".join(self.messages)
+
+
+def _sentence(exc: BaseException) -> str:
+    """An exception's text as a sentence, safe to join our own prose onto.
+
+    The transport's messages already end in a full stop and the drivers' do
+    not, so a fixed `f"{exc}. "` produced `...or run with sudo.. Nothing was`
+    for the single most common first-run failure, and a fixed `f"{exc} "`
+    would run two sentences together for the other half.
+    """
+    text = str(exc).strip()
+    return text if text.endswith((".", "!", "?")) else text + "."
 
 
 @dataclass(frozen=True)
@@ -203,15 +221,32 @@ def run_contribute(
     messages: list[str] = []
 
     # --- the verification: one read, with exactly the contributed pairing ---
+    #
+    # The two failures are split because they mean opposite things and only
+    # one of them is about the contribution. Every /dev/hidraw* node is
+    # root-owned `crw-------`, so a forgotten `sudo` is the single most likely
+    # first run of this command -- and folded into one handler it was reported
+    # as "the driver or the transaction id is likely wrong", sending a
+    # contributor off to re-read OpenRazer's source over a file permission.
+    # Same class of harm the bootloader divert above prevents, on a far more
+    # common cause.
     try:
         version = read_version(device, entry)
-    except (DriverError, TransportError) as exc:
+    except TransportError as exc:
         raise ContributeError(
-            f"version read failed -- the driver or the transaction id is "
-            f"likely wrong for this device: {exc}. Nothing was written to the "
-            "device. Try the other drivers (kraken, ornata, standard) and the "
-            "transaction id OpenRazer's driver for this family uses; "
-            "CONTRIBUTING.md says where to find it."
+            f"cannot reach {device.usb_id}: {_sentence(exc)} Nothing was "
+            "written to the device. This is about access to the device node, "
+            "not about what you passed: the driver and transaction id have "
+            "not been tested yet, so there is nothing to change about them."
+        ) from exc
+    except DriverError as exc:
+        raise ContributeError(
+            f"{device.usb_id} did not answer a {driver} read at transaction "
+            f"id 0x{transaction_id:02x}: {_sentence(exc)} Nothing was written "
+            "to the device. The device node opened fine, so this is the "
+            "driver or the transaction id: try the other drivers (kraken, "
+            "ornata, standard) and the transaction id OpenRazer's driver for "
+            "this family sends -- CONTRIBUTING.md says where to find it."
         ) from exc
     messages.append(
         f"verified: {device.usb_id} answered a {driver} read "
@@ -226,12 +261,14 @@ def run_contribute(
         )
 
     entry_yaml = entry_to_yaml(entry)
+    warnings: list[str] = []
     report_path = (
         None if unpacked is None
-        else _write_report(cache_dir, device, messages, entry_yaml, unpacked)
+        else _write_report(cache_dir, device, messages, entry_yaml, unpacked, warnings)
     )
     return ContributeResult(
         entry_yaml=entry_yaml, report_path=report_path, messages=messages,
+        warnings=warnings,
     )
 
 
@@ -273,7 +310,7 @@ def _pin_provenance(
     pid = f"{device.product_id:04x}"
     matches, refusals = _match_families(unpacked.resources_by_file, pid)
 
-    version = _release_version(matches, requested_version, messages)
+    version = _release_version(matches, refusals, requested_version, messages)
     blobs = _draft(matches, refusals, pid, messages) if draft else ()
 
     release = FirmwareRelease(
@@ -310,6 +347,9 @@ def _unpack_and_read(
     dest = cache_dir / f"contribute-{exe_sha256}"
     try:
         dest.mkdir(parents=True, exist_ok=True)
+        # Hands back the empty directory we just created, and nothing else --
+        # NOT the unpacked tree. `unpack_updater` does that itself, in a
+        # `finally` that covers a partial unpack too.
         restore_owner(dest)
         unpack(exe_path, dest)
     except CacheError as exc:
@@ -318,7 +358,25 @@ def _unpack_and_read(
             "or the URL."
         ) from exc
     except (FetchError, OSError) as exc:
-        raise ContributeError(f"unpack failed: {exc}") from exc
+        # `_INSTALL_HINT` is the marker for "no unpacker on this machine",
+        # which is about the operator's system and has nothing to do with the
+        # URL -- `extract.py` keeps that text in a constant precisely so it is
+        # identifiable rather than guessed at from prose. Everything else here
+        # means the bytes at a *contributor-supplied* URL are not an archive,
+        # and the generic message ends with `index verify`'s advice ("delete
+        # it from the cache and let razerfw download it again"), which is
+        # right when the URL is pinned and known-good and wrong when the whole
+        # point is that the URL is unverified. A product page returns HTTP 200,
+        # so it never reaches the download-failure branch -- this is the one
+        # that has to say it.
+        if _INSTALL_HINT in str(exc):
+            raise ContributeError(f"unpack failed: {_sentence(exc)}") from exc
+        raise ContributeError(
+            "unpack failed -- razerfw could not open what that URL returned "
+            "as an archive. Check --updater-url points at the installer .exe "
+            "itself and not at a product or download landing page: a landing "
+            f"page downloads successfully and then is not an archive. ({exc})"
+        ) from exc
 
     resources_by_file: dict[str, dict[str, object]] = {}
     for path in sorted(dest.rglob("*.resources")):
@@ -354,6 +412,7 @@ def _match_families(
 
 def _release_version(
     matches: list[_FamilyMatch],
+    refusals: dict[str, str],
     requested: Version | None,
     messages: list[str],
 ) -> Version:
@@ -363,6 +422,13 @@ def _release_version(
     compared as parsed `Version`s, not as strings, because `2.1` and `2.01.00`
     are the same release written two ways and refusing that would punish a
     contributor for reading the vendor's download page correctly.
+
+    A refusal here ends the run, because a `FirmwareRelease` has nowhere to
+    put "no version" and inventing one would be inventing provenance. That is
+    the deliberate choice for a non-matching PID with no `--updater-version`:
+    refuse, and say the likely cause is the wrong updater. With
+    `--updater-version` supplied the same run emits normally with `blobs: []`,
+    which is the provenance tier working as intended.
     """
     declared = {match.info.version for match in matches}
     if len(declared) == 1:
@@ -381,18 +447,7 @@ def _release_version(
         return metadata_version
 
     if requested is None:
-        why = (
-            "the updater's metadata layout is unknown, so the release version "
-            "cannot be derived from it"
-            if not declared
-            else "the updater's resource tables disagree about this device's "
-                 f"version ({', '.join(sorted(str(v) for v in declared))}), so "
-                 "razerfw will not pick one"
-        )
-        raise ContributeError(
-            f"{why}; pass --updater-version with the version from Razer's "
-            "download page. Nothing has been emitted."
-        )
+        raise ContributeError(_no_version_message(declared, refusals))
     # Deliberately not "the metadata declares none": with several disagreeing
     # tables it declares too many, and a message that says the opposite of
     # what the report right below it shows is worse than a vague one.
@@ -401,6 +456,50 @@ def _release_version(
         "updater's own metadata does not unambiguously declare one"
     )
     return requested
+
+
+def _no_version_message(declared: set[Version], refusals: dict[str, str]) -> str:
+    """Why no release version could be derived, in the reader's terms.
+
+    This used to say "the updater's metadata layout is unknown" for every
+    case, which is false in the most likely one: `parse_family` read
+    `DeviceNum` and enumerated the PIDs perfectly well, and simply found that
+    none of them is the connected device -- almost always because the wrong
+    updater was downloaded. Pointing that reader at reverse-engineering a
+    format razerfw already fully understands is the worst possible advice.
+    `parse_family`'s own reasons name the real cause, so they are surfaced
+    verbatim rather than paraphrased into something less true.
+    """
+    if len(declared) > 1:
+        versions = ", ".join(sorted(str(version) for version in declared))
+        return (
+            "the updater's resource tables disagree about this device's "
+            f"version ({versions}), so razerfw will not pick one; pass "
+            "--updater-version with the version from Razer's download page. "
+            "Nothing has been emitted."
+        )
+    if not refusals:
+        return (
+            "the updater contains no readable .NET resource tables, so it "
+            "declares no version razerfw can read; pass --updater-version "
+            "with the version from Razer's download page. Nothing has been "
+            "emitted."
+        )
+    # Grouped by reason for the same reason `_draft` groups them: an updater
+    # carries many unrelated resource blobs that all refuse identically.
+    by_reason: dict[str, list[str]] = {}
+    for name, reason in refusals.items():
+        by_reason.setdefault(reason, []).append(name)
+    detail = " ".join(
+        f"({', '.join(names)}) {reason}" for reason, names in by_reason.items()
+    )
+    return (
+        f"no release version could be derived. {detail} Either this is not "
+        "the updater for your device -- check Razer's support page for your "
+        "exact model -- or it is, and razerfw cannot read a version out of "
+        "it, in which case pass --updater-version with the version from the "
+        "download page. Nothing has been emitted."
+    )
 
 
 def _draft(
@@ -420,10 +519,11 @@ def _draft(
         messages.append(
             f"draft refused: {len(matches)} resource tables declare PID {pid} "
             f"({names}); a deterministic selection between them is impossible. "
-            "Some updaters ship a USB table beside a Bluetooth one for the "
-            "same device, and drafting the wrong one would authorize a USB "
-            "write for an image that is not flashed over USB. The inventory "
-            "report is the starting point for a manual RE pass."
+            "Which one razerfw drafted from would come down to filename order "
+            "rather than to anything the updater states, and a blob entry is a "
+            "write authorization. No updater examined so far ships more than "
+            "one resource table, so this is an unfamiliar layout: the "
+            "inventory report is the starting point for a manual RE pass."
         )
         return ()
     if not matches:
@@ -484,7 +584,8 @@ def _write_report(
     messages: list[str],
     entry_yaml: str,
     unpacked: _Unpacked,
-) -> Path:
+    warnings: list[str],
+) -> Path | None:
     """Write the markdown report a contributor attaches to their PR.
 
     It carries the emitted entry as well as the inventory, so the PR and the
@@ -498,19 +599,37 @@ def _write_report(
     re-running the same updater refreshes one file instead of littering the
     cache with near-identical copies. The clock still appears *inside* the
     report, where a human wants it and nothing depends on it.
+
+    A failure to write it is a warning, never an exception. The report is a
+    convenience; the entry is the product, and the entry plus every `message`
+    proving it exists only in memory at this point -- `run_contribute` has not
+    returned, so the CLI has printed nothing yet. Raising here therefore threw
+    away the whole run's output, after a download, an unpack and possibly a
+    successful draft, and replaced it with one bare errno. The realistic
+    trigger is ENOSPC, and the moment the cache filesystem is most likely full
+    is immediately after unpacking a several-hundred-megabyte tree into it.
     """
     usb = device.usb_id.replace(":", "")
     report_path = cache_dir / f"contribute-{usb}-{unpacked.sha256}.md"
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    report_path.write_text(
-        f"# razerfw contribute report — {device.usb_id}\n\n"
-        f"Generated {stamp}.\n\n"
-        + "\n".join(f"- {message}" for message in messages)
-        + "\n\n## Proposed index entry\n\n```yaml\n"
-        + entry_yaml
-        + "```\n\n"
-        + inventory_markdown(unpacked.dest, unpacked.resources_by_file)
-    )
+    try:
+        report_path.write_text(
+            f"# razerfw contribute report — {device.usb_id}\n\n"
+            f"Generated {stamp}.\n\n"
+            + "\n".join(f"- {message}" for message in messages)
+            + "\n\n## Proposed index entry\n\n```yaml\n"
+            + entry_yaml
+            + "```\n\n"
+            + inventory_markdown(unpacked.dest, unpacked.resources_by_file)
+        )
+    except OSError as exc:
+        warnings.append(
+            f"the inventory report could not be written to {report_path}: "
+            f"{_sentence(exc)} The entry below is unaffected -- it is the part "
+            "that matters, and it is complete. The report is a convenience for "
+            "reviewers; re-run with a writable cache to produce it."
+        )
+        return None
     # Written by root under `sudo` (contribute needs it to open hidraw) into
     # the *invoking* user's cache, so hand it back -- otherwise the one file
     # the contributor has to attach to a PR is one they cannot delete.
