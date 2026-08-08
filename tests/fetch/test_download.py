@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from razerfw.fetch.download import download_firmware
+from razerfw.fetch.download import download_firmware, download_unpinned
 from razerfw.fetch.errors import ChecksumMismatch
 
 PAYLOAD = b"fake installer bytes"
@@ -45,3 +45,32 @@ def test_cache_hit_skips_download(tmp_path):
 def test_case_insensitive_checksum(tmp_path):
     path = download_firmware("https://x.invalid/a.exe", DIGEST.upper(), tmp_path, opener=opener_for(PAYLOAD))
     assert path.exists()
+
+
+def test_download_unpinned_returns_path_and_hash(tmp_path):
+    payload = b"exe bytes"
+    expected = hashlib.sha256(payload).hexdigest()
+    path, digest = download_unpinned(
+        "https://example.invalid/u.exe", cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(payload),
+    )
+    assert digest == expected
+    assert path == tmp_path / f"{expected}.exe"
+    assert path.read_bytes() == payload
+
+
+def test_download_unpinned_reuses_existing_file(tmp_path):
+    payload = b"exe bytes"
+    expected = hashlib.sha256(payload).hexdigest()
+    (tmp_path / f"{expected}.exe").write_bytes(payload)
+
+    def explode(url):
+        raise AssertionError("network touched despite cache hit")
+
+    # A second call cannot know the hash beforehand -- so unpinned always
+    # downloads unless the caller passes the hash it learned last time.
+    path, digest = download_unpinned(
+        "https://example.invalid/u.exe", cache_dir=tmp_path,
+        opener=explode, known_sha256=expected,
+    )
+    assert digest == expected
