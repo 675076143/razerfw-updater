@@ -320,3 +320,52 @@ def test_a_two_byte_version_read_is_not_an_unexpected_version(tmp_path):
 
     assert result.flashed
     assert "unexpected" not in result.message.lower()
+
+
+def test_a_flash_that_dies_mid_write_still_leaves_the_pre_erase_record(tmp_path):
+    """The stage 5 DoD, asserted directly rather than by inspection: 'the record
+    is opened before the erase'. The point of opening it early is that a flash
+    which dies at the point of no return still leaves the operator everything
+    known up to that moment -- and the only way to prove that is a run that
+    never completes.
+
+    This is strictly stronger than asserting "DFUErase" is in a *successful*
+    record (see test_a_confirmed_flash_writes_a_record_and_confirms_the_new_
+    version above): a `Recorder` opened only after `write_image` returns would
+    also satisfy that assertion on the happy path, while leaving no file at all
+    here, because `write_image` never returns in this test.
+
+    It also covers the af3515f fix in the same run, since they share a fixture
+    (a driver that fails mid-program, after the erase): the failure reason and
+    the "left in bootloader mode deliberately" reassurance must both reach the
+    record before the exception unwinds past it, not just the traceback the
+    caller sees.
+    """
+
+    class FailsMidProgram(FakeDriver):
+        def program(self, address, chunk):
+            raise RuntimeError("simulated mid-write failure")
+
+    kwargs, _driver, calls = harness(tmp_path, driver=FailsMidProgram())
+
+    with pytest.raises(RuntimeError, match="simulated mid-write failure"):
+        run_recover(**kwargs)
+
+    # The flash is over either way by the time this raises; a machine left with
+    # OpenRazer stopped is a bad outcome regardless of which path got here.
+    assert calls == {"stopped": 1, "started": 1}
+
+    record_files = list(tmp_path.glob("flash-*.md"))
+    assert len(record_files) == 1
+    record = record_files[0].read_text()
+
+    # Everything known before the point of no return -- the property the early
+    # open exists for.
+    assert "target " in record
+    assert "sha256" in record
+    assert "DFUErase" in record
+
+    # The failure reason, and the reassurance that recovery is still possible --
+    # on substance, not exact prose, so a wording change doesn't break this.
+    assert "simulated mid-write failure" in record
+    assert "bootloader mode" in record
