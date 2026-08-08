@@ -2,9 +2,12 @@
 
 The inverse of `Index.load` for a single entry, used by `razerfw contribute`
 to print a ready-to-paste entry. Field order follows the shipped file's
-convention. Scalars that YAML 1.1 would reinterpret (hex strings, versions,
-IDs) are emitted double-quoted -- an unquoted `0xff` reloads as the integer
-255 and the schema rejects it.
+convention. PyYAML's SafeDumper already refuses to emit a bare scalar that
+would reload as a different type -- `yaml.safe_dump({"x": "0xff"})` comes out
+single-quoted on its own, with no help from this module -- so round-trip
+safety does not depend on `_Quoted` below. `_Quoted` exists only to force
+*double* quotes on scalars like hex strings, versions, and IDs, matching the
+shipped file's quoting convention.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ class _Quoted(str):
     """A str that the dumper below always double-quotes."""
 
 
-def _quoted_representer(dumper: yaml.Dumper, data: _Quoted):
+def _quoted_representer(dumper: yaml.Dumper, data: _Quoted) -> yaml.nodes.ScalarNode:
     return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
 
 

@@ -1,17 +1,27 @@
 """entry_to_yaml must round-trip through Index.load for every shipped entry.
 
-The quoting matters more than it looks: PyYAML resolves an unquoted `0xff` to
-the integer 255 and the schema (correctly) rejects a non-string
-transaction_id, so the emitter must force-quote every scalar that YAML 1.1
-could reinterpret."""
+PyYAML's SafeDumper already refuses to emit a bare scalar that would reload
+as a different type -- an unquoted `0xff` comes out single-quoted, not bare
+-- so these tests are not pinning quote style for its own sake. They exist to
+catch dropped fields, wrong types, and shapes the shipped index happens not
+to exercise (an empty-`blobs` release, an SFX-sourced blob with a `path`)
+that a snapshot test would miss."""
 
 from pathlib import Path
 
 import yaml
 
 from razerfw.cli.main import load_shipped_index
+from razerfw.core.version import Version
 from razerfw.index.emit import entry_to_yaml
-from razerfw.index.schema import Index
+from razerfw.index.schema import (
+    Blob,
+    BlobSource,
+    FirmwareRelease,
+    Index,
+    IndexEntry,
+    Trust,
+)
 
 
 def roundtrip(entry, tmp_path: Path):
@@ -41,3 +51,56 @@ def test_hex_scalars_stay_strings(tmp_path):
     raw = yaml.safe_load("devices:\n" + entry_to_yaml(ornata))["devices"][0]
     assert raw["transaction_id"] == "0xff"
     assert raw["firmware"][0]["blobs"][0]["start_address"] == "0x00002000"
+
+
+def test_empty_blobs_roundtrips(tmp_path):
+    """The provenance tier this whole plan exists for: a release with no
+    blobs at all (Task 1's refusal message, Task 10's `contribute` output).
+    No shipped entry has this shape, so it must be constructed by hand."""
+    entry = IndexEntry(
+        name="Test Provenance-Only Device",
+        usb_id="1532:9999",
+        driver="mouse",
+        trust=Trust.UNTESTED,
+        bootloader_usb_id=None,
+        notes="",
+        firmware=(
+            FirmwareRelease(
+                version=Version.parse("1.0.0"),
+                url="https://example.invalid/fw.exe",
+                sha256="aa",
+                blobs=(),
+            ),
+        ),
+    )
+    assert roundtrip(entry, tmp_path) == entry
+
+
+def test_sfx_blob_with_path_roundtrips(tmp_path):
+    """Every shipped blob is source: resource, so the default BlobSource.SFX
+    branch (and its `path` field) has never actually run in a test. Uses a
+    numeric-looking path to pin that PyYAML auto-quotes it correctly."""
+    entry = IndexEntry(
+        name="Test SFX Device",
+        usb_id="1532:9998",
+        driver="mouse",
+        trust=Trust.UNTESTED,
+        bootloader_usb_id=None,
+        notes="",
+        firmware=(
+            FirmwareRelease(
+                version=Version.parse("1.0.0"),
+                url="https://example.invalid/fw.exe",
+                sha256="aa",
+                blobs=(
+                    Blob(
+                        role="main",
+                        sha256="bb",
+                        source=BlobSource.SFX,
+                        path="0402",
+                    ),
+                ),
+            ),
+        ),
+    )
+    assert roundtrip(entry, tmp_path) == entry
