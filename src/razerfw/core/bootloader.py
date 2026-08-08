@@ -104,6 +104,41 @@ def wait_for_usb_id(
     )
 
 
+def wait_for_flashable_device(
+    usb_id: str,
+    *,
+    detect: Callable[[], Iterable[DetectedDevice]],
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    poll_s: float = DEFAULT_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> DetectedDevice:
+    """Block until `usb_id` appears **and can actually be talked to**.
+
+    ⚠ Not the same as `wait_for_usb_id`, and the difference cost an observation.
+    The usbfs round-trip logged `returned as 1532:02a2 on None`: the USB device
+    enumerates roughly half a second before `usbhid`/`razerkbd` bind, so a wait
+    on the PID alone hands back a device with no hidraw node. `recover` gets
+    away with it today because it only puts `returned.usb_id` in a message.
+    Reading a version needs a node.
+
+    Deliberately stricter than `DetectedDevice.reachable`, which a usbfs handle
+    satisfies: a version read for this family goes over hidraw. The wait proves
+    the postcondition it exists for, rather than one that merely correlates.
+    """
+    wanted = usb_id.lower()
+    return _wait_for(
+        lambda device: (
+            device.usb_id == wanted
+            and device.hidraw_path is not None
+            and device.control_verified
+        ),
+        f"device with USB ID {wanted} and a verified control interface",
+        detect=detect, timeout_s=timeout_s, poll_s=poll_s,
+        sleep=sleep, monotonic=monotonic,
+    )
+
+
 def wait_for_bootloader(
     *,
     detect: Callable[[], Iterable[DetectedDevice]],

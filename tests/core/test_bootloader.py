@@ -6,6 +6,7 @@ from razerfw.core.bootloader import (
     BootloaderError,
     find_bootloader,
     iter_chunks,
+    wait_for_flashable_device,
     wait_for_usb_id,
 )
 from razerfw.core.device import DetectedDevice
@@ -173,3 +174,41 @@ def test_wait_tolerates_detection_errors_while_the_bus_settles():
         monotonic=clock.monotonic,
     )
     assert found.product_id == 0x110E
+
+
+# --- Waiting for a *flashable* device (not just a present USB ID) ---
+
+
+def test_waiting_for_a_flashable_device_ignores_one_with_no_node_yet():
+    """Observed in the usbfs round-trip: `returned as 1532:02a2 on None`. The USB
+    device enumerates before usbhid binds, so a wait on the PID alone returns a
+    device nothing can talk to. A post-flash version read needs a node."""
+    clock = FakeClock()
+    states = iter([
+        [DetectedDevice(0x1532, 0x02A2, "n", hidraw_path=None, control_verified=False)],
+        [DetectedDevice(0x1532, 0x02A2, "n", hidraw_path=None, control_verified=False)],
+        [DetectedDevice(0x1532, 0x02A2, "n", hidraw_path=Path("/dev/hidraw9"),
+                        control_verified=True)],
+    ])
+
+    found = wait_for_flashable_device(
+        "1532:02a2", detect=lambda: next(states),
+        sleep=clock.sleep, monotonic=clock.monotonic,
+    )
+
+    assert found.hidraw_path == Path("/dev/hidraw9")
+    assert found.control_verified
+
+
+def test_a_usbfs_only_device_never_satisfies_the_flashable_wait():
+    """`reachable` would accept a usbfs handle. A version read for this family
+    goes over hidraw, so the wait must prove the postcondition it exists for."""
+    clock = FakeClock()
+    usbfs_only = DetectedDevice(0x1532, 0x02A2, "n", hidraw_path=None,
+                                 control_verified=False, usbfs=object())
+
+    with pytest.raises(BootloaderError):
+        wait_for_flashable_device(
+            "1532:02a2", detect=lambda: [usbfs_only],
+            sleep=clock.sleep, monotonic=clock.monotonic, timeout_s=0.5,
+        )
