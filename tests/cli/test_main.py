@@ -165,9 +165,41 @@ def test_update_passes_confirm_through_and_warns(monkeypatch, capsys):
     called = []
     monkeypatch.setattr("razerfw.core.update.run_update",
                         lambda *a, **kw: called.append(kw) or _FakeUpdateResult())
-    main(["update", "--confirm"])
+    main(["update", "--confirm-flash"])
     assert called[0]["confirm"] is True
     assert "brick" in capsys.readouterr().out
+
+
+def test_the_old_confirm_flag_is_rejected_and_names_its_replacement(monkeypatch, capsys):
+    """Removed rather than aliased. A stale invocation from muscle memory or a
+    copy-pasted note must fail loudly rather than erase something."""
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    code = main(["update", "--confirm", "--allow-untested"])
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "--confirm-flash" in err
+    assert "erases" in err.lower()
+
+
+def test_confirm_flash_is_what_actually_writes(monkeypatch, capsys):
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    monkeypatch.setattr("razerfw.core.update.run_update",
+                        lambda *a, **kw: _FakeUpdateResult())
+    main(["update", "--confirm-flash", "--allow-untested"])
+    assert "--confirm-flash" not in capsys.readouterr().err
+
+
+def test_recover_takes_the_same_flag(capsys):
+    from razerfw.cli.main import main
+
+    code = main(["recover", "--confirm", "--allow-untested"])
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "--confirm-flash" in err
 
 
 def test_update_no_longer_accepts_dry_run(monkeypatch):
@@ -291,7 +323,7 @@ def test_recover_passes_confirm_through(monkeypatch):
         return R()
 
     monkeypatch.setattr("razerfw.core.recover.run_recover", fake)
-    main(["recover", "--confirm"])
+    main(["recover", "--confirm-flash"])
     assert called[0]["confirm"] is True
 
 

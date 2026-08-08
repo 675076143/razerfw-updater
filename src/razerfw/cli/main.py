@@ -2,12 +2,12 @@
 
 `check` is read-only and does no network I/O. `extract` downloads and unpacks a
 firmware blob (network, no device I/O). `update` and `recover` are the write
-path: both are dry runs by default and write only behind `--confirm`.
+path: both are dry runs by default and write only behind `--confirm-flash`.
 
 ⚠ Neither is authorised to run against hardware. CLAUDE.md constraint 7 forbids
 sending a bootloader-entry, erase, write or reset command to any device until
-the maintainer says otherwise; `--confirm` guards against accident, not against
-that decision.
+the maintainer says otherwise; `--confirm-flash` guards against accident, not
+against that decision.
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ def _progress_printer():
 
 
 def _update(args) -> int:
-    """Enter the bootloader and flash. Writes only behind `--confirm`.
+    """Enter the bootloader and flash. Writes only behind `--confirm-flash`.
 
     ⚠ CLAUDE.md constraint 7 still forbids running this against hardware. The
     flag guards against accident; it is not the maintainer's decision.
@@ -171,16 +171,16 @@ def _update(args) -> int:
         print(f"{device.usb_id}: no firmware known in the index; nothing to flash.")
         return EXIT_ERROR
 
-    if args.confirm:
+    if args.confirm_flash:
         print("WARNING: flashing firmware can brick your device.")
 
     try:
         result = update_module.run_update(
             index, device, entry,
             allow_untested=args.allow_untested,
-            confirm=args.confirm,
+            confirm=args.confirm_flash,
             battery_percent=battery_from_sysfs(device),
-            progress=_progress_printer() if args.confirm else None,
+            progress=_progress_printer() if args.confirm_flash else None,
         )
     except (update_module.UpdateError, LockError) as exc:
         print(f"update: {exc}", file=sys.stderr)
@@ -199,8 +199,8 @@ def _recover(args) -> int:
     """Re-drive a flash on a device already in bootloader mode.
 
     Recovery ships before flashing (phase 3b), so this is the first razerfw
-    command that can write to a device -- and only behind `--confirm`. Without
-    it, every step runs except the write.
+    command that can write to a device -- and only behind `--confirm-flash`.
+    Without it, every step runs except the write.
     """
     from razerfw.core import recover as recover_module
 
@@ -210,8 +210,8 @@ def _recover(args) -> int:
         result = recover_module.run_recover(
             index=index,
             allow_untested=args.allow_untested,
-            confirm=args.confirm,
-            progress=_progress_printer() if args.confirm else None,
+            confirm=args.confirm_flash,
+            progress=_progress_printer() if args.confirm_flash else None,
         )
     except (recover_module.RecoverError, LockError) as exc:
         print(f"recover: {exc}", file=sys.stderr)
@@ -228,9 +228,12 @@ def _recover(args) -> int:
 def _roundtrip(args) -> int:
     """Enter the bootloader, identify, and come back out. Erases nothing.
 
-    ⚠ Requires the maintainer's D2. The flag is spelled out in full and shares
-    no prefix with `--confirm`, so it cannot be reached by fat-fingering the
-    flash path or by shell history.
+    ⚠ Requires the maintainer's D2. The flag is spelled out in full, distinct
+    from `update`/`recover`'s `--confirm-flash` past the shared `--confirm-`
+    stem, so it cannot be reached by fat-fingering the flash path or by shell
+    history -- and each subcommand's parser only ever offers one flag
+    beginning with `--confirm`, so argparse's abbreviation matching can never
+    pick the wrong one for you.
     """
     from razerfw.core import roundtrip as roundtrip_module
 
@@ -260,6 +263,41 @@ def _roundtrip(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Resolved up front (rather than left as `None` for argparse to read
+    # `sys.argv[1:]` itself) because the rejection below has to inspect the
+    # same list argparse would have parsed, and a real command-line invocation
+    # always calls `main()` with no argument.
+    argv = sys.argv[1:] if argv is None else argv
+
+    # Removed, not aliased. The flag for an irreversible act must be impossible
+    # to reach by fat-fingering a shorter one, and a stale invocation from
+    # muscle memory or a copy-pasted note has to fail loudly rather than erase
+    # something. This check has to run *before* `parse_args`: once
+    # `--confirm-flash` is the only `--confirm`-prefixed flag on the `update`/
+    # `recover` parsers, argparse's default abbreviation matching would
+    # otherwise silently accept the bare `--confirm` as short for it and flash
+    # anyway -- verified empirically, not assumed.
+    #
+    # `roundtrip`'s `--confirm-bootloader-entry` also starts with `--confirm`,
+    # and it guards a reversible operation, not an erase -- so the message is
+    # scoped to the subcommand rather than assuming every caller meant the
+    # flash path.
+    if "--confirm" in argv:
+        if argv and argv[0] == "roundtrip":
+            print(
+                "error: unrecognized argument '--confirm'.\n"
+                "  Did you mean --confirm-bootloader-entry? It does not erase "
+                "anything.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "error: unrecognized argument '--confirm'.\n"
+                "  Did you mean --confirm-flash? It erases the device.",
+                file=sys.stderr,
+            )
+        return 2
+
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
@@ -269,20 +307,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
 
-    # Both write commands take `--confirm`, not `--dry-run`: a dry run is the
-    # default and writing is the thing you have to ask for, so that no argument
-    # can be *omitted* into a write. They used to disagree on this, which is
-    # exactly the kind of difference that gets a device bricked by muscle
-    # memory. `--dry-run` is gone rather than accepted-and-ignored, so a script
-    # carrying it fails loudly instead of silently meaning something new.
+    # Both write commands take `--confirm-flash`, not `--dry-run`: a dry run is
+    # the default and writing is the thing you have to ask for, so that no
+    # argument can be *omitted* into a write. They used to disagree on this,
+    # which is exactly the kind of difference that gets a device bricked by
+    # muscle memory. `--dry-run` is gone rather than accepted-and-ignored, so a
+    # script carrying it fails loudly instead of silently meaning something new.
+    #
+    # The flag itself used to be plain `--confirm` -- the least distinctive
+    # name in the CLI for the one command that erases the device. Renamed
+    # (not aliased) to `--confirm-flash`, spelled out fully so it reads like
+    # what it does. The old name is rejected explicitly below, in `main`,
+    # before `parse_args` ever runs -- required because argparse's default
+    # abbreviation matching would otherwise silently accept `--confirm` as an
+    # unambiguous short form of `--confirm-flash` and flash anyway.
     update_parser = subparsers.add_parser(
         "update", help="enter the bootloader and flash a device's firmware"
     )
     update_parser.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
     update_parser.add_argument(
-        "--confirm", action="store_true",
-        help="actually enter the bootloader and write; without this every step "
-             "runs except the irreversible ones",
+        "--confirm-flash", action="store_true",
+        help="actually write firmware. Without this the command is a dry run.",
     )
     update_parser.add_argument("--allow-untested", action="store_true",
                                help="permit an 'untested' index entry")
@@ -294,8 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         "recover", help="re-drive a flash on a device already in bootloader mode"
     )
     recover_parser.add_argument(
-        "--confirm", action="store_true",
-        help="actually write firmware; without this every step runs except the write",
+        "--confirm-flash", action="store_true",
+        help="actually write firmware. Without this the command is a dry run.",
     )
     recover_parser.add_argument("--allow-untested", action="store_true",
                                 help="permit an 'untested' index entry")
