@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -32,3 +35,28 @@ jobs:
       - run: pip install --upgrade build twine
       - run: python -m build
       - run: twine check --strict dist/*
+      # The suite above runs against an EDITABLE install, where
+      # importlib.resources resolves into src/ whatever the packaging says --
+      # so it cannot see a packaging regression. Delete
+      # [tool.setuptools.package-data] from pyproject.toml and every test still
+      # passes and `twine check` still passes, while the published wheel is
+      # broken because `razerfw check` cannot load its index. Only installing
+      # the built wheel into a clean environment and loading the index through
+      # the installed package catches that. Verified against exactly that
+      # deletion: `razerfw --version` still succeeds, the index load raises
+      # FileNotFoundError. Both steps are needed; neither is decoration.
+      - name: Install the built wheel into a clean environment
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install dist/*.whl
+      - name: Smoke-test the installed wheel
+        # Run outside the checkout so nothing can resolve back into src/.
+        working-directory: /tmp
+        run: |
+          /tmp/wheel-smoke/bin/razerfw --version
+          /tmp/wheel-smoke/bin/python -c "
+          from razerfw.cli.main import load_shipped_index
+          index = load_shipped_index()
+          assert index.devices, 'the shipped index is empty'
+          print(f'shipped index loaded from the wheel: {len(index.devices)} devices')
+          "

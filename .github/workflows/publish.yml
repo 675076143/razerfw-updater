@@ -4,8 +4,31 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
+  # A tag push runs neither ci.yml (`push: branches: [master]`) nor anything
+  # else, and nothing requires the tag to sit on a commit CI has ever seen --
+  # so before this job existed, `git tag v0.1.0 && git push --tags` published
+  # straight to PyPI with zero tests run. Adding `tags:` to ci.yml would not
+  # fix it: that runs the suite *beside* the publish, not in front of it. The
+  # gate is `needs: test` on the publish job below.
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e . pytest
+      - run: pytest
+
   publish:
+    needs: test
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -17,6 +40,36 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+      # The tag names the release; pyproject.toml names what actually gets
+      # uploaded. Nothing ties them together, so `git push origin v0.1.0` on a
+      # tree that says 0.2.0 publishes 0.2.0 under a v0.1.0 tag -- and PyPI
+      # versions cannot be reused, so the mistake is permanent.
+      - name: The tag must match the packaged version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(python -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+          echo "tag=${tag} pyproject=${version}"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${version}"
+            exit 1
+          fi
       - run: pip install --upgrade build
       - run: python -m build
+      # Same reasoning as ci.yml's package job: the suite above ran against an
+      # editable install and cannot see a packaging regression. This is the
+      # last point at which one is still cheap to fix.
+      - name: Install the built wheel into a clean environment
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install dist/*.whl
+      - name: Smoke-test the installed wheel
+        working-directory: /tmp
+        run: |
+          /tmp/wheel-smoke/bin/razerfw --version
+          /tmp/wheel-smoke/bin/python -c "
+          from razerfw.cli.main import load_shipped_index
+          index = load_shipped_index()
+          assert index.devices, 'the shipped index is empty'
+          print(f'shipped index loaded from the wheel: {len(index.devices)} devices')
+          "
       - uses: pypa/gh-action-pypi-publish@release/v1
