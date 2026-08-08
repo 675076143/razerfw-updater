@@ -4,6 +4,9 @@
 unpacks a firmware blob (network, no device I/O). `index verify`
 re-checks the shipped device index and writes to nothing; it reaches
 the network only with --network and a device only with --device.
+`contribute` generates an index entry for a device razerfw does not
+know: it reads one firmware version off the device to verify the
+driver and transaction id you supply, and writes nothing to it.
 `update` and `recover` are the write path: both are dry runs by
 default and write only behind `--confirm-flash`.
 
@@ -367,6 +370,109 @@ def _roundtrip(args) -> int:
     print(f"\nObservations: {result.record_path}")
     if result.entered and not result.returned:
         return EXIT_ATTENTION
+    return EXIT_OK
+
+
+def _parse_transaction_id(text: str) -> int:
+    """Parse `--transaction-id`, requiring the `0x` prefix.
+
+    The same rule `devices.yaml` enforces (`schema._transaction_id`) and for
+    the same reason: a bare `80` reads as hex 0x80 or as the decimal 80
+    depending on who is guessing, and guessing wrong puts a wrong byte on the
+    wire, where the only symptom is a device that never answers. Accepting a
+    bare `1f` here would also mean the CLI and the file it writes disagreed
+    about their own format.
+
+    The message is the whole point of this function existing rather than an
+    inline `int(text, 16)`: the person reading it is contributing their first
+    device and has no other source for what shape this argument takes.
+    """
+    hint = (
+        "--transaction-id must be a 0x-prefixed hex byte like 0x1f; got "
+        f"{text!r}. The 0x is required so the base is unambiguous -- a bare "
+        "'80' could be 0x80 or the decimal 80, and the wrong byte means the "
+        "device never answers. Take the value from OpenRazer's driver for "
+        "your device's family (0x1f and 0xff are the common ones); "
+        "CONTRIBUTING.md says where to look."
+    )
+    if not text.lower().startswith("0x"):
+        raise ValueError(hint)
+    try:
+        value = int(text, 16)
+    except ValueError:
+        raise ValueError(hint) from None
+    # Separate from the parse so an in-band-but-too-big `0x1ff` is told it is
+    # out of range rather than lumped in with garbage -- same split as the
+    # index parser makes.
+    if not 0x00 <= value <= 0xFF:
+        raise ValueError(
+            f"--transaction-id {text!r} (= {value}) is out of range: it is a "
+            "single byte, 0x00 to 0xff, like 0x1f."
+        )
+    return value
+
+
+def _run_contribute(args, devices):
+    """Seam for tests; builds run_contribute's inputs from parsed args."""
+    from razerfw.core.contribute import run_contribute
+    from razerfw.fetch.cache import cache_root
+
+    return run_contribute(
+        devices=devices, index=load_shipped_index(), selector=args.device,
+        driver=args.driver, transaction_id=_parse_transaction_id(args.transaction_id),
+        name=args.name, updater_url=args.updater_url,
+        updater_version=args.updater_version, draft=args.draft_blobs,
+        cache_dir=cache_root(),
+    )
+
+
+def _contribute(args) -> int:
+    """Emit a ready-to-PR index entry for a device the index does not know.
+
+    Read-only on the device: the one exchange it performs is the version read
+    that *is* the verification. Every refusal below is the first thing a
+    stranger sees of this project, so it is printed as prose and never as a
+    traceback.
+    """
+    from razerfw.core.contribute import ContributeError
+    from razerfw.fetch.cache import restore_owner
+
+    devices = detect_devices()
+    if not devices:
+        print("No Razer devices found.")
+        return EXIT_NO_DEVICES
+    try:
+        result = _run_contribute(args, devices)
+    # `ValueError` is `_parse_transaction_id`'s refusal, raised inside the seam
+    # so a monkeypatched `_run_contribute` replaces the argument handling too.
+    # It is as much a user-facing refusal as a `ContributeError` and gets the
+    # same prose treatment; anything genuinely unexpected still reaches
+    # `main`'s top-level guard, which also prints prose rather than a traceback.
+    except (ContributeError, ValueError) as exc:
+        print(f"contribute: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    for message in result.messages:
+        print(f"# {message}")
+    if args.output:
+        out = Path(args.output)
+        out.write_text(result.entry_yaml)
+        # Reading a hidraw node usually needs sudo, so this file is written by
+        # root into a directory the contributor owns. Hand it back, or the one
+        # file they have to paste from is one they cannot edit.
+        restore_owner(out)
+        print(f"# entry written to {out}")
+    else:
+        print(result.entry_yaml, end="")
+    if result.report_path is not None:
+        print(f"# inventory report: {result.report_path}")
+    print(
+        "# Next: paste the entry into src/razerfw/index/devices.yaml, run\n"
+        "#   razerfw index verify --network\n"
+        "# and open a PR (see CONTRIBUTING.md). Leave trust: untested --\n"
+        "# nobody has flashed this device with razerfw yet, and that is what\n"
+        "# the tier means."
+    )
     return EXIT_OK
 
 
@@ -833,6 +939,64 @@ about having a second keyboard plugged in.
              "safely and proceeds to DFUExit, it does not abandon the device",
     )
 
+    # Read-only on the device, like `check` -- but unlike `check` it is the
+    # entry point for someone whose device razerfw has never heard of, so its
+    # description has to say what the command actually proves. The one device
+    # exchange it performs is a version read, and that read IS the
+    # verification: it is the only thing that exercises the driver and
+    # transaction id the contributor supplied.
+    contribute_parser = subparsers.add_parser(
+        "contribute",
+        help="generate a verified index entry for an unindexed device",
+        description="""\
+Generate a ready-to-PR index entry for a device razerfw does not
+know yet.
+
+Reads the connected device with the driver and transaction id you
+supply -- that read is the verification, and it is the only thing
+razerfw sends. Nothing is written to the device, ever.
+
+With --updater-url it also downloads Razer's updater for the device,
+pins its sha256, and writes a markdown inventory report for a later
+reverse-engineering pass. --draft-blobs additionally drafts blob
+entries, but only when the updater's own metadata makes that
+deterministic; when it does not, it says so and the entry is still
+worth opening a PR with.
+
+Drafted blobs have never been flash-tested and their role names are
+placeholders. Leave trust: untested.
+""",
+    )
+    contribute_parser.add_argument(
+        "--device", required=True, help=f"device to describe: {SELECTOR_FORMS}"
+    )
+    contribute_parser.add_argument(
+        "--driver", required=True,
+        help="family driver name (kraken, ornata, standard); see CONTRIBUTING.md",
+    )
+    contribute_parser.add_argument(
+        "--transaction-id", required=True, metavar="0xNN",
+        help="the family's transaction id, from OpenRazer's source; see CONTRIBUTING.md",
+    )
+    contribute_parser.add_argument(
+        "--name", default=None, help="override the USB product string"
+    )
+    contribute_parser.add_argument(
+        "--updater-url", default=None, help="Razer's updater .exe for this device"
+    )
+    contribute_parser.add_argument(
+        "--updater-version", default=None, metavar="X.YY.ZZ",
+        help="release version; only needed when the updater's metadata cannot declare it",
+    )
+    contribute_parser.add_argument(
+        "--draft-blobs", action="store_true",
+        help="draft blob entries when the updater family makes it deterministic (opt-in)",
+    )
+    contribute_parser.add_argument(
+        "-o", "--output", default=None,
+        help="write the entry YAML here instead of stdout",
+    )
+
     # A subcommand group rather than a top-level `verify`, because "verify"
     # alone would not say verify *what* -- the device, the download, or the
     # YAML -- and because the index is a thing with more than one operation
@@ -883,6 +1047,8 @@ not an authorization to flash anything.
     try:
         if args.command == "check":
             return _check()
+        if args.command == "contribute":
+            return _contribute(args)
         if args.command == "extract":
             return _extract(args.selector)
         # Branching on the *sub*command too, so a future `index <something>`

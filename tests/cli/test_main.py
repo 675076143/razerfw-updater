@@ -1232,3 +1232,145 @@ def test_index_verify_does_not_claim_an_entry_count_it_did_not_check(monkeypatch
     out = capsys.readouterr().out
     assert "0 finding(s)" in out
     assert "entries checked" not in out
+
+
+def test_contribute_requires_device_flag(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["contribute", "--driver", "standard", "--transaction-id", "0x1f"])
+    assert excinfo.value.code == 2  # argparse: --device is required
+
+
+def test_contribute_prints_entry_yaml(monkeypatch, capsys):
+    from razerfw.core.contribute import ContributeResult
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=None,
+            messages=["verified: fake"],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "- name: Fake" in out
+    assert "verified: fake" in out
+
+
+def test_contribute_reports_no_devices_without_calling_the_core(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: pytest.fail("must not run with no devices"),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_NO_DEVICES
+
+
+def test_contribute_refusal_is_a_message_not_a_traceback(monkeypatch, capsys):
+    from razerfw.core.contribute import ContributeError
+
+    def boom(args, devices):
+        raise ContributeError("version read failed -- try another driver")
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr("razerfw.cli.main._run_contribute", boom)
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_ERROR
+    assert "try another driver" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["1f", "0x", "0xzz", "0x1ff", "31"])
+def test_contribute_rejects_a_transaction_id_that_is_not_a_hex_byte(
+    monkeypatch, capsys, bad
+):
+    """The 0x is required so the base is unambiguous -- the same rule
+    `devices.yaml` enforces, and for the same reason: a bare '80' reads as
+    0x80 or as decimal 80, and the wrong byte means the device never answers.
+    The message has to teach that, since a first-time contributor is the only
+    person who will ever see it."""
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", bad,
+    ]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "--transaction-id" in err
+    assert "0x1f" in err  # shows the shape it wants
+
+
+def test_contribute_writes_the_entry_to_a_file_when_asked(monkeypatch, capsys, tmp_path):
+    from razerfw.core.contribute import ContributeResult
+
+    out_path = tmp_path / "entry.yaml"
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=None, messages=[],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0x1f", "-o", str(out_path),
+    ]) == EXIT_OK
+    assert out_path.read_text() == "  - name: Fake\n"
+    assert "  - name: Fake" not in capsys.readouterr().out
+
+
+def test_contribute_points_at_the_report_and_the_next_step(monkeypatch, capsys, tmp_path):
+    from razerfw.core.contribute import ContributeResult
+
+    report = tmp_path / "report.md"
+    report.write_text("# report")
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=report, messages=[],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert str(report) in out
+    assert "razerfw index verify" in out
+    assert "trust: untested" in out
+
+
+def test_contribute_passes_the_parsed_transaction_id_through(monkeypatch):
+    """`--transaction-id 0x1f` must reach the core as the int 31, not '0x1f'."""
+    from razerfw.core import contribute as contribute_module
+
+    seen = {}
+
+    def fake_run_contribute(**kwargs):
+        seen.update(kwargs)
+        return contribute_module.ContributeResult(
+            entry_yaml="", report_path=None, messages=[],
+        )
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: ["dev"])
+    monkeypatch.setattr(contribute_module, "run_contribute", fake_run_contribute)
+    assert main([
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0xFF", "--updater-url", "https://example.invalid/u.exe",
+        "--updater-version", "1.02.00", "--draft-blobs", "--name", "Thing",
+    ]) == EXIT_OK
+    assert seen["transaction_id"] == 0xFF
+    assert seen["selector"] == "1532:aaaa"
+    assert seen["driver"] == "standard"
+    assert seen["name"] == "Thing"
+    assert seen["updater_url"] == "https://example.invalid/u.exe"
+    assert seen["updater_version"] == "1.02.00"
+    assert seen["draft"] is True
+    assert seen["devices"] == ["dev"]
