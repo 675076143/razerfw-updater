@@ -230,6 +230,20 @@ def _pause_for_operator() -> None:
     )
 
 
+#: The incident guidance for "the bootloader could not be re-opened after the
+#: pause", worded once and used by both ways that can happen -- retries
+#: exhausted, or the operator hitting Ctrl-C while they were in progress.
+#: Two hand-maintained copies of an incident message is exactly the kind of
+#: thing that goes stale, and this is the message an operator reads at the
+#: least convenient possible moment.
+_DEVICE_UNREACHABLE_GUIDANCE = (
+    "DFUExit could NOT be sent. Nothing was erased, so the device's original "
+    "application image is intact: it has previously been observed to return "
+    "to the application on its own within about five minutes. Wait for that "
+    "before escalating; see docs/ornata-abort-plan.md."
+)
+
+
 def _reopen_bootloader_driver(open_driver, bootloader, entry, sleep, note):
     """Re-open `bootloader` after the pause, retrying transient failures.
 
@@ -241,27 +255,38 @@ def _reopen_bootloader_driver(open_driver, bootloader, entry, sleep, note):
     bootloader has been observed to self-exit back to that image on its own.
     So this raises after recording exactly that, rather than pretending the
     run succeeded or leaving the operator to guess what state the device is in.
+
+    ⚠ **`KeyboardInterrupt` during the retry loop -- most likely inside
+    `sleep()` -- is caught here too, narrowly, and only to record the same
+    guidance before re-raising it unchanged.** This is not the pause's
+    Ctrl-C handling repeated: that one *swallows* the interrupt and proceeds
+    to `DFUExit` regardless, because at that point the device is untouched
+    and waiting. Here the device may not even be open, so there is nothing
+    to fall through to -- the operator still gets interrupt semantics and a
+    non-zero exit, they are just told first. This window is worth the
+    special case where the pause's other failure modes are not: it is new
+    (it did not exist before the device was closed for the pause at all),
+    and it only opens once the re-open is already failing -- precisely the
+    moment an operator reaches for Ctrl-C.
     """
     last_exc: Exception | None = None
-    for attempt in range(1, _DEVICE_REOPEN_ATTEMPTS + 1):
-        try:
-            driver = open_driver(bootloader, entry)
-        except Exception as exc:  # noqa: BLE001 - recorded, retried, or fatal below
-            last_exc = exc
-            note(f"re-open attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS} failed: {exc}")
-            if attempt < _DEVICE_REOPEN_ATTEMPTS:
-                sleep(_DEVICE_REOPEN_RETRY_DELAY_S)
-            continue
-        note(f"device re-opened after the pause (attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS})")
-        return driver
+    try:
+        for attempt in range(1, _DEVICE_REOPEN_ATTEMPTS + 1):
+            try:
+                driver = open_driver(bootloader, entry)
+            except Exception as exc:  # noqa: BLE001 - recorded, retried, or fatal below
+                last_exc = exc
+                note(f"re-open attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS} failed: {exc}")
+                if attempt < _DEVICE_REOPEN_ATTEMPTS:
+                    sleep(_DEVICE_REOPEN_RETRY_DELAY_S)
+                continue
+            note(f"device re-opened after the pause (attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS})")
+            return driver
+    except KeyboardInterrupt:
+        note(f"re-open interrupted (Ctrl-C) before it finished -- {_DEVICE_UNREACHABLE_GUIDANCE}")
+        raise
 
-    note(
-        "could not re-open the bootloader after the pause -- DFUExit could "
-        "NOT be sent. Nothing was erased, so the device's original "
-        "application image is intact: it has previously been observed to "
-        "return to the application on its own within about five minutes. "
-        "Wait for that before escalating; see docs/ornata-abort-plan.md."
-    )
+    note(f"could not re-open the bootloader after the pause -- {_DEVICE_UNREACHABLE_GUIDANCE}")
     raise RoundTripError(
         f"could not re-open {bootloader.usb_id} after the pause: {last_exc}"
     ) from last_exc

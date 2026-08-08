@@ -888,6 +888,40 @@ def test_reopen_that_never_succeeds_raises_with_intact_image_guidance(tmp_path):
     assert "DFUExit could" in log and "NOT be sent" in log
 
 
+def test_keyboard_interrupt_during_device_reopen_retry_leaves_guidance_before_propagating(tmp_path):
+    """The most predictable Ctrl-C in the whole command: the retry loop only
+    runs once the re-open is already failing, which is exactly the moment an
+    operator reaches for it. `KeyboardInterrupt` is a `BaseException` and
+    bypasses the outer `except Exception`, so if the calm guidance is not
+    recorded *inside* `_reopen_bootloader_driver`, it is never recorded at
+    all -- the operator would see only "observations written to..." and have
+    to guess what state their keyboard is in. This must NOT become a
+    `RoundTripError`: the operator still gets real interrupt semantics."""
+    driver = FakeBootloaderDriver()
+    calls = {"n": 0}
+
+    def open_driver(_device, _entry):
+        calls["n"] += 1
+        if calls["n"] == 1:  # the pre-pause open, for identify -- must succeed
+            return driver
+        raise TransportError("EBUSY: interface still claimed")
+
+    def sleep(_seconds):
+        raise KeyboardInterrupt
+
+    kwargs, _state = harness(tmp_path, pause=lambda: None, open_driver=open_driver, sleep=sleep)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_roundtrip(**kwargs)
+
+    assert not driver.exited, "DFUExit must never be sent without a re-opened transport"
+    log = (tmp_path / "obs.md").read_text()
+    assert "intact" in log
+    assert "five minutes" in log
+    assert "ornata-abort-plan.md" in log
+    assert "DFUExit could" in log and "NOT be sent" in log
+
+
 def test_with_no_pause_the_driver_is_opened_once_and_never_closed_early(tmp_path):
     """No behaviour change at all for the plain round-trip: the device is
     opened exactly once, and never closed before `DFUExit` is sent."""
