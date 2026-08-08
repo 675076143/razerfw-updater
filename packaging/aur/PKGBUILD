@@ -4,7 +4,11 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Linux firmware updater for Razer peripherals"
 arch=('any')
-url="https://github.com/rashidmya/openrazer-firmware-updater"
+# The GitHub repo name differs from $pkgname, and GitHub's tag tarball extracts
+# to `$_repo-$pkgver/`. Both facts live here once: hardcoding the directory in
+# build()/package() is how a repo rename breaks this package at build time only.
+_repo=razerfw-updater
+url="https://github.com/rashidmya/$_repo"
 license=('GPL-2.0-or-later')
 # `7zip` provides /usr/bin/7z, which fetch/extract.py shells out to in order to
 # open Razer's updater .exe. A hard dependency rather than an optdepends: the
@@ -18,12 +22,12 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "openrazer-firmware-updater-$pkgver"
+  cd "$_repo-$pkgver"
   python -m build --wheel --no-isolation
 }
 
 package() {
-  cd "openrazer-firmware-updater-$pkgver"
+  cd "$_repo-$pkgver"
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 packaging/udev/99-razerfw.rules \
     "$pkgdir/usr/lib/udev/rules.d/99-razerfw.rules"

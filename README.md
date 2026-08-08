@@ -21,7 +21,7 @@ destroy hardware; there is no warranty (see the License section).
 ## Supported devices
 
 Everything razerfw knows about ships in
-[`src/razerfw/index/devices.yaml`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/src/razerfw/index/devices.yaml).
+[`src/razerfw/index/devices.yaml`](https://github.com/rashidmya/razerfw-updater/blob/master/src/razerfw/index/devices.yaml).
 If your device is not here, `check` will list it as unknown and no flash is
 possible.
 
@@ -83,7 +83,7 @@ under `sudo`, or install the shipped udev rule from the repo:
 ```bash
 sudo groupadd -f razerfw && sudo usermod -aG razerfw "$USER"
 sudo curl -sSf -o /etc/udev/rules.d/99-razerfw.rules \
-  https://raw.githubusercontent.com/rashidmya/openrazer-firmware-updater/master/packaging/udev/99-razerfw.rules
+  https://raw.githubusercontent.com/rashidmya/razerfw-updater/master/packaging/udev/99-razerfw.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 # log out and back in for the group change to take effect
 ```
@@ -194,7 +194,7 @@ whatever its tier; and `--confirm-flash` is required for any write.
 ### Getting your device trusted
 
 Flashed your device successfully with `--allow-untested`? Open a
-[successful-flash report](https://github.com/rashidmya/openrazer-firmware-updater/issues/new?template=flash-report.yml).
+[successful-flash report](https://github.com/rashidmya/razerfw-updater/issues/new?template=flash-report.yml).
 The form asks for the USB ID, versions before and after, your distro and
 kernel, how the device was connected, the exact command, the flash record from
 `~/.cache/razerfw/`, and — the part that actually matters — confirmation that
@@ -236,9 +236,9 @@ the top of that file). Nothing in it is committed, per the no-blobs rule above.
 ## Design
 
 Full design:
-[`docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md).
+[`docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`](https://github.com/rashidmya/razerfw-updater/blob/master/docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md).
 Empirical per-device findings:
-[`docs/hardware-notes.md`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/docs/hardware-notes.md).
+[`docs/hardware-notes.md`](https://github.com/rashidmya/razerfw-updater/blob/master/docs/hardware-notes.md).
 
 ## License
 
@@ -254,4 +254,4 @@ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 The full text of version 2 is in
-[`LICENSE`](https://github.com/rashidmya/openrazer-firmware-updater/blob/master/LICENSE).
+[`LICENSE`](https://github.com/rashidmya/razerfw-updater/blob/master/LICENSE).
