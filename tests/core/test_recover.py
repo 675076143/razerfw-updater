@@ -14,6 +14,7 @@ import pytest
 from razerfw.core.device import DetectedDevice
 from razerfw.core.lock import LockHeld, process_lock
 from razerfw.core.recover import RecoverError, run_recover
+from razerfw.core.version import Version
 from razerfw.index.schema import Index
 
 IMAGE = bytes((i * 31) % 256 for i in range(19_736))
@@ -84,7 +85,7 @@ class FakeDriver:
         return b"".join(self.memory[a] for a in sorted(self.memory))
 
 
-def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
+def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, version_after="2.01.00", **overrides):
     """Everything injected; nothing here opens a node or touches a network."""
     blob_path = tmp_path / "fw.bin"
     blob_path.write_bytes(image)
@@ -100,6 +101,15 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         stop=lambda: calls.__setitem__("stopped", calls["stopped"] + 1) or True,
         start=lambda: calls.__setitem__("started", calls["started"] + 1),
         wait=lambda usb_id, **_: device(0x02A2),
+        # A fake, not the real wait_for_flashable_device: this harness's `detect`
+        # is a fixed closure that never reflects re-enumeration (it always
+        # returns the bootloader device until a test overrides `bus`), so the
+        # real one would poll for the full 50 s timeout against every test here.
+        wait_flashable=lambda usb_id, **_: device(0x02A2),
+        # Defaults to reporting the version the flash was meant to produce, so
+        # existing tests that don't care about version confirmation see no
+        # warning. Tests that do care override `version_after`.
+        read_version=lambda _dev, _entry: Version.parse(version_after),
         # A real flock, on a path the test owns. The default is /run/lock, which
         # a test must not touch -- and which failing here proves is actually
         # taken rather than defaulted past.
@@ -268,3 +278,31 @@ def test_dry_run_still_identifies_and_verifies(tmp_path):
     result = run_recover(**kwargs)
     assert result.reported_usb_id == "1532:02a2"
     assert result.entry.usb_id == "1532:02a2"
+
+
+# --- The flash record and post-flash version confirmation ---
+
+
+def test_a_confirmed_flash_writes_a_record_and_confirms_the_new_version(tmp_path):
+    """The flash is longer and more dangerous than the round-trip, and more
+    likely to lose its terminal. It gets the same flush-to-disk record -- and it
+    checks that what it wrote is what the device now reports."""
+    kwargs, _driver, _calls = harness(tmp_path, confirm=True)
+    result = run_recover(**kwargs)
+
+    assert result.flashed
+    record = next(tmp_path.glob("flash-*.md")).read_text()
+    assert "DFUErase" in record
+    assert "pre-flight DFUVerify" in record
+    assert "version after flash" in record
+
+
+def test_an_unexpected_version_after_a_clean_flash_is_reported_but_not_a_failure(tmp_path):
+    """309 programs and 309 verifies that all passed, then a surprising version,
+    is a puzzle -- not a brick. The operator must not be pushed toward a
+    destructive retry."""
+    kwargs, _driver, _calls = harness(tmp_path, confirm=True, version_after="1.99.99")
+    result = run_recover(**kwargs)
+
+    assert result.flashed
+    assert "unexpected" in result.message.lower()

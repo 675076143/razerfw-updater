@@ -18,13 +18,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
-from razerfw.core.bootloader import find_bootloader, wait_for_usb_id
+from razerfw.core.bootloader import find_bootloader, wait_for_flashable_device, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
 from razerfw.core.flash import write_image
 from razerfw.core.lock import process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
+from razerfw.core.record import Recorder
+from razerfw.core.version import Version
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.schema import Index, IndexEntry, Trust
@@ -63,6 +66,26 @@ def _verify_control_interface(device: DetectedDevice) -> DetectedDevice:
     return verify_control_interface(device)
 
 
+def _note_safely(record: Recorder, message: str) -> None:
+    """Call `record.note(message)`, swallowing anything it raises.
+
+    Mirrors `flash.py`'s `_observe_safely` (deliberately reimplemented rather
+    than imported -- that one is private to `flash.py`, which is the write
+    sequence, not the recovery orchestration this module owns). The same
+    justification applies here: `Recorder.note` ends in `print(..., flush=True)`,
+    and `Recorder` exists precisely because a flash may lose the terminal it was
+    started from. Every note this module adds gets the same protection as the
+    ones `write_image` already makes through `observe` -- there is no principled
+    reason the target/image lines before the erase, or the version-confirmation
+    lines after it, deserve less defense against a broken pipe than the DFUErase
+    line sitting between them.
+    """
+    try:
+        record.note(message)
+    except Exception:
+        pass
+
+
 def run_recover(
     index: Index,
     *,
@@ -77,6 +100,9 @@ def run_recover(
     stop=stop_daemon,
     start=start_daemon,
     wait=wait_for_usb_id,
+    wait_flashable=wait_for_flashable_device,
+    read_version: Callable[[DetectedDevice, IndexEntry], Version] | None = None,
+    record_path: Path | None = None,
     lock=process_lock,
     progress: Callable[[int, int], None] | None = None,
 ) -> RecoverResult:
@@ -85,6 +111,10 @@ def run_recover(
     With `confirm=False` every step runs except the write, which is what makes a
     dry run worth anything: it identifies the device, resolves the entry,
     downloads and checksums the image, and stops at the boundary.
+
+    `read_version` defaults to `None`, meaning "skip the post-flash
+    confirmation" -- a caller that wants it passes something shaped like
+    `core/session.py`'s `read_version_layered`.
     """
     if detect is None:  # pragma: no cover - the real detector needs a bus
         from razerfw.core.detect import detect_devices
@@ -101,7 +131,8 @@ def run_recover(
             cache_dir=cache_dir, detect=detect, open_driver=open_driver,
             verify_interface=verify_interface,
             download=download, extract=extract, stop=stop, start=start,
-            wait=wait, progress=progress,
+            wait=wait, wait_flashable=wait_flashable, read_version=read_version,
+            record_path=record_path, progress=progress,
         )
 
 
@@ -119,6 +150,9 @@ def _recover_locked(
     stop,
     start,
     wait,
+    wait_flashable,
+    read_version: Callable[[DetectedDevice, IndexEntry], Version] | None,
+    record_path: Path | None,
     progress: Callable[[int, int], None] | None,
 ) -> RecoverResult:
     """The body of `run_recover`, with the lock already held."""
@@ -192,10 +226,22 @@ def _recover_locked(
             ),
         )
 
+    # Timestamped so a second run cannot overwrite the first, and opened before
+    # the erase so a flash that dies at the point of no return still leaves the
+    # operator everything known up to it -- exactly `roundtrip`'s reasoning,
+    # applied to the longer and more dangerous operation.
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    record = Recorder(record_path or cache_dir / f"flash-{stamp}.md")
+    _note_safely(record, f"target {entry.usb_id} on {device.hidraw_path or device.usbfs}")
+    _note_safely(
+        record,
+        f"image {len(image)} bytes, sha256 {blob.sha256.lower()}, verified on disk",
+    )
+
     stopped_daemon = stop()
     restart_warning = ""
     try:
-        write_image(driver, image, blob.start_address, progress=progress)
+        write_image(driver, image, blob.start_address, progress=progress, observe=record.note)
     finally:
         # Restart only what was stopped, including on failure: a machine left
         # with OpenRazer stopped is a bad outcome, and the flash is over either
@@ -211,11 +257,34 @@ def _recover_locked(
                 )
 
     returned = wait(entry.usb_id, detect=detect)
+    _note_safely(record, f"returned as {returned.usb_id}")
+
+    version_note = ""
+    if read_version is not None:
+        try:
+            # wait_for_flashable_device's postcondition (a verified control
+            # interface, over a hidraw node) only holds if `detect` ran with
+            # enough privilege to read sysfs `report_descriptor` -- without
+            # it, `control_verified` stays False forever and this call times
+            # out against a device that is, in fact, working fine.
+            flashable = wait_flashable(entry.usb_id, detect=detect)
+            version = read_version(flashable, entry)
+            _note_safely(record, f"version after flash: {version}")
+            if version != release.version:
+                version_note = (
+                    f"; WARNING: unexpected version after a clean flash: read "
+                    f"{version}, expected {release.version}. Every chunk "
+                    "programmed and verified, so this is a puzzle rather than a "
+                    "brick -- do NOT retry the flash on the strength of it"
+                )
+        except Exception as exc:  # noqa: BLE001 - a failed confirmation is not a failed flash
+            _note_safely(record, f"version after flash could not be read: {exc}")
+
     return RecoverResult(
         device, entry, reported_usb_id, flashed=True,
         message=(
             f"wrote {len(image)} bytes; device returned as {returned.usb_id}"
-            f"{restart_warning}"
+            f"{restart_warning}{version_note}"
         ),
     )
 
