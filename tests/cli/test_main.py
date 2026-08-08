@@ -325,6 +325,21 @@ def test_without_pause_in_bootloader_the_pause_kwarg_is_none(monkeypatch):
     assert captured["pause"] is None
 
 
+def test_roundtrip_threads_the_selector_through(monkeypatch):
+    from razerfw.core import roundtrip as roundtrip_module
+
+    called = []
+    monkeypatch.setattr(
+        roundtrip_module, "run_roundtrip",
+        lambda **kw: called.append(kw) or roundtrip_module.RoundTripResult(
+            entered=False, returned=False, bootloader_usb_id=None,
+            reported_pid=None, record_path=Path("/tmp/roundtrip.md"),
+        ),
+    )
+    main(["roundtrip", "1532:02a2"])
+    assert called and called[0]["selector"] == "1532:02a2"
+
+
 def test_full_confirm_flags_still_work_with_allow_abbrev_false(monkeypatch):
     """Sanity check alongside the abbreviation-rejection tests: turning off
     abbreviation matching must not accidentally reject the correctly spelled

@@ -72,6 +72,7 @@ from razerfw.core.device import DetectedDevice
 from razerfw.core.lock import LockError, process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.core.record import Recorder
+from razerfw.core.select import SelectionError, select_device
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id
@@ -86,6 +87,10 @@ from razerfw.openrazer.daemon import start_daemon, stop_daemon
 #: question the maintainer has not decided, and a command that sends the
 #: irreversible byte is the wrong place to pre-empt it. A constant here is the
 #: most restrictive option available and it is reviewable in a diff.
+#:
+#: Since 2026-08-08 a selector may *choose* the target among connected
+#: devices, but the chosen device must still match this constant -- the
+#: selector is user input, which this allowlist by design is not.
 ROUNDTRIP_USB_ID = "1532:02a2"
 
 #: How many times to retry re-opening the bootloader's usbfs interface after
@@ -222,7 +227,7 @@ def _pause_for_operator() -> None:
     """
     input(
         "\n>>> Paused in the bootloader. In another terminal, run:\n"
-        "        sudo .venv/bin/razerfw recover --allow-untested\n"
+        "        sudo .venv/bin/razerfw recover 1532:110e --allow-untested\n"
         "    (a dry run -- it writes nothing) to see whether recover reaches "
         "this device.\n"
         "    Press Enter here -- or Ctrl-C -- to release the pause and send "
@@ -296,6 +301,7 @@ def run_roundtrip(
     index: Index,
     *,
     confirm: bool,
+    selector: str | None = None,
     cache_dir: Path = DEFAULT_CACHE,
     record_path: Path | None = None,
     detect: Callable[[], list[DetectedDevice]] | None = None,
@@ -377,7 +383,8 @@ def run_roundtrip(
     held[0].__enter__()
     try:
         return _roundtrip_locked(
-            index, confirm=confirm, cache_dir=cache_dir, record_path=record_path,
+            index, confirm=confirm, selector=selector, cache_dir=cache_dir,
+            record_path=record_path,
             detect=detect, read_version=read_version, enter=enter,
             open_driver=open_driver, verify_interface=verify_interface,
             read_descriptor=read_descriptor, pause=pause,
@@ -395,6 +402,7 @@ def _roundtrip_locked(
     index: Index,
     *,
     confirm: bool,
+    selector: str | None,
     cache_dir: Path,
     record_path: Path | None,
     detect,
@@ -426,11 +434,18 @@ def _roundtrip_locked(
     """
     # --- Preconditions. Every one of these is a hard refusal. ---
 
-    device = next((d for d in detect() if d.usb_id == ROUNDTRIP_USB_ID), None)
-    if device is None:
+    # Selection chooses; the allowlist decides. These are different refusals
+    # on purpose: `select_device` owns the strict 2+ rule and its wording,
+    # and the expendable check stays here as this command's own contract --
+    # the selector is user input, which the allowlist by design is not.
+    try:
+        device = select_device(detect(), selector)
+    except SelectionError as exc:
+        raise RoundTripError(str(exc)) from exc
+    if device.usb_id != ROUNDTRIP_USB_ID:
         raise RoundTripError(
-            f"no {ROUNDTRIP_USB_ID} on the bus. The round-trip runs on that "
-            "device and no other -- it is the only one declared expendable."
+            f"{device.usb_id} is not declared expendable; the round-trip may "
+            f"only target {ROUNDTRIP_USB_ID}."
         )
     if is_bootloader_id(device.usb_id):  # pragma: no cover - contradicts the match above
         raise RoundTripError("that device is already in bootloader mode; run `razerfw recover`")
@@ -441,9 +456,9 @@ def _roundtrip_locked(
             "command to a node we are not sure about"
         )
 
-    entry = next((e for e in index.devices if e.usb_id == ROUNDTRIP_USB_ID), None)
+    entry = next((e for e in index.devices if e.usb_id == device.usb_id), None)
     if entry is None:
-        raise RoundTripError(f"{ROUNDTRIP_USB_ID} is not in the index")
+        raise RoundTripError(f"{device.usb_id} is not in the index")
     release = entry.latest
     if release is None:
         raise RoundTripError(f"{entry.usb_id}: the index lists no firmware for this device")
@@ -567,12 +582,12 @@ def _roundtrip_locked(
         if pause is not None:
             record.note(
                 "PAUSED in the bootloader, operator control. In another "
-                "terminal: `sudo .venv/bin/razerfw recover --allow-untested` "
-                "-- a dry run, it writes nothing -- to see whether recover "
-                "reaches this device. This is the only rehearsal window "
-                "`recover` gets before a real flash; the plain round-trip "
-                "exits before a second terminal could ever act. ⚠ Not "
-                "unlimited time: the bootloader self-exited to the "
+                f"terminal: `sudo .venv/bin/razerfw recover {bootloader.usb_id} "
+                "--allow-untested` -- a dry run, it writes nothing -- to see "
+                "whether recover reaches this device. This is the only "
+                "rehearsal window `recover` gets before a real flash; the "
+                "plain round-trip exits before a second terminal could ever "
+                "act. ⚠ Not unlimited time: the bootloader self-exited to the "
                 "application on its own at t+299s the one occasion it was "
                 "left idle (watchdog vs. internal key-scan, unresolved). "
                 "Press Enter, or Ctrl-C, to release the pause and send DFUExit."

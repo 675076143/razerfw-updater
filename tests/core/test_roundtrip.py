@@ -200,6 +200,39 @@ def test_refuses_any_device_that_is_not_the_expendable_one(tmp_path):
     assert state["entered"] == 0
 
 
+def test_two_devices_without_a_selector_are_refused(tmp_path):
+    """The strict rule: even though only the Ornata is on the allowlist, a
+    second connected device forces an explicit selector."""
+    kwargs, state = harness(
+        tmp_path, bus=[device(0x02A2), device(0x009C)]
+    )
+    with pytest.raises(RoundTripError, match="multiple devices"):
+        run_roundtrip(**kwargs)
+    assert state["entered"] == 0
+
+
+def test_a_selector_picks_the_expendable_device_among_two(tmp_path):
+    kwargs, state = harness(
+        tmp_path, bus=[device(0x02A2), device(0x009C)], selector="1532:02a2"
+    )
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    assert state["entered"] == 1
+
+
+def test_a_selector_naming_a_non_expendable_device_is_refused(tmp_path):
+    """The selector chooses; the allowlist decides. Choosing the DeathAdder
+    receiver explicitly must still be refused -- it was never declared
+    expendable, and the selector is user input, which the allowlist by
+    design is not."""
+    kwargs, state = harness(
+        tmp_path, bus=[device(0x02A2), device(0x009C)], selector="1532:009c"
+    )
+    with pytest.raises(RoundTripError, match="expendable"):
+        run_roundtrip(**kwargs)
+    assert state["entered"] == 0
+
+
 def test_refuses_an_unverified_control_interface(tmp_path):
     kwargs, state = harness(tmp_path, bus=[device(0x02A2, verified=False)])
     with pytest.raises(RoundTripError, match="control interface"):

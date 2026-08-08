@@ -306,6 +306,7 @@ def _roundtrip(args) -> int:
         result = roundtrip_module.run_roundtrip(
             index=load_shipped_index(),
             confirm=args.confirm_bootloader_entry,
+            selector=args.selector,
             pause=roundtrip_module._pause_for_operator if args.pause_in_bootloader else None,
         )
     except (roundtrip_module.RoundTripError, LockError) as exc:
@@ -435,6 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         "roundtrip",
         help="enter the bootloader, identify the device, and exit — erases nothing",
     )
+    roundtrip_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     roundtrip_parser.add_argument(
         "--confirm-bootloader-entry", action="store_true",
         help="actually send the irreversible entry command; without this every "
