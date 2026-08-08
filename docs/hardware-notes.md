@@ -767,3 +767,112 @@ told you, at the end, what it should already have checked.
   never idled.
 - **Whether the DeathAdder receiver's bootloader is also EP0-only.** A
   different device, untouched by this run.
+
+### The recovery-net rehearsal (2026-08-08)
+
+**`recover` was executed against hardware for the first time, standing on
+its own, and it works.** With the keyboard held in its bootloader by
+`roundtrip --confirm-bootloader-entry --pause-in-bootloader`, a second
+terminal ran `sudo .venv/bin/razerfw recover --allow-untested` and got:
+
+```
+dry run: would write 19736 bytes to 1532:02a2 at 0x00002000. Re-run with --confirm-flash to write.
+```
+
+That line is the whole recovery decision sequence short of the write itself:
+`find_bootloader` on the endpoint-less usbfs device → `verify_control_interface`
+over EP0 → `open_driver` → `identify_bootloader` returning `0x02a2` →
+index-entry resolution from that reply → the trust gate → USB blob selection
+→ image download and sha256 verification → stop at the confirm boundary.
+
+Its significance is the Task 8 fix, exercised independently of a real flash
+for the first time. `_recover_locked` used to refuse any device whose
+`control_verified` was `False`; detection's usbfs sweep is passive, so a
+bootloader-mode device **always** arrived `False` — meaning `recover` refused
+the exact device it exists to rescue. The 2026-08-08 flash exercised the fix
+too, but only as a delegation inside `update`, on a bootloader `update` had
+just entered itself. This run is the first time bare `recover` reached a
+bootloader it did not put the device into.
+
+#### Getting there took three fixes, each found on hardware
+
+The rehearsal is worth documenting as a sequence, because each failure was
+the same mistake in a different resource: `roundtrip` holding something its
+own rehearsal needed.
+
+1. **No window at all.** `roundtrip --confirm-bootloader-entry` entered,
+   identified and exited in one uninterruptible call, so a second terminal
+   could never act. Fixed by adding `--pause-in-bootloader` (`1c5b592`):
+   enter → identify → wait for the operator → `DFUExit`.
+2. **The process lock.** The pause held `/run/lock/razerfw.lock` for its
+   whole duration, so `recover` reported *"another razerfw process holds
+   /run/lock/razerfw.lock"* before ever touching the device. Fixed by
+   releasing the lock for the pause and re-acquiring it best-effort
+   afterwards (`5cf2a48`) — best-effort because re-acquisition must never
+   gate `DFUExit`.
+3. **The USB interface claim.** `UsbfsTransport._claim()` issues
+   `USBDEVFS_CLAIMINTERFACE`, which fails `EBUSY` while another process holds
+   the interface, and `roundtrip` never closed the bootloader driver it had
+   opened for `identify`. `recover` reported *"could not be verified as
+   declaring the standard 90-byte control report -- either its report
+   descriptor does not declare one, or nothing could read the descriptor at
+   all."* Fixed by closing the transport for the pause and reopening it
+   afterwards, retried then fatal (`00efa23`).
+
+⚠ **Worth calling out on its own: that third refusal message was correct and
+did not mislead.** The truth was "nothing could read it" (`EBUSY`), not "the
+descriptor is wrong," and the message deliberately declined to assert which.
+That tri-state wording came out of a code review of the Task 8 fix, and this
+is the first time it earned its keep on hardware — a real refusal that
+looked exactly like R1′ coming back the bad way, and wasn't. The message has
+since been extended to name a busy interface as a likely cause.
+
+A fourth fix (`59adb77`) closed a `KeyboardInterrupt` gap in the device
+re-open retry loop: that loop runs for real wall-clock seconds, and an
+operator's Ctrl-C landing inside it would have propagated past the sequence's
+own exception handling with no record of the keyboard's state.
+
+#### The measurements
+
+From `~/.cache/razerfw/roundtrip-20260808-*.md`:
+
+| record | pause | released by | `DFUExit` | notes |
+|---|---|---|---|---|
+| `124143` | — | — | 379 ms | plain round-trip, predates the pause flag |
+| `140924` | 36.469 s | Enter | 378 ms | lock still held → `recover` blocked before reaching the device |
+| `141938` | 30.192 s | **Ctrl-C** | 379 ms | lock released; interface still claimed |
+| `142041` | 9.433 s | **Ctrl-C** | 378 ms | same |
+| `143343` | 50.934 s | **Ctrl-C** | 378 ms | both released → **`recover` succeeded**; device re-opened, attempt 1/5 |
+
+Three findings worth drawing out beyond "it worked":
+
+- **`DFUExit` is now measured six times** counting the flash's own: 379, 378,
+  379, 378, 378, 378 ms. Tight enough to state as a settled property of the
+  command (the device stalls EP0 while rebooting), not an artifact of any one
+  run.
+- ⭐ **The operator released the pause with Ctrl-C three times out of four**,
+  not Enter, and each time the log recorded *"interrupted (Ctrl-C) --
+  proceeding to DFUExit, not stranding the device"* and the keyboard returned
+  as `1532:02a2` cleanly. The narrow `KeyboardInterrupt`/`EOFError` catch
+  around `pause()` was written defensively, for a hazard nobody expected to
+  hit routinely — it turns out to be the **normal** way an operator ends the
+  pause, not an edge case. That is an argument for never "simplifying" that
+  catch away, and for describing the feature (in the runbook, in any future
+  UI text) as "press Enter or Ctrl-C" rather than "press Enter."
+- **The bootloader tolerated 50.9 s idle without self-exiting** — the
+  longest deliberate idle observed yet. That raises the lower bound on the
+  t+299 s self-exit question without answering it: it neither distinguishes
+  an inactivity watchdog from an absolute timer, nor closes much of the gap
+  to 299 s. Record the bound; the question stays open.
+
+**What this proves, and what it does not.** `recover`'s *accept* path —
+finding an endpoint-less bootloader, verifying its control interface over
+EP0, resolving the index entry, and stopping cleanly at the dry-run boundary
+— is now proven on hardware, twice over (this rehearsal, and the flash's own
+delegation). **Recovery from an actual mid-flash failure remains completely
+untested.** Nothing has ever gone wrong mid-flash, on this device or any
+other, so the retry machinery, the partial-walk summaries, the mid-write
+failure record, and `recover --confirm-flash` against a genuinely
+half-written device are all still unexercised. Do not read this section as
+"recovery works" — read it as "the net has been shown to reach the device it
+would need to catch."

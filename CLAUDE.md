@@ -22,7 +22,7 @@ it succeeded.** This is razerfw's first successful firmware write to real
 hardware: `DFUErase`, `DFUProgram` and `DFUVerify` all went out on the wire
 for the first time and all worked, with zero retries, and the device now
 reads back `2.01.00`. Full account: `docs/hardware-notes.md`, "The first
-flash". **601 tests, all passing with no device attached.**
+flash". **624 tests, all passing with no device attached.**
 
 Getting there took three prior runs, briefly (full detail in
 `docs/hardware-notes.md`): a hidraw round-trip (2026-08-07,
@@ -422,6 +422,29 @@ same `run_recover` after entering the bootloader itself, so **the 2026-08-08
 flash is the first real-hardware exercise of this fix, and it worked**: the
 freshly-entered `1532:110e` was accepted and flashed.
 
+**The fix was rehearsed a second, independent way the same day: bare
+`recover` against a bootloader it did not enter itself.**
+`roundtrip` gained `--pause-in-bootloader` (enter → identify → wait for the
+operator → `DFUExit`), so a second terminal can run
+`recover --allow-untested` against a live bootloader while the first sits
+idle. Getting that rehearsal to actually work took two more hardware-found
+fixes on top of adding the flag itself: `roundtrip` was holding a resource
+(the process lock, then the bootloader's usbfs interface claim) that the
+second terminal's `recover` needed, and refused before ever reaching the
+device, twice, for two different reasons. Both are fixed: the pause now
+releases the lock and closes the transport, and re-acquires/reopens both
+afterwards (device reopen retried-then-fatal, lock best-effort — a third,
+narrower fix closed a `KeyboardInterrupt` gap in that reopen retry loop).
+**Whoever touches `_roundtrip_locked` next should know this before
+"simplifying" it**: releasing the lock and the device for the pause window
+is not incidental cleanup, it is the entire point, and putting either back
+for the whole call reintroduces one of the bugs found on hardware. Once
+fixed, the rehearsal ran clean: `recover --allow-untested` printed
+`dry run: would write 19736 bytes to 1532:02a2 at 0x00002000.` Full account,
+including the tri-state refusal message that turned out to be a race rather
+than a bad descriptor, and the Ctrl-C finding below: `docs/hardware-notes.md`,
+"The recovery-net rehearsal".
+
 The rest, in one line each (detail under "Write path" above), all confirmed
 working on 2026-08-08: erase got a 5 s wall-clock budget and used 206 ms of
 it; the non-destructive `DFUVerify` pre-flight read-back ran before the erase
@@ -454,7 +477,8 @@ The decision documents, updated post-flash:
   hidraw entry and the transport confirmation; unchanged by the flash. Then
   "The usbfs round-trip", "A third round-trip" and "The first flash" — the
   three runs that got DFU-mode commands onto the wire, ending in the flash
-  itself.
+  itself. Then "The recovery-net rehearsal" — `recover`'s accept path proven
+  on hardware standing on its own, not just as part of a flash.
 - `docs/re/ornata-conformance-review.md` — the byte-level review, written
   2026-08-07. It already records R1, R1′, R3 and R5 as settled by earlier
   runs; **R2 is now also settled** (206 ms — this file's ledger and
@@ -469,12 +493,13 @@ The decision documents, updated post-flash:
   (n=1) — though that self-heal is known **not** to extend to a post-erase
   state (see `docs/ornata-d3-runbook.md`).
 - `docs/ornata-d3-runbook.md` — the flash runbook, **executed 2026-08-08,
-  successfully**. Its Step 2 (a `recover` dry-run rehearsal "while the device
-  is still in the bootloader") was found not to work as written — `roundtrip`
-  has no flag to stop before `DFUExit`, so there is no window — and the
-  runbook now says so, with what a fix would need (a `--pause-in-bootloader`
-  flag that does not exist yet). Kept as the template for the next flash, on
-  this device or another.
+  successfully**, and its Step 2 rehearsal (a `recover` dry-run against a
+  live, paused bootloader) **now works as written and has itself been run
+  successfully on hardware** — see Current state above and
+  `docs/hardware-notes.md`, "The recovery-net rehearsal". It took three
+  hardware-found fixes to get there; the runbook's own preamble narrates
+  them so the next reader does not have to rediscover any of the three.
+  Kept as the template for the next flash, on this device or another.
 
 The ground truth ledger after the first flash:
 
@@ -617,10 +642,14 @@ we have no path to).
 **Expendable does not weaken constraint 7** — see the note there. As of
 2026-08-08 this keyboard has been flashed successfully once
 (`docs/hardware-notes.md`, "The first flash"): `DFUErase`, `DFUProgram` and
-`DFUVerify` are wire-confirmed, and `recover`'s accept-path was exercised for
-real via `update`'s delegation. What is still untested is recovery *from a
-genuine failure* — this flash never failed, so a device stranded mid-write
-after an erase has still never been reached or recovered.
+`DFUVerify` are wire-confirmed. `recover`'s accept-path is now proven on
+hardware two ways: through `update`'s delegation during the flash, and
+directly and independently via `recover --allow-untested` against a
+bootloader paused with `roundtrip --pause-in-bootloader` (same day,
+`docs/hardware-notes.md`, "The recovery-net rehearsal"). What is still
+untested is recovery *from a genuine failure* — nothing has ever failed
+mid-flash, so a device stranded mid-write after an erase, and
+`recover --confirm-flash` run against it, have still never been reached.
 
 - Three HID interfaces; the control one is **interface 2** (typically
   `/dev/hidraw9`), found by report descriptor and `control_verified=True`.
@@ -745,6 +774,11 @@ Keep this list current. Answering these changes the design.
   ⚠ **The usbfs round-trip did not settle it**: it exited the bootloader
   deliberately after 0.9 s and never idled, so there was nothing to observe.
   Settling it costs a deliberate ~5-minute wait in the bootloader.
+  ⚠ **The 2026-08-08 recovery-net rehearsal raised the lower bound to
+  ~51 s** (its longest `--pause-in-bootloader` pause, released by Ctrl-C,
+  `roundtrip-20260808-143343.md`) without settling anything — it neither
+  distinguishes a watchdog from an absolute timer nor closes much of the gap
+  to 299 s. Still needs the deliberate ~5-minute wait to answer.
 - ✅ **`wait_for_usb_id` returns before the hidraw nodes exist — fixed in code
   by stage 5's `wait_for_flashable_device` (Task 9), still unverified on
   hardware.** The round-trip logged `returned as 1532:02a2 on None` — it
