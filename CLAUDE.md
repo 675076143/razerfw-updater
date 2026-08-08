@@ -22,7 +22,7 @@ it succeeded.** This is razerfw's first successful firmware write to real
 hardware: `DFUErase`, `DFUProgram` and `DFUVerify` all went out on the wire
 for the first time and all worked, with zero retries, and the device now
 reads back `2.01.00`. Full account: `docs/hardware-notes.md`, "The first
-flash". **624 tests, all passing with no device attached.**
+flash". **657 tests, all passing with no device attached.**
 
 Getting there took three prior runs, briefly (full detail in
 `docs/hardware-notes.md`): a hidraw round-trip (2026-08-07,
@@ -123,13 +123,28 @@ and `docs/hardware-notes.md`, "The first flash" for the caveats — chiefly
 that zero retries means the retry machinery and the recovery-from-failure
 path were never actually exercised.
 
-**There is no remaining task that does not require a maintainer decision.**
-⚠ That sentence was written once already and was wrong: the write path could not
-obtain an image for **any** device, because every blob in the index is
-`source: resource` and resource extraction lived only in a C# tool. It was found
-by running `razerfw roundtrip` — the no-flag rehearsal — and fixed on
-2026-08-07. **Constraint 7 was never the binding constraint; that was.** Before
-believing the sentence again, run the rehearsal.
+**Release scaffolding landed 2026-08-08 — but 0.1.0 is NOT released** (plan:
+`docs/superpowers/plans/2026-08-08-first-public-release.md`, tasks 1–8 plus two
+review rounds). The repo now has a GPLv2 `LICENSE`, complete PEP 621 + PEP 639
+`pyproject.toml` metadata, `razerfw --version`, a stranger-facing README, a
+flash-report issue template, `MANIFEST.in`, CI (test matrix 3.11/3.14 +
+package job — there was **no** CI before), a PyPI trusted-publishing workflow
+on `v*` tags, and AUR packaging (`packaging/aur/PKGBUILD` + sysusers, verified
+with a real `makepkg` dry run). What is left is maintainer-manual and no agent
+can do it: register the PyPI trusted publisher, create the `pypi` GitHub
+environment, push `master` and the `v0.1.0` tag, `updpkgsums` to pin the real
+tarball hash, publish to the AUR. ⚠ **And the GitHub repo is still private**,
+which the README, the issue-template link and the README's
+`raw.githubusercontent` `curl` line all assume it is not.
+
+⚠ **"There is no remaining task that does not require a maintainer decision"
+stood in this spot twice and was wrong both times.** First because the write
+path could not obtain an image for **any** device — every indexed blob is
+`source: resource` and resource extraction lived only in a C# tool; found by
+running `razerfw roundtrip`, the no-flag rehearsal, and fixed 2026-08-07.
+**Constraint 7 was never the binding constraint; that was.** Then because an
+entire first release was undone and unnoticed. Before writing it a third time,
+run the rehearsal *and* walk the path a stranger takes.
 
 ⚠ **D1, D2 and now D3 have all been taken and executed.** D1 ("implement
 everything, no device I/O") was approved 2026-08-07; D2 (the round-trip on
@@ -371,6 +386,39 @@ see the delay-tier note below.
   leftovers** — do not mistake them for the payload. `transaction_id` is index
   data and must be a **quoted, `0x`-prefixed** hex byte, so YAML cannot make `80`
   and `"80"` mean different bytes.
+  ⚠ **`trust` is deliberately a two-place change.** `1532:02a2` is
+  `maintainer-verified` since the 2026-08-08 flash; every other entry is
+  `untested`; and `test_only_the_ornata_is_trusted_above_untested` pins the
+  above-`untested` set to exactly `["1532:02a2"]`, so promoting a device means
+  editing the yaml **and** the test. Consequence for docs and messages:
+  `--allow-untested` is now a **no-op on the Ornata** and still required on
+  everything else.
+- **Packaging & distribution** (2026-08-08) — `pyproject.toml`, `MANIFEST.in`,
+  `.github/workflows/{ci,publish}.yml`, `packaging/{aur,udev,sysusers}`. What
+  the test suite structurally cannot tell you:
+  - ⚠ **The editable install makes all 657 tests blind to packaging
+    regressions.** Proven by negative control: deleting
+    `[tool.setuptools.package-data]` leaves the whole suite green, `twine
+    check` green and `razerfw --version` working, while the built wheel cannot
+    load its own index. That is why CI and publish both **install the wheel
+    and load the shipped index from it** — no in-tree test can replace that.
+  - ⚠ **The sdist shipped exactly one test file** before `MANIFEST.in` (the
+    setuptools default picks up only top-level `tests/test*.py`), so a
+    packager running `pytest` from it got 1 pass and a green exit; `packaging/`
+    shipped in nothing. Keep its includes narrow — a `graft` is how a cached
+    firmware blob gets vacuumed into a distributable (constraint 1).
+  - ⚠ **`sudo razerfw` does not resolve after `pipx install`** — pipx installs
+    to `~/.local/bin`, which sudo's `secure_path` excludes. Any doc telling a
+    user to flash must say `sudo ~/.local/bin/razerfw` or the venv path.
+  - ⚠ **The CLI's module docstring is `--help` text, i.e. user-facing**, and it
+    had drifted into telling every reader that flashing was not authorised,
+    citing constraint 7 — false since the flash and contradicted by the README
+    (same for the "nothing here is authorised to run" banners in
+    `core/recover.py` / `core/update.py`; all corrected). When a constraint's
+    *scope* changes, grep the strings users see, not just this file.
+  - A GitHub `permissions:` block sets every unlisted scope to none, so
+    `publish.yml` needs an explicit `contents: read` for checkout — the repo is
+    private.
 - **RE, all static** — `docs/re/blackshark-v3-updater.md` (Airoha headset,
   managed layer), `docs/re/deathadder-v2-x-updater.md` (mouse updater: managed
   layer, both images, the Bluetooth stage),
@@ -404,17 +452,23 @@ has no oracle — the golden-trace tooling is built, unused, and costs nothing t
 keep. See `docs/re/blackshark-v3-usb-capture.md` and the phase-3a′ spec,
 `docs/superpowers/specs/2026-08-06-razerfw-phase3a-mouse-static-re-design.md`.
 
-Not implemented: `ReplayTransport`; any BLE/GATT path; a udev rule for the
-hidraw/sysfs read. Not *run*: everything in the write path. The
-**BlackShark's Airoha flash protocol is still unreversed** — 3a′ deliberately left
-it where phase 3a stopped, and the mouse protocol doc does not cover it.
+Not implemented: `ReplayTransport`; any BLE/GATT path. The udev rule *does*
+exist (`packaging/udev/99-razerfw.rules`, installed by the AUR package, copied
+by hand otherwise) — read its own security header before recommending it: it
+matches every Razer hidraw node, keystroke interface included. The write path
+has now been *run*, once, on one device (the Ornata); on the DeathAdder
+receiver and the BlackShark nothing has been run. The **BlackShark's Airoha
+flash protocol is still unreversed** — 3a′ deliberately left it where phase 3a
+stopped, and the mouse protocol doc does not cover it.
 
-Next: **there is no queued implementation work.** D1, D2 and D3 have all been
-taken and executed. The only rows still open are R4 (needs a deliberate
-wrong-tid send, not authorised) and the mid-program-failure/self-exit-trigger
-questions below, none of which is a code task. The next real decision is
-whether to extend flashing to the DeathAdder receiver or the BlackShark —
-unstarted, and constraint 7 governs it exactly as it did the Ornata.
+Next: **the manual release steps listed under Current state** — maintainer-only,
+including making the repo public. After that there is no queued implementation
+work: D1, D2 and D3 have all been taken and executed; the only rows still open
+are R4 (needs a deliberate wrong-tid send, not authorised) and the
+mid-program-failure/self-exit-trigger questions below, none of which is a code
+task. The next real decision is whether to extend flashing to the DeathAdder
+receiver or the BlackShark — unstarted, and constraint 7 governs it exactly as
+it did the Ornata.
 
 **Stage 5 landed 2026-08-08** (`docs/superpowers/plans/2026-08-07-stage5-flash.md`,
 twelve TDD tasks, all D1-class; spec:
@@ -436,10 +490,9 @@ freshly-entered `1532:110e` was accepted and flashed.
 **The fix was rehearsed a second, independent way the same day: bare
 `recover` against a bootloader it did not enter itself.**
 `roundtrip` gained `--pause-in-bootloader` (enter → identify → wait for the
-operator → `DFUExit`), so a second terminal can run
-`recover --allow-untested` against a live bootloader while the first sits
-idle. Getting that rehearsal to actually work took two more hardware-found
-fixes on top of adding the flag itself: `roundtrip` was holding a resource
+operator → `DFUExit`), so a second terminal can run `recover` against a live
+bootloader while the first sits idle. Getting that rehearsal to actually work
+took two more hardware-found fixes on top of adding the flag itself: `roundtrip` was holding a resource
 (the process lock, then the bootloader's usbfs interface claim) that the
 second terminal's `recover` needed, and refused before ever reaching the
 device, twice, for two different reasons. Both are fixed: the pause now
