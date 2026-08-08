@@ -751,3 +751,51 @@ def test_version_flag_says_so_when_the_tree_is_not_installed(capsys, monkeypatch
         main(["--version"])
     assert excinfo.value.code == 0
     assert capsys.readouterr().out.strip() == "razerfw (not installed)"
+
+
+@pytest.mark.parametrize("command", ["update", "recover", "roundtrip"])
+def test_destructive_subcommand_help_carries_the_warning(command, capsys):
+    """`--help` on a subcommand that touches hardware must warn there.
+
+    The strong safety text used to live only in the module docstring (which is
+    the *top-level* `--help`) and the README. Neither is on the path from
+    typing `razerfw update --help` to pressing enter, which is exactly where a
+    cautious user looks -- and that help printed a bare usage block.
+    """
+    with pytest.raises(SystemExit) as excinfo:
+        main([command, "--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "WARNING" in out
+    assert "brick" in out or "irreversible" in out
+
+
+@pytest.mark.parametrize("command", ["update", "recover"])
+def test_allow_untested_help_says_what_it_signs_you_up_for(command, capsys):
+    """"permit an 'untested' index entry" described the mechanism and not the
+    risk. The flag's whole meaning is "I accept being the first person ever to
+    run this protocol against this hardware"; the help has to say so."""
+    with pytest.raises(SystemExit):
+        main([command, "--help"])
+    out = capsys.readouterr().out
+    assert "first person" in out
+    assert "bricked device" in out
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["update"], ["recover"], ["roundtrip"], ["check"], ["extract"]]
+)
+def test_help_output_fits_a_standard_terminal(argv, capsys, monkeypatch):
+    """Descriptions are printed verbatim (RawDescriptionHelpFormatter), so
+    argparse will not rescue an over-long line the way it does for a reflowed
+    one -- it just runs off an 80-column terminal. This pins the hand-wrapping
+    that the formatter change made load-bearing."""
+    import re
+
+    monkeypatch.setenv("COLUMNS", "80")
+    with pytest.raises(SystemExit):
+        main([*argv, "--help"])
+    # Python 3.14 colours argparse's help; the escape sequences occupy no
+    # columns on a terminal, so measure what is actually rendered.
+    for line in capsys.readouterr().out.splitlines():
+        assert len(re.sub(r"\x1b\[[0-9;]*m", "", line)) <= 79, line

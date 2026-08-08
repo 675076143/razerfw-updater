@@ -1,16 +1,24 @@
 """razerfw command line interface.
 
-`check` is read-only and does no network I/O. `extract` downloads and unpacks a
-firmware blob (network, no device I/O). `update` and `recover` are the write
-path: both are dry runs by default and write only behind `--confirm-flash`.
+`check` is read-only and does no network I/O. `extract` downloads and
+unpacks a firmware blob (network, no device I/O). `update` and
+`recover` are the write path: both are dry runs by default and write
+only behind `--confirm-flash`.
 
-WARNING: flashing firmware can permanently brick a device. Exactly one device
-has a flash proven on real hardware -- the Razer Ornata V3 X (1532:02a2).
-Every other indexed device is marked untested and is refused unless you pass
---allow-untested. On those you are the first person to run a reverse-engineered
-protocol against that hardware, and recovery from a failed flash has never been
-exercised.
+WARNING: flashing firmware can permanently brick a device. Exactly one
+device has a flash proven on real hardware -- the Razer Ornata V3 X
+(1532:02a2). Every other indexed device is marked untested and is
+refused unless you pass --allow-untested. On those you are the first
+person to run a reverse-engineered protocol against that hardware, and
+recovery from a failed flash has never been exercised.
 """
+
+# ⚠ The docstring above IS the top-level `--help` text, and it is printed
+# verbatim -- `main` sets `RawDescriptionHelpFormatter` on every parser. Keep
+# every line of it, and of every `description=` below, under 76 columns, and
+# keep the blank lines between paragraphs. Under argparse's default formatter
+# all of that whitespace was collapsed into one block and the WARNING sentence
+# landed mid-paragraph, which is where safety text goes to be skimmed past.
 
 from __future__ import annotations
 
@@ -390,11 +398,25 @@ def main(argv: list[str] | None = None) -> int:
     # check above ever gets a look. `parser_class` makes every subparser
     # `add_subparsers` creates share this setting, so a future subcommand gets
     # it for free.
-    parser = argparse.ArgumentParser(prog="razerfw", description=__doc__, allow_abbrev=False)
+    #
+    # `RawDescriptionHelpFormatter` is here for the safety text, not for
+    # tidiness: the default formatter reflows a description into a single
+    # justified block, which took this module's docstring and buried its
+    # WARNING sentence mid-paragraph. Every description in this function is
+    # hand-wrapped under 76 columns to suit it (see the note at the top of the
+    # file). It affects descriptions and epilogs only -- per-argument `help=`
+    # strings are still wrapped to the terminal, which is what we want.
+    parser = argparse.ArgumentParser(
+        prog="razerfw", description=__doc__, allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--version", action="version", version=_version_string())
     subparsers = parser.add_subparsers(
         dest="command", required=True,
-        parser_class=functools.partial(argparse.ArgumentParser, allow_abbrev=False),
+        parser_class=functools.partial(
+            argparse.ArgumentParser, allow_abbrev=False,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        ),
     )
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
 
@@ -418,16 +440,44 @@ def main(argv: list[str] | None = None) -> int:
     # stops argparse from treating `--confirm`, or any other abbreviation like
     # `--conf`/`--c`, as an unambiguous short form of `--confirm-flash` is
     # `allow_abbrev=False`, passed to this subparser above.
+    #
+    # The `description=` is not decoration. `--help` on a destructive
+    # subcommand is where a cautious user looks *before* running it, and until
+    # this was added it printed a bare usage block -- the strong safety text
+    # existed only in the module docstring (top-level `--help`) and the README,
+    # neither of which is on the path from "I typed the command" to "I pressed
+    # enter".
     update_parser = subparsers.add_parser(
-        "update", help="enter the bootloader and flash a device's firmware"
+        "update", help="enter the bootloader and flash a device's firmware",
+        description="""\
+Enter the bootloader and write new firmware to a device.
+
+WARNING: flashing firmware can permanently brick a device. A dry run
+is the default: nothing is entered and nothing is written without
+--confirm-flash.
+
+The flash protocol was reverse-engineered from Razer's Windows
+updater. It has been proven on real hardware on exactly one device,
+the Razer Ornata V3 X (1532:02a2). Every other indexed device is
+marked 'untested' and is refused unless you pass --allow-untested.
+
+A failed flash may leave the device in bootloader mode; `razerfw
+recover` exists for that, but recovery from a genuinely failed flash
+has never been exercised.
+""",
     )
     update_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     update_parser.add_argument(
         "--confirm-flash", action="store_true",
         help="actually write firmware. Without this the command is a dry run.",
     )
-    update_parser.add_argument("--allow-untested", action="store_true",
-                               help="permit an 'untested' index entry")
+    update_parser.add_argument(
+        "--allow-untested", action="store_true",
+        help="permit a device the index marks 'untested' -- nobody has ever "
+             "completed a flash of it with razerfw, so you would be the first "
+             "person to run this reverse-engineered protocol against that "
+             "hardware. A bricked device is a real possibility.",
+    )
 
     # `recover` selects like every other device-touching command (strict rule:
     # 2+ detected devices need an explicit selector), but selection never
@@ -436,15 +486,33 @@ def main(argv: list[str] | None = None) -> int:
     # version queries, which is why the selector matches ids and node paths,
     # never anything read off the device.
     recover_parser = subparsers.add_parser(
-        "recover", help="re-drive a flash on a device already in bootloader mode"
+        "recover", help="re-drive a flash on a device already in bootloader mode",
+        description="""\
+Re-drive a flash on a device already stranded in bootloader mode.
+
+WARNING: this erases and rewrites the device's firmware, exactly as
+`update` does. A dry run is the default: nothing is written without
+--confirm-flash.
+
+This is the way back for a device an interrupted flash left in its
+bootloader -- `razerfw check` flags such a device and prints the
+command. It has been proven against a healthy bootloader, but
+recovery from a genuinely failed flash has never been exercised, so
+this is a real attempt at a rescue and not a guaranteed one.
+""",
     )
     recover_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     recover_parser.add_argument(
         "--confirm-flash", action="store_true",
         help="actually write firmware. Without this the command is a dry run.",
     )
-    recover_parser.add_argument("--allow-untested", action="store_true",
-                                help="permit an 'untested' index entry")
+    recover_parser.add_argument(
+        "--allow-untested", action="store_true",
+        help="permit a device the index marks 'untested' -- nobody has ever "
+             "completed a flash of it with razerfw, so you would be the first "
+             "person to run this reverse-engineered protocol against that "
+             "hardware. A bricked device is a real possibility.",
+    )
 
     # A separate command rather than a flag on `update`, so the flash path can
     # never be reached by fat-fingering this one -- and the opt-in is spelled
@@ -453,6 +521,21 @@ def main(argv: list[str] | None = None) -> int:
     roundtrip_parser = subparsers.add_parser(
         "roundtrip",
         help="enter the bootloader, identify the device, and exit — erases nothing",
+        description="""\
+Enter the bootloader, identify the device, and exit again. Writes no
+firmware and erases nothing -- that guarantee is structural, enforced
+by a test over this module's syntax tree.
+
+WARNING: the entry command itself is irreversible. Once sent, only
+the device can decide to come back out, and it stops being a usable
+keyboard/mouse while it is in there. It normally returns within
+seconds, but one that will not can be rescued only by a full flash
+(`razerfw recover`). Nothing is entered without
+--confirm-bootloader-entry.
+
+Read docs/ornata-abort-plan.md before using this, including the part
+about having a second keyboard plugged in.
+""",
     )
     roundtrip_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     roundtrip_parser.add_argument(
