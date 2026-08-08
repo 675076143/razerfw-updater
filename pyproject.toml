@@ -1,13 +1,30 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "razerfw"
 version = "0.1.0"
 description = "Linux firmware updater for Razer peripherals"
+readme = "README.md"
+license = "GPL-2.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "rashidmya", email = "bugasocial@proton.me" }]
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0"]
+keywords = ["razer", "firmware", "updater", "hidraw", "linux"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Hardware",
+]
+
+[project.urls]
+Homepage = "https://github.com/rashidmya/openrazer-firmware-updater"
+Issues = "https://github.com/rashidmya/openrazer-firmware-updater/issues"
 
 [project.scripts]
 razerfw = "razerfw.cli.main:main"
