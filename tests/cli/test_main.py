@@ -807,7 +807,9 @@ def test_allow_untested_help_says_what_it_signs_you_up_for(command, capsys):
 
 
 @pytest.mark.parametrize(
-    "argv", [[], ["update"], ["recover"], ["roundtrip"], ["check"], ["extract"]]
+    "argv",
+    [[], ["update"], ["recover"], ["roundtrip"], ["check"], ["extract"],
+     ["index"], ["index", "verify"]],
 )
 def test_help_output_fits_a_standard_terminal(argv, capsys, monkeypatch):
     """Descriptions are printed verbatim (RawDescriptionHelpFormatter), so
@@ -823,3 +825,272 @@ def test_help_output_fits_a_standard_terminal(argv, capsys, monkeypatch):
     # columns on a terminal, so measure what is actually rendered.
     for line in capsys.readouterr().out.splitlines():
         assert len(re.sub(r"\x1b\[[0-9;]*m", "", line)) <= 79, line
+
+
+# --- `index verify` -----------------------------------------------------
+#
+# The seam every test below reaches for is `_network_findings`: it is the one
+# function in this module that touches Razer's CDN, and nothing in the suite
+# is allowed to. The clean-index test runs for real precisely because it does
+# *not* pass `--network` -- schema validity is a pure parse of the shipped
+# YAML.
+
+
+def _finding(usb_id, message, kind):
+    from razerfw.index.verify import Finding
+
+    return Finding(usb_id, message, kind)
+
+
+def test_index_verify_reports_clean_index(capsys):
+    assert main(["index", "verify"]) == EXIT_OK
+    assert "0 finding" in capsys.readouterr().out
+
+
+def test_index_verify_network_prints_findings(monkeypatch, capsys):
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.MISMATCH)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "1532:aaaa" in out and "boom" in out
+
+
+def test_index_verify_prints_each_findings_kind(monkeypatch, capsys):
+    """The kind travels to the reader, not just to the exit code.
+
+    Task 12's CI job has to tell "the contributor pinned a hash that is wrong"
+    apart from "Razer's CDN had a bad minute" -- and a job that decides that by
+    matching message substrings starts lying the moment the wording drifts.
+    """
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.UNAVAILABLE)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    assert "unavailable" in capsys.readouterr().out
+
+
+def test_index_verify_summary_counts_by_kind(monkeypatch, capsys):
+    """"4 finding(s)" is not actionable in a CI comment; the breakdown is."""
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [
+            _finding("1532:aaaa", "a", FindingKind.MISMATCH),
+            _finding("1532:bbbb", "b", FindingKind.MISMATCH),
+            _finding("1532:cccc", "c", FindingKind.UNAVAILABLE),
+            _finding("1532:dddd", "d", FindingKind.NOT_CHECKED),
+        ],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "4 finding(s)" in out
+    assert "2 mismatch" in out
+    assert "1 unavailable" in out
+    assert "1 not_checked" in out
+
+
+def test_index_verify_not_checked_alone_does_not_fail_the_run(monkeypatch, capsys):
+    """NOT_CHECKED means nothing was examined, which is not a failed check.
+
+    Exiting non-zero on it would make CI red for a blob no cached updater
+    covers -- the oracle's own skip -- and teach contributors to ignore the
+    job. The finding is still printed; it just is not a verdict.
+    """
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "nothing to compare", FindingKind.NOT_CHECKED)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "nothing to compare" in out
+    assert "1 not_checked" in out
+
+
+def test_index_verify_fails_when_a_mismatch_joins_the_not_checked(monkeypatch):
+    """One real mismatch is a failure however many skips it arrives with."""
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [
+            _finding("1532:aaaa", "nothing to compare", FindingKind.NOT_CHECKED),
+            _finding("1532:bbbb", "hash differs", FindingKind.MISMATCH),
+        ],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+
+
+def _ornata():
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=0x02A2, name="Razer Ornata V3 X",
+        hidraw_path=Path("/dev/hidraw9"),
+    )
+
+
+def test_index_verify_device_reads_the_selected_device(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+    monkeypatch.setattr(
+        "razerfw.cli.main.read_version_over_hidraw",
+        lambda device, entry: Version.parse("2.01.00"),
+    )
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_OK
+    assert "2.01.00" in capsys.readouterr().out
+
+
+def test_index_verify_device_read_failure_is_a_finding(monkeypatch, capsys):
+    from razerfw.drivers.base import DriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise DriverError("no reply")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "no reply" in capsys.readouterr().out
+
+
+def test_index_verify_device_read_failure_is_unavailable_not_a_mismatch(monkeypatch, capsys):
+    """A device that did not answer is not evidence that a hash is wrong.
+
+    MISMATCH means "the index disagrees with reality"; a silent device means
+    we obtained no reading at all -- unplugged mid-run, asleep, or a node we
+    may not open. Filing it as a mismatch would point the finger at the entry.
+    """
+    from razerfw.drivers.base import DriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise DriverError("no reply")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    main(["index", "verify", "--device", "1532:02a2"])
+    assert "1 unavailable" in capsys.readouterr().out
+
+
+def test_index_verify_device_names_an_unknown_driver_as_a_mismatch(monkeypatch, capsys):
+    """The entry names a driver that does not exist: deterministic, and the
+    index's fault. Unlike a silent device, re-running will never help."""
+    from razerfw.drivers.registry import UnknownDriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise UnknownDriverError("no driver 'nope'")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "1 mismatch" in capsys.readouterr().out
+
+
+def test_index_verify_device_without_a_hidraw_node_is_a_finding(monkeypatch, capsys):
+    """A bootloader-mode device has no hidraw node, and `os.open(None)` raises
+    TypeError -- which the top-level guard would render as a baffling
+    `error: ...`. Say what is actually going on instead."""
+    stranded = DetectedDevice(0x1532, 0x02A2, "Razer Ornata V3 X", None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+
+    def never(device, entry):
+        raise AssertionError("must not attempt a read without a node")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", never)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "hidraw" in capsys.readouterr().out
+
+
+def test_index_verify_device_selection_failure_is_an_exit_code(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "error" in capsys.readouterr().err
+
+
+def test_index_verify_device_not_in_the_index_is_an_exit_code(monkeypatch, capsys):
+    unknown = DetectedDevice(0x1532, 0x0999, "Unknown Razer", Path("/dev/hidraw6"))
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [unknown])
+    assert main(["index", "verify", "--device", "1532:0999"]) == EXIT_ERROR
+    assert "not in the index" in capsys.readouterr().err
+
+
+def _git_repo_with_index(tmp_path, yaml_text):
+    """A throwaway repo whose HEAD carries `yaml_text` as devices.yaml.
+
+    `--changed-since` reads the *old* index out of git while the new one comes
+    from the installed package, so a real commit is the only honest fixture.
+    """
+    import subprocess
+
+    index_path = tmp_path / "src" / "razerfw" / "index"
+    index_path.mkdir(parents=True)
+    (index_path / "devices.yaml").write_text(yaml_text)
+    for command in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "t@example.invalid"],
+        ["git", "config", "user.name", "T"],
+        ["git", "add", "-A"],
+        ["git", "commit", "-qm", "old index"],
+    ):
+        subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
+    return tmp_path
+
+
+def test_index_verify_changed_since_reports_what_differs(tmp_path, monkeypatch, capsys):
+    from razerfw.cli.main import load_shipped_index
+
+    shipped = load_shipped_index()
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, "schema_version: 1\ndevices: []\n"))
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_OK
+    out = capsys.readouterr().out
+    # Every shipped entry is new relative to an empty index.
+    assert f"{len(shipped.devices)} entries changed since HEAD" in out
+
+
+def test_index_verify_changed_since_narrows_what_network_checks(tmp_path, monkeypatch):
+    """The point of the flag: an unrelated PR must not touch Razer's CDN.
+
+    HEAD here carries a byte-identical copy of the shipped index, so nothing
+    changed and `_network_findings` must be handed nothing to download.
+    """
+    from importlib.resources import files
+
+    from razerfw.cli.main import load_shipped_index
+
+    shipped = files("razerfw.index").joinpath("devices.yaml").read_text()
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, shipped))
+    checked = []
+
+    def record(entries):
+        checked.extend(entries)
+        return []
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", record)
+    assert main(["index", "verify", "--network", "--changed-since", "HEAD"]) == EXIT_OK
+    assert checked == []
+    # ...and not because the index is empty.
+    assert load_shipped_index().devices
+
+
+def test_index_verify_changed_since_outside_a_git_repo_is_an_exit_code(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_ERROR
+    assert "error" in capsys.readouterr().err
+
+
+def test_index_verify_changed_since_an_unparseable_old_index_is_an_exit_code(
+    tmp_path, monkeypatch, capsys
+):
+    """`Index.load` raises on the old YAML too, and a crash there would be a
+    traceback thrown at a contributor whose *previous* commit was fine."""
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, "devices: [oh, dear\n"))
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_ERROR
+    assert "HEAD" in capsys.readouterr().err

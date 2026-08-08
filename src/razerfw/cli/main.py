@@ -1,9 +1,11 @@
 """razerfw command line interface.
 
 `check` is read-only and does no network I/O. `extract` downloads and
-unpacks a firmware blob (network, no device I/O). `update` and
-`recover` are the write path: both are dry runs by default and write
-only behind `--confirm-flash`.
+unpacks a firmware blob (network, no device I/O). `index verify`
+re-checks the shipped device index and writes to nothing; it reaches
+the network only with --network and a device only with --device.
+`update` and `recover` are the write path: both are dry runs by
+default and write only behind `--confirm-flash`.
 
 WARNING: flashing firmware can permanently brick a device. Exactly one
 device has a flash proven on real hardware -- the Razer Ornata V3 X
@@ -29,11 +31,12 @@ import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _package_version
 from importlib.resources import files
+from pathlib import Path
 
 from razerfw.core.detect import detect_devices
 from razerfw.core.lock import LockError
 from razerfw.core.select import SELECTOR_FORMS, SelectionError, select_device
-from razerfw.core.session import CheckResult, Status, run_check
+from razerfw.core.session import CheckResult, Status, read_version_over_hidraw, run_check
 from razerfw.index.schema import Index, IndexError_
 
 EXIT_OK = 0
@@ -367,6 +370,189 @@ def _roundtrip(args) -> int:
     return EXIT_OK
 
 
+#: Where `devices.yaml` lives *in the repository*, for `git show REF:path`.
+#: Not derivable from `load_shipped_index()`, which reads the installed
+#: package -- and `--changed-since` compares against a commit, not a file.
+_INDEX_IN_REPO = "src/razerfw/index/devices.yaml"
+
+
+def _network_findings(entries):
+    """Seam for tests: network-verify these entries against the live CDN.
+
+    The one function in this module that downloads anything, kept separate so
+    the whole of `index verify` can be exercised without a network.
+    """
+    from razerfw.fetch.cache import cache_root
+    from razerfw.index.verify import verify_network_entry
+
+    findings = []
+    for entry in entries:
+        findings.extend(verify_network_entry(entry, cache_dir=cache_root()))
+    return findings
+
+
+def _entries_word(count: int) -> str:
+    return "entry" if count == 1 else "entries"
+
+
+def _summarise(findings, checked: int) -> str:
+    """One line: how many findings, of what kinds, over how many entries.
+
+    Counted by kind because "6 finding(s)" tells a contributor nothing about
+    what to do next, while "2 mismatch, 1 unavailable, 3 not_checked" says
+    which of the three it is: fix your pin, re-run, or ignore. The kind is
+    printed as its bare `FindingKind` value so a CI job can grep a stable
+    token rather than prose. The `0 finding(s)` prefix survives a clean run
+    -- that substring is what tells a reader the command ran at all.
+    """
+    from razerfw.index.verify import FindingKind
+
+    line = f"{len(findings)} finding(s) in {checked} {_entries_word(checked)} checked"
+    counts = {kind: sum(1 for f in findings if f.kind is kind) for kind in FindingKind}
+    breakdown = ", ".join(f"{n} {kind.value}" for kind, n in counts.items() if n)
+    return f"{line}: {breakdown}" if breakdown else line
+
+
+def _live_read_finding(device, entry):
+    """Read the device's version and print it, or return one Finding.
+
+    The kinds differ on purpose. `UnknownDriverError` means the entry names a
+    driver that does not exist -- deterministic, always the index's fault, and
+    re-running will never help, so `MISMATCH`. A device that did not answer is
+    not evidence that anything in the index is wrong: it may be asleep,
+    unplugged mid-run, or a node this user may not open, so `UNAVAILABLE`.
+    Both fail the run; only the wording and the CI mapping differ.
+    """
+    from razerfw.drivers.base import DriverError
+    from razerfw.drivers.registry import UnknownDriverError
+    from razerfw.index.verify import Finding, FindingKind
+    from razerfw.transport.base import TransportError
+
+    if device.hidraw_path is None:
+        # Checked rather than attempted: `HidrawTransport` would call
+        # `os.open(None)` and raise `TypeError`, which the top-level guard
+        # renders as a baffling `error:` line. Two real devices land here and
+        # the message must not accuse either -- one stranded in its bootloader
+        # (no endpoints at all) and one Linux `usbhid` never bound, like the
+        # BlackShark on this machine. Neither is a fault in the entry.
+        return Finding(
+            device.usb_id,
+            "live read failed: no hidraw node to read from — a device in "
+            "bootloader mode, or one Linux exposes over its control endpoint "
+            "only, has none",
+            FindingKind.UNAVAILABLE,
+        )
+    try:
+        version = read_version_over_hidraw(device, entry)
+    except UnknownDriverError as exc:
+        return Finding(device.usb_id, f"live read failed: {exc}", FindingKind.MISMATCH)
+    except (DriverError, TransportError) as exc:
+        return Finding(device.usb_id, f"live read failed: {exc}", FindingKind.UNAVAILABLE)
+    print(f"{device.usb_id}: live read OK, version {version}")
+    return None
+
+
+def _index_verify(args) -> int:
+    """Verify index entries: schema always, device/network on request.
+
+    Schema validity is free -- `load_shipped_index()` either parses or raises.
+    `--changed-since REF` reads the index as of REF via `git show` and
+    restricts device/network checks to entries that differ; CI uses it so an
+    unrelated PR never touches Razer's CDN.
+
+    Every expected failure that is *about an entry* becomes a Finding rather
+    than an early return, so one bad entry cannot hide the others. Failures
+    that are about the invocation itself (an unusable selector, a ref that is
+    not there) end the run -- there is nothing left to verify.
+
+    ⚠ A clean run grants nothing. It says the index still matches the vendor's
+    bytes; the authorization to write remains the sha256 `core/payload.py`
+    checks immediately before device I/O.
+    """
+    import subprocess
+    import tempfile
+
+    from razerfw.index.verify import FindingKind, changed_entries
+
+    try:
+        index = load_shipped_index()
+    except IndexError_ as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    entries = list(index.devices)
+    if args.changed_since:
+        ref = args.changed_since
+        try:
+            # Bytes, not `text=True`: this output is written back out as a
+            # file and re-parsed, and a decode/encode round-trip through
+            # whatever locale the CI runner happens to have is a way for the
+            # old index to differ from what was committed.
+            show = subprocess.run(
+                ["git", "show", f"{ref}:{_INDEX_IN_REPO}"], capture_output=True
+            )
+        except OSError as exc:  # no git on the machine at all
+            print(f"error: could not run git: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        if show.returncode != 0:
+            # Covers a bad ref, a path absent from that commit, and "not a git
+            # repository" -- git's own message says which, and is worth more
+            # than anything we could infer.
+            detail = show.stderr.decode(errors="replace").strip()
+            print(f"error: git show {ref!r} failed: {detail}", file=sys.stderr)
+            return EXIT_ERROR
+        # A directory that removes itself: `Index.load` wants a real path, and
+        # a verify run that litters /tmp with copies of the index every time
+        # CI invokes it is a leak, not a temp file.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_yaml = Path(tmpdir) / "devices.yaml"
+            old_yaml.write_bytes(show.stdout)
+            try:
+                old = Index.load(old_yaml)
+            except IndexError_ as exc:
+                # The *old* index is the one that will not parse. Without this
+                # the contributor gets a traceback about a commit they may not
+                # have written, on a PR that may be fixing exactly that.
+                # `Index.load` prefixes its messages with the file it read,
+                # which here is a temp copy that is deleted before the message
+                # is even printed -- strip it and name the ref instead.
+                detail = str(exc).removeprefix(f"{old_yaml}: ")
+                print(f"error: the index at {ref} does not parse: {detail}", file=sys.stderr)
+                return EXIT_ERROR
+        entries = changed_entries(list(old.devices), entries)
+        print(f"{len(entries)} {_entries_word(len(entries))} changed since {ref}")
+
+    findings = []
+    if args.device:
+        from razerfw.index.resolver import resolve
+
+        try:
+            device = select_device(detect_devices(), args.device)
+        except SelectionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        entry = resolve(index, device)
+        if entry is None:
+            print(f"error: {device.usb_id} is not in the index", file=sys.stderr)
+            return EXIT_ERROR
+        finding = _live_read_finding(device, entry)
+        if finding is not None:
+            findings.append(finding)
+
+    if args.network:
+        findings.extend(_network_findings(entries))
+
+    for finding in findings:
+        print(f"{finding.usb_id} [{finding.kind.value}]: {finding.message}")
+    print(_summarise(findings, len(entries)))
+
+    # NOT_CHECKED is not a verdict -- it says nothing was examined (no cached
+    # updater carries that blob's keys), which is the oracle's own skip. Exiting
+    # non-zero on it would put a red X on a PR that broke nothing, and a CI job
+    # that cries wolf is one people learn to ignore.
+    return EXIT_ERROR if any(f.kind is not FindingKind.NOT_CHECKED for f in findings) else EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     # Resolved up front (rather than left as `None` for argparse to read
     # `sys.argv[1:]` itself) because the rejection below has to inspect the
@@ -579,12 +765,60 @@ about having a second keyboard plugged in.
              "safely and proceeds to DFUExit, it does not abandon the device",
     )
 
+    # A subcommand group rather than a top-level `verify`, because the index is
+    # a thing with several possible operations (Task 10 adds `contribute`, which
+    # writes one of these entries) and "verify" alone would not say verify
+    # *what* -- the device, the download, or the YAML.
+    index_parser = subparsers.add_parser(
+        "index", help="work with the device index (verify entries)"
+    )
+    index_sub = index_parser.add_subparsers(
+        dest="index_command", required=True,
+        parser_class=functools.partial(
+            argparse.ArgumentParser, allow_abbrev=False,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        ),
+    )
+    verify_parser = index_sub.add_parser(
+        "verify", help="verify index entries (schema; optionally network hashes)",
+        description="""\
+Re-check that the shipped device index still describes reality.
+
+The schema is checked always and for free -- the index either parses
+or it does not. --network additionally downloads each pinned vendor
+updater, re-checks its sha256, and rebuilds every firmware image from
+it to compare against the indexed hash. --device additionally reads
+the firmware version off a connected device.
+
+Nothing is written to any device and nothing is redistributed:
+downloads stay in the local cache, exactly as `extract` leaves them.
+
+A clean run says the index still matches the vendor's bytes. It is
+not an authorization to flash anything.
+""",
+    )
+    verify_parser.add_argument(
+        "--network", action="store_true",
+        help="download each pinned updater and re-check every hash "
+             "(nothing is redistributed; downloads stay in the local cache)",
+    )
+    verify_parser.add_argument(
+        "--changed-since", metavar="REF", default=None,
+        help="only verify entries that differ from REF's devices.yaml (used by CI)",
+    )
+    verify_parser.add_argument(
+        "--device", default=None, metavar="SELECTOR",
+        help=f"also live-read a connected device against its entry: {SELECTOR_FORMS}",
+    )
+
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through
     try:
         if args.command == "check":
             return _check()
         if args.command == "extract":
             return _extract(args.selector)
+        if args.command == "index":
+            return _index_verify(args)
         if args.command == "recover":
             return _recover(args)
         if args.command == "roundtrip":
