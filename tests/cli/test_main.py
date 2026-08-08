@@ -718,8 +718,36 @@ def test_an_unexpected_exception_with_a_record_path_still_surfaces_it(monkeypatc
     assert "Observations: /tmp/flash-unexpected.md" in err
 
 
-def test_version_flag_prints_version_and_exits_zero(capsys):
+def test_version_flag_prints_the_installed_version_and_exits_zero(capsys):
+    """`--version` must identify the *build*, which is its whole reason to exist.
+
+    A `startswith("razerfw ")` assertion is satisfied by the
+    `razerfw (not installed)` fallback too, so it passes whether or not the flag
+    does its job. Pin it to the distribution's real version instead."""
+    from importlib.metadata import version as package_version
+
+    installed = package_version("razerfw")
+
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
-    assert capsys.readouterr().out.startswith("razerfw ")
+    assert capsys.readouterr().out.strip() == f"razerfw {installed}"
+    assert installed[0].isdigit()  # a version, not a placeholder
+
+
+def test_version_flag_says_so_when_the_tree_is_not_installed(capsys, monkeypatch):
+    """The fallback branch: a checkout with no distribution metadata.
+
+    It must say it does not know the build rather than crash or invent one --
+    and a bug report carrying this string is telling you the reporter ran from a
+    source tree, which is itself the useful signal."""
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(_name):
+        raise PackageNotFoundError("razerfw")
+
+    monkeypatch.setattr("razerfw.cli.main._package_version", missing)
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--version"])
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.strip() == "razerfw (not installed)"
