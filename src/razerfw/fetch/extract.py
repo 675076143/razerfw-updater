@@ -21,21 +21,49 @@ from razerfw.index.schema import Blob, BlobSource
 Runner = Callable[[Path, Path], None]
 _CHUNK = 65536
 
+#: `7z` is a hard runtime dependency of the flash path and PyPI cannot express
+#: it, so this message is the only place a `pipx install razerfw` user is ever
+#: told what to install. It fires on the *dry run* too -- before any
+#: `--confirm-flash` check -- so it is the first thing a stranger hits after
+#: `check`, and "could not unpack" with no package name leaves them nowhere.
+_INSTALL_HINT = (
+    "razerfw shells out to one of them to open Razer's updater .exe, and a "
+    "Python package cannot install a system tool for you. Arch: "
+    "`pacman -S 7zip`; Debian/Ubuntu: `apt install p7zip-full`; otherwise "
+    "install either 7-Zip or `innoextract` from your distribution."
+)
+
 
 def _default_runner(exe_path: Path, dest_dir: Path) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    tried = []
     for tool, args in (
         ("7z", ["7z", "x", "-y", f"-o{dest_dir}", str(exe_path)]),
         ("innoextract", ["innoextract", "-s", "-d", str(dest_dir), str(exe_path)]),
     ):
         if shutil.which(tool) is None:
             continue
+        tried.append(tool)
         try:
             subprocess.run(args, check=True, capture_output=True)
             return
         except subprocess.CalledProcessError:
             continue
-    raise ExtractError(f"could not unpack {exe_path} with 7z or innoextract")
+    # Two very different failures used to share one message. "Neither is
+    # installed" is a two-second fix by someone who is told which package;
+    # "both are installed and both refused the file" is a bug report. Saying
+    # which one happened is the whole point of naming the tools found.
+    if not tried:
+        raise ExtractError(
+            f"could not unpack {exe_path}: neither 7z nor innoextract is "
+            f"installed. {_INSTALL_HINT}"
+        )
+    raise ExtractError(
+        f"could not unpack {exe_path}: {' and '.join(tried)} "
+        f"{'is' if len(tried) == 1 else 'are'} installed but failed to open "
+        "it. The file may be truncated or not the archive the index expects; "
+        "delete it from the cache and let razerfw download it again."
+    )
 
 
 def _materialise_resource(dest_dir: Path, blob: Blob) -> Path:

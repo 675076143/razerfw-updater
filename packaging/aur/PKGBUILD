@@ -6,7 +6,12 @@ pkgdesc="Linux firmware updater for Razer peripherals"
 arch=('any')
 url="https://github.com/rashidmya/openrazer-firmware-updater"
 license=('GPL-2.0-or-later')
-depends=('python' 'python-yaml')
+# `7zip` provides /usr/bin/7z, which fetch/extract.py shells out to in order to
+# open Razer's updater .exe. A hard dependency rather than an optdepends: the
+# flash path is what this package is for, `update` fails on its *dry run*
+# without it, and the package is small. `innoextract` is accepted as a fallback
+# at runtime but is not required here -- one working unpacker is enough.
+depends=('python' 'python-yaml' '7zip')
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Run `updpkgsums` after the v0.1.0 tag exists; 'SKIP' must never be released.

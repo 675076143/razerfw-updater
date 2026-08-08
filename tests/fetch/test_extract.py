@@ -87,6 +87,44 @@ def test_extract_firmware_rejects_resource_blob(tmp_path):
         extract_firmware(exe, tmp_path / "out", [blob], runner=fake_runner)
 
 
+def test_missing_unpacker_names_the_packages_to_install(tmp_path, monkeypatch):
+    """The message is the only place a pipx user learns what to install.
+
+    `7z` is a runtime dependency of the flash path that PyPI cannot declare,
+    and this failure lands on the *dry run*, before `--confirm-flash` is even
+    looked at -- so it is the first thing a fresh user hits after `check`. A
+    bare "could not unpack" leaves them with nothing to act on.
+    """
+    monkeypatch.setattr(shutil, "which", lambda _tool: None)
+    exe = tmp_path / "installer.exe"
+    exe.write_bytes(b"sfx")
+    with pytest.raises(ExtractError) as excinfo:
+        extract_firmware(exe, tmp_path / "out", [])
+    message = str(excinfo.value)
+    assert "neither 7z nor innoextract is installed" in message
+    assert "7zip" in message  # Arch
+    assert "p7zip-full" in message  # Debian/Ubuntu
+
+
+def test_present_unpacker_that_fails_does_not_blame_a_missing_package(tmp_path, monkeypatch):
+    """The other half of the same failure: a tool that is installed and cannot
+    open the file is a broken download, not a missing dependency. Telling that
+    user to install a package they already have sends them the wrong way."""
+    monkeypatch.setattr(shutil, "which", lambda tool: "/usr/bin/7z" if tool == "7z" else None)
+
+    def refuse(*_a, **_kw):
+        raise subprocess.CalledProcessError(2, "7z")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    exe = tmp_path / "installer.exe"
+    exe.write_bytes(b"sfx")
+    with pytest.raises(ExtractError) as excinfo:
+        extract_firmware(exe, tmp_path / "out", [])
+    message = str(excinfo.value)
+    assert "7z is installed but failed to open it" in message
+    assert "pacman" not in message
+
+
 @pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")
 def test_real_7z_roundtrip(tmp_path):
     """Prove the default 7z runner actually unpacks an archive."""

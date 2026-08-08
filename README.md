@@ -39,6 +39,20 @@ possible.
 
 Requires Linux and Python 3.11 or newer.
 
+Flashing (and `razerfw extract`) also needs **7-Zip** on `PATH` as `7z`, to open
+Razer's updater `.exe`. `razerfw check` does not. A Python package cannot pull
+in a system tool, so install it yourself:
+
+| distro | package |
+|---|---|
+| Arch | `pacman -S 7zip` |
+| Debian/Ubuntu | `apt install p7zip-full` |
+
+Elsewhere, look for 7-Zip under whatever name your distribution gives it —
+`7zip`, `p7zip` and `p7zip-full` are all in use. `innoextract` works as a
+fallback if you have that instead. The AUR package
+depends on `7zip` already, so this only applies to the `pipx` route.
+
 From PyPI:
 
 ```bash
