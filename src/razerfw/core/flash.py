@@ -31,6 +31,12 @@ from razerfw.drivers.base import DriverError
 #: the image on the device is already complete and correct.
 MAX_CHUNK_ATTEMPTS = 10
 
+#: Offsets from the image start read back before the erase. Four regions rather
+#: than the whole image: this is a smoke test of the DFUVerify command, not a
+#: dump -- the full read-back happens in the post-program verify walk anyway.
+_PREFLIGHT_OFFSETS = (0x0000, 0x1000, 0x3000, 0x4D00)
+_PREFLIGHT_LENGTH = 16
+
 #: Appended to every failure raised from here. The single most useful thing an
 #: operator can be told at this moment is that the device is not lost.
 _RECOVERY_HINT = (
@@ -104,6 +110,61 @@ def _summarise(label: str, durations_ms: list[float], retries: int) -> str:
     )
 
 
+def _preflight_verify(
+    driver,
+    start_address: int,
+    image_length: int,
+    observe: Callable[[str], None],
+    monotonic: Callable[[], float],
+) -> None:
+    """Read a handful of regions of the firmware already on the device, before
+    anything is erased.
+
+    `DFUVerify` is a read. Pointing it at the live image exercises the command
+    while there is still an image to read, and costs milliseconds inside a run
+    that was happening anyway -- this is one of only three DFU commands that
+    had never been sent to hardware at all.
+
+    ⚠ **The returned bytes are forensic only and must never be treated as a
+    recovery image.** Constraint 3 forbids writing any blob whose sha256 is
+    absent from the index, and the firmware currently on the device is not
+    indexed and never will be. They go into the observation record as hex;
+    they are deliberately not written anywhere that invites the mistake.
+
+    ⚠ **A failure here does not abort the flash, on purpose.** The plan this
+    was built from called for exactly that -- but `DFUVerify` may be defined
+    only after a `DFUProgram` has happened in the same session, and this
+    project's own fake bootloader (built from the same RE as everything else)
+    models precisely that: it fails every `DFUVerify` for which nothing has
+    been erased yet, which is the state the pre-flight always runs in. An
+    aborting pre-flight combined with that model means `write_image` could
+    never complete a flash -- so a failure here is recorded as a finding, not
+    treated as a verdict on whether the flash would have worked, and the
+    sequence proceeds to the erase.
+    """
+    for offset in _PREFLIGHT_OFFSETS:
+        if offset + _PREFLIGHT_LENGTH > image_length:
+            continue
+        address = start_address + offset
+        try:
+            data, elapsed_ms = _timed(
+                lambda: driver.verify_region(address, _PREFLIGHT_LENGTH),  # noqa: B023
+                monotonic,
+            )
+        except DriverError as exc:
+            _observe_safely(
+                observe,
+                f"pre-flight DFUVerify {address:#010x} -> FINDING, not a verdict: "
+                f"failed ({exc}) -- DFUVerify may be undefined before any "
+                "DFUProgram in this session; continuing to the erase",
+            )
+            continue
+        _observe_safely(
+            observe,
+            f"pre-flight DFUVerify {address:#010x} -> {data.hex()} in {elapsed_ms:.0f} ms",
+        )
+
+
 def write_image(
     driver,
     image: bytes,
@@ -124,6 +185,10 @@ def write_image(
 
     chunks = list(iter_chunks(image, start_address))
     total = len(chunks)
+
+    # The last read before the point of no return: the image is still intact
+    # here, and after the erase there is nothing left to read it from.
+    _preflight_verify(driver, start_address, len(image), observe, monotonic)
 
     _, erase_ms = _timed(
         lambda: driver.erase(start_address, start_address + len(image)), monotonic

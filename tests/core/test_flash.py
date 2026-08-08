@@ -63,6 +63,7 @@ class RecordingDriver:
         self.calls = []
         self.memory = {}
         self.program_failures = 0
+        self.verify_failures = 0
         self.corrupt_at = None
 
     def erase(self, start, end):
@@ -77,6 +78,9 @@ class RecordingDriver:
         self.memory[address] = chunk
 
     def verify_region(self, address, length):
+        if self.verify_failures:
+            self.verify_failures -= 1
+            raise DriverError("device returned status 0x03")
         self.calls.append(("verify", address, length))
         stored = self.memory.get(address, b"\xff" * length)
         if self.corrupt_at == address:
@@ -93,13 +97,18 @@ class RecordingDriver:
 def test_erases_the_exact_span_of_the_image():
     driver = RecordingDriver()
     write_image(driver, bytes(19_736), START)
-    assert driver.calls[0] == ("erase", 0x00002000, 0x00006D18)
+    erase_index = driver.kinds().index("erase")
+    assert driver.calls[erase_index] == ("erase", 0x00002000, 0x00006D18)
 
 
 def test_runs_the_documented_phase_order():
+    """A 128-byte image is only ever within reach of one pre-flight offset
+    (`0x0000`; the next, `0x1000` = 4096, is past the end of the image), so
+    exactly one `DFUVerify` precedes the erase."""
     driver = RecordingDriver()
     write_image(driver, bytes(128), START)
     assert driver.kinds() == [
+        "verify",
         "erase",
         "program", "program",
         "verify", "verify",
@@ -108,10 +117,18 @@ def test_runs_the_documented_phase_order():
 
 
 def test_programs_every_chunk_of_the_real_image():
+    """Not just `count("verify") == 309`: the full-size image also puts all
+    four pre-flight offsets in range (see `_PREFLIGHT_OFFSETS`), so the raw
+    "verify" count is 313, not 309. Split on the erase so the program-walk and
+    verify-walk counts stay pinned at their real, chunk-derived value instead
+    of quietly absorbing the pre-flight into the same number."""
     driver = RecordingDriver()
     write_image(driver, bytes(19_736), START)
-    assert driver.kinds().count("program") == 309
-    assert driver.kinds().count("verify") == 309
+    kinds = driver.kinds()
+    erase_index = kinds.index("erase")
+    assert kinds[:erase_index] == ["verify"] * 4
+    assert kinds[erase_index:].count("program") == 309
+    assert kinds[erase_index:].count("verify") == 309
 
 
 def test_writes_the_image_bytes_faithfully():
@@ -255,6 +272,52 @@ def test_each_walk_ends_with_a_summary_of_command_durations():
         "verify walk: 309 commands, min 1 ms, max 3 ms, mean 2 ms, 0 retries"
         in joined
     )
+
+
+def test_the_preflight_reads_the_live_image_before_erasing():
+    """DFUVerify is a read. Running it against the firmware already on the device
+    costs milliseconds and exercises the third DFU row while the image is still
+    intact -- so a broken verify is found BEFORE the erase, not 309 programs
+    later when the device has nothing on it."""
+    driver = RecordingDriver()
+    lines = []
+
+    write_image(driver, IMAGE, START, observe=lines.append)
+
+    kinds = driver.kinds()
+    assert kinds[: kinds.index("erase")] == ["verify"] * 4
+
+
+def test_a_failed_preflight_is_recorded_but_does_not_stop_the_flash():
+    """The plan called for the pre-flight to abort the flash on failure. The
+    maintainer overruled that: `tests/fakes/fake_bootloader.py` models
+    `DFUVerify` as failing whenever nothing has been erased yet in this
+    session -- i.e. exactly the state the pre-flight runs in, every time. An
+    aborting pre-flight combined with that model means `write_image` could
+    never complete a single flash on the device the fake was built from, real
+    or not: stopping is not free if stopping is guaranteed.
+
+    So a failed pre-flight read is not proof the flash would have failed --
+    `DFUVerify` may simply be undefined until a `DFUProgram` has happened in
+    the same session -- it is only proof that reading now, before any erase,
+    did not work. The right response is to write that down as a finding and
+    keep going: the erase, program and verify walks are unaffected by it, and
+    they are the parts of the sequence that actually decide whether the flash
+    worked.
+    """
+    driver = RecordingDriver()
+    driver.verify_failures = 4  # exactly the pre-flight reads; the later walk is unaffected
+    lines = []
+
+    write_image(driver, IMAGE, START, observe=lines.append)
+
+    assert "erase" in driver.kinds()
+    assert "exit" in driver.kinds()
+
+    joined = "\n".join(lines)
+    assert "0x00002000" in joined  # start_address + the first pre-flight offset
+    assert "finding" in joined.lower()
+    assert "failed" in joined.lower() or "error" in joined.lower()
 
 
 def test_a_broken_observer_cannot_abort_the_flash():
