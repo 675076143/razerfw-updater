@@ -214,6 +214,21 @@ def test_a_bootloader_that_fails_verification_is_still_refused(tmp_path):
         run_recover(**kwargs)
 
 
+def test_the_refusal_mentions_a_busy_interface_as_a_likely_cause(tmp_path):
+    """Found on hardware (2026-08-08): `roundtrip --pause-in-bootloader` held
+    the bootloader's usbfs interface claim, so a second terminal's `recover
+    --allow-untested` hit exactly this refusal via `EBUSY`, not a bad
+    descriptor. The message must say so, without weakening the tri-state
+    wording that correctly declines to say which case occurred."""
+    kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x110E, verified=False)])
+    with pytest.raises(RecoverError, match="control interface") as excinfo:
+        run_recover(**kwargs)
+    message = str(excinfo.value)
+    assert "report descriptor" in message
+    assert "EBUSY" in message
+    assert "either" in message  # still declines to assert which case occurred
+
+
 def test_refuses_an_untested_entry_without_the_opt_in(tmp_path):
     kwargs, _driver, _calls = harness(tmp_path, allow_untested=False)
     with pytest.raises(RecoverError, match="untested"):

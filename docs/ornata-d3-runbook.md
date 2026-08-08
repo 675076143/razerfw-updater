@@ -6,14 +6,19 @@
 zero retries, device now reads `2.01.00`. Full account:
 `docs/hardware-notes.md`, "The first flash". **Before reusing this runbook
 for a different flash — this device again, or another one — read Step 2
-below**: it shipped broken twice in a row on this exact device. First
+below**: it shipped broken three times in a row on this exact device. First
 `--pause-in-bootloader` didn't exist at all; then, once it did, it held the
 process lock for the whole pause, so the second terminal's `recover
 --allow-untested` always found the lock held and refused before touching
-the device — spending a real bootloader entry for nothing. **Both are now
-fixed** (2026-08-08): the lock is released for the pause window and
-best-effort re-acquired afterwards. Step 2 reflects the current, working
-behaviour.
+the device; then, once *that* was fixed, `roundtrip` still held the
+bootloader's usb interface claim open for the whole pause, so `recover`
+got past the lock and still refused with *"could not be verified as
+declaring the standard 90-byte control report"* — `EBUSY` on
+`USBDEVFS_CLAIMINTERFACE`, not a bad descriptor. **All three are now
+fixed** (2026-08-08): the lock and the device claim are both released for
+the pause window, and both are (best-effort for the lock, retried-then-fatal
+for the device — see below) re-acquired afterwards. Step 2 reflects the
+current, working behaviour.
 
 This was the first real firmware write in this project's history. Read the
 whole thing before you start the next one; most of it is about telling *slow*
@@ -112,7 +117,7 @@ rehearsal working.
 
 ## Step 2 — rehearse the net
 
-**This step works as written now (fixed 2026-08-08, twice).** First,
+**This step works as written now (fixed 2026-08-08, three times).** First,
 `--pause-in-bootloader` didn't exist at all — `roundtrip
 --confirm-bootloader-entry` used to enter, identify and exit in a single
 uninterruptible call, so by the time a second terminal could run `recover`
@@ -122,27 +127,57 @@ that: enter → identify → **wait for you** → exit, with `DFUExit` always
 running eventually — there is no way to make this leave the device in the
 bootloader on purpose.
 
-Then, the very next time the flag was actually used, it turned out to hold
+Then, the next time the flag was actually used, it turned out to hold
 `roundtrip`'s process lock for the entire pause — so terminal 2's `recover
 --allow-untested` found `/run/lock/razerfw.lock` already held and refused
 *before it ever touched the device*, spending a real bootloader entry for
 nothing. The lock and the pause were built in direct opposition: the lock
 exists to stop a second razerfw process touching a device mid-sequence, and
 the pause exists *so that* a second process touches this same device while
-the first sits idle.
+the first sits idle. That was fixed the same way the device claim is fixed
+below: released right after `PAUSED` is printed, re-acquired afterwards.
 
-**Fixed**: `roundtrip` now releases the lock right after printing the
-`PAUSED` message and before it blocks, and makes one non-blocking,
-best-effort attempt to take it back after the pause ends — an attempt that
-never delays or gates `DFUExit`. You will see this in the log (and on
-screen, live) as two extra lines around the pause:
+Then, the very next time *that* fix was tried on hardware, terminal 2 got
+past the lock and still refused — but with a different message: *"could not
+be verified as declaring the standard 90-byte control report... refusing to
+write to it either way."* That is `recover`'s tri-state verification
+refusal, and it looks identical to the bootloader genuinely declaring a bad
+descriptor. It was neither: `roundtrip` still held interface 0 of
+`1532:110e` open for the whole pause (the driver it opened for `identify`
+was never closed), so terminal 2's `USBDEVFS_CLAIMINTERFACE` failed `EBUSY`,
+`verify_control_interface` came back empty-handed, and `control_verified`
+stayed `False` for a reason that had nothing to do with the descriptor.
+
+**Fixed**: `roundtrip` now releases *both* the lock and the bootloader's usb
+interface claim right after printing the `PAUSED` message and before it
+blocks, and re-acquires both after the pause ends — the lock best-effort (as
+before), the device claim retried for a few seconds and, if it still fails,
+raising with an instruction to wait for the bootloader's self-exit rather
+than pretending the run finished. You will see this in the log (and on
+screen, live) as extra lines around the pause:
 
 ```
 releasing the process lock for the pause window -- ...
+releasing the bootloader's usb interface claim for the pause window -- ...
 ...
 pause ended after N.NNNs: released by the operator
+device re-opened after the pause (attempt 1/5)
 lock re-acquired after the pause
 ```
+
+**What you should now see on success**: terminal 2's `recover
+--allow-untested` reaches the device, passes verification, resolves the
+index entry, and prints a `dry run: would write ... bytes` line — see "What
+a good result looks like" below. Terminal 1 then shows `device re-opened
+after the pause` (usually on attempt 1) before it sends `DFUExit`.
+
+⚠ **If you still see *"could not be verified as declaring the standard
+90-byte control report"* in terminal 2, a busy interface is the first thing
+to suspect, not a bad descriptor** — check terminal 1's log for `releasing
+the bootloader's usb interface claim` to confirm it actually ran before you
+started terminal 2. R1′ (the descriptor genuinely not declaring the control
+report) was already answered the good way once; this refusal recurring is
+far more likely to be a race than a new finding.
 
 ⚠ **If terminal 2's `recover --allow-untested` reports the lock held, that
 is a real finding, not expected noise** — it should only happen if you run
@@ -151,7 +186,13 @@ the pause in terminal 1. Anywhere in between, the lock is free. The reverse
 case — terminal 1 failing to get the lock back — is silent by design: it
 just logs `lock NOT re-acquired after the pause` and sends `DFUExit` anyway,
 because gating the exit on winning the lock back is exactly the kind of
-stranding bug this flag exists to avoid.
+stranding bug this flag exists to avoid. **The device claim is different: a
+failed re-open is fatal**, not silent — terminal 1 raises, exits non-zero,
+and its log says plainly that nothing was erased and the device should
+return to the application on its own within about five minutes. If that
+happens, wait out the five minutes before escalating (`docs/ornata-abort-plan.md`);
+do not assume the device is stuck just because this process could not
+re-open it.
 
 ⚠ This still spends a real bootloader entry, same as the plain round-trip.
 Only do this if you have not already decided to go straight to Step 3 (which
@@ -201,8 +242,12 @@ error — is "the net reaches the device," the thing Step 2 exists to check. If
 is not actually paused (check it didn't error out before reaching the pause)
 or the device already self-exited (see the clock below). If it exits with
 *"could not be verified as declaring the standard 90-byte control report,"*
-that is R1′ coming back the bad way — a real, useful, and previously
-unobserved finding, not a bug in the rehearsal.
+**check terminal 1's log for `releasing the bootloader's usb interface claim`
+first** — a busy interface (terminal 2 running before that line, or before
+`PAUSED`, prints) is now the far more likely explanation, confirmed on
+hardware 2026-08-08. Only treat it as R1′ coming back the bad way — the
+bootloader's descriptor genuinely not declaring the control report — once
+you have confirmed the claim really was released before terminal 2 ran.
 
 **Release the pause** by going back to terminal 1 and pressing Enter. It logs
 how long the pause lasted and how it ended, then sends `DFUExit`, waits for

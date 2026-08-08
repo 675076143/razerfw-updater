@@ -88,6 +88,20 @@ from razerfw.openrazer.daemon import start_daemon, stop_daemon
 #: most restrictive option available and it is reviewable in a diff.
 ROUNDTRIP_USB_ID = "1532:02a2"
 
+#: How many times to retry re-opening the bootloader's usbfs interface after
+#: `--pause-in-bootloader` ends, before giving up.
+#:
+#: The most likely reason a re-open fails at all is a race, not a real
+#: problem: the operator's own `recover --allow-untested` in the second
+#: terminal may still be inside its `close()` -- which issues
+#: `USBDEVFS_RELEASEINTERFACE` -- at the exact instant they press Enter in
+#: terminal 1. A few seconds of retrying gives that release a chance to land
+#: before this treats it as a real failure. Unlike the lock re-acquisition
+#: beside this one, a failure here is NOT allowed to fall through silently:
+#: without a transport there is no way to send `DFUExit` at all.
+_DEVICE_REOPEN_ATTEMPTS = 5
+_DEVICE_REOPEN_RETRY_DELAY_S = 1.0
+
 
 class RoundTripError(Exception):
     """Raised when the round-trip cannot proceed. The device was not entered."""
@@ -216,6 +230,43 @@ def _pause_for_operator() -> None:
     )
 
 
+def _reopen_bootloader_driver(open_driver, bootloader, entry, sleep, note):
+    """Re-open `bootloader` after the pause, retrying transient failures.
+
+    Unlike the lock re-acquisition beside this call in `_roundtrip_locked`, a
+    failure here is not survivable and must not be swallowed: with no
+    transport there is no way to send `DFUExit`. But the device is not
+    thereby stranded forever -- `roundtrip` erases nothing, so its
+    application image is exactly as intact as it was before entry, and the
+    bootloader has been observed to self-exit back to that image on its own.
+    So this raises after recording exactly that, rather than pretending the
+    run succeeded or leaving the operator to guess what state the device is in.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, _DEVICE_REOPEN_ATTEMPTS + 1):
+        try:
+            driver = open_driver(bootloader, entry)
+        except Exception as exc:  # noqa: BLE001 - recorded, retried, or fatal below
+            last_exc = exc
+            note(f"re-open attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS} failed: {exc}")
+            if attempt < _DEVICE_REOPEN_ATTEMPTS:
+                sleep(_DEVICE_REOPEN_RETRY_DELAY_S)
+            continue
+        note(f"device re-opened after the pause (attempt {attempt}/{_DEVICE_REOPEN_ATTEMPTS})")
+        return driver
+
+    note(
+        "could not re-open the bootloader after the pause -- DFUExit could "
+        "NOT be sent. Nothing was erased, so the device's original "
+        "application image is intact: it has previously been observed to "
+        "return to the application on its own within about five minutes. "
+        "Wait for that before escalating; see docs/ornata-abort-plan.md."
+    )
+    raise RoundTripError(
+        f"could not re-open {bootloader.usb_id} after the pause: {last_exc}"
+    ) from last_exc
+
+
 def run_roundtrip(
     index: Index,
     *,
@@ -238,6 +289,7 @@ def run_roundtrip(
     lock=process_lock,
     hidraw_root: Path = Path("/sys/class/hidraw"),
     monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> RoundTripResult:
     """Enter the bootloader, identify, and exit. Writes nothing to flash.
 
@@ -266,6 +318,20 @@ def run_roundtrip(
     straight through to the exit, or this becomes a device-stranding trap
     by a different route than the one the Ctrl-C handling was built to
     avoid.
+
+    ⚠ **The bootloader's usbfs interface claim is released for the pause
+    window too, and re-acquired before `DFUExit` -- but that re-acquisition
+    is NOT best-effort.** The lock fix alone (2026-08-08) was not enough:
+    `_roundtrip_locked` kept the bootloader driver open for the whole
+    sequence, so a second terminal's `recover --allow-untested` still hit
+    `EBUSY` on `USBDEVFS_CLAIMINTERFACE` even with the lock free -- found on
+    hardware, same day, same real bootloader entry. The device is closed
+    right after the lock and before `pause()`, and re-opened right after the
+    pause and before the lock is re-acquired (see `_reopen_bootloader_driver`).
+    It is retried for a few seconds -- the operator's own `recover` releasing
+    the claim is the most likely reason a first attempt fails -- and if it
+    never succeeds, this raises rather than pretending the run finished:
+    with no transport there is no way to send `DFUExit` at all.
     """
     if detect is None:  # pragma: no cover - the real detector needs a bus
         from razerfw.core.detect import detect_devices
@@ -293,7 +359,7 @@ def run_roundtrip(
             wait_bootloader=wait_bootloader,
             wait_application=wait_application, download=download, extract=extract,
             stop=stop, start=start, hidraw_root=hidraw_root, monotonic=monotonic,
-            lock=lock, held=held,
+            sleep=sleep, lock=lock, held=held,
         )
     finally:
         if held[0] is not None:
@@ -321,6 +387,7 @@ def _roundtrip_locked(
     start,
     hidraw_root: Path,
     monotonic,
+    sleep,
     lock,
     held: list,
 ) -> RoundTripResult:
@@ -504,6 +571,21 @@ def _roundtrip_locked(
             held[0].__exit__(None, None, None)
             held[0] = None
 
+            # Same reasoning, for the resource the second terminal actually
+            # has to touch: `recover`'s `verify_control_interface` claims
+            # this same usbfs interface, and `USBDEVFS_CLAIMINTERFACE` fails
+            # EBUSY while anything else holds it -- this process included.
+            # The lock-only fix (2026-08-08) left this part held, so the
+            # rehearsal it exists for still could not work: a real
+            # bootloader entry, on hardware, that produced nothing.
+            record.note(
+                "releasing the bootloader's usb interface claim for the "
+                "pause window -- a second terminal's `recover "
+                "--allow-untested` has to claim this same interface itself, "
+                "and it cannot while this process still holds it"
+            )
+            driver.transport.close()
+
             pause_started = monotonic()
             # `pause()` can end three ways and all three must fall through to
             # `DFUExit` below -- that is the entire safety argument for this
@@ -542,6 +624,13 @@ def _roundtrip_locked(
                 outcome = "stdin closed (EOFError), no pause available -- proceeding to DFUExit"
             pause_duration = monotonic() - pause_started
             record.note(f"pause ended after {pause_duration:.3f}s: {outcome}")
+
+            # Re-open the device before touching the lock again. Unlike the
+            # lock re-acquisition just below, this one is not optional and
+            # not best-effort -- there is no way to send `DFUExit` without a
+            # transport, so a failure here has to raise rather than fall
+            # through. See `_reopen_bootloader_driver`.
+            driver = _reopen_bootloader_driver(open_driver, bootloader, entry, sleep, record.note)
 
             # Best-effort re-acquisition. `process_lock` is already
             # `LOCK_EX | LOCK_NB` and fails closed by raising `LockError`

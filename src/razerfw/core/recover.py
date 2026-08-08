@@ -168,8 +168,9 @@ def _recover_locked(
             f"{device.usb_id}: could not be verified as declaring the "
             "standard 90-byte control report -- either its report descriptor "
             "does not declare one, or nothing could read the descriptor at "
-            "all -- so this is not a confirmed control interface; refusing "
-            "to write to it either way"
+            "all (a common cause worth ruling out: another process still "
+            "holding the usb interface claim, EBUSY) -- so this is not a "
+            "confirmed control interface; refusing to write to it either way"
         )
 
     driver = open_driver(device, _bootloader_entry_stub(index))

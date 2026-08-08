@@ -18,6 +18,7 @@ from razerfw.core.lock import LockHeld, process_lock
 from razerfw.core.roundtrip import ROUNDTRIP_USB_ID, RoundTripError, run_roundtrip
 from razerfw.core.version import Version
 from razerfw.index.schema import Index
+from razerfw.transport.base import TransportError
 from razerfw.transport.usbfs import UsbfsDevice
 
 IMAGE = bytes((i * 31) % 256 for i in range(19_736))
@@ -75,11 +76,22 @@ def endpointless(pid=0x110E, *, verified=False):
     )
 
 
+class FakeTransport:
+    """Stands in for `UsbfsTransport` -- only `close()` is exercised here."""
+
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
 class FakeBootloaderDriver:
     def __init__(self, reported_pid=0x02A2, exit_answers=False):
         self.reported_pid = reported_pid
         self.exit_answers = exit_answers
         self.exited = False
+        self.transport = FakeTransport()
 
     def identify_bootloader(self):
         return self.reported_pid
@@ -137,6 +149,7 @@ def harness(tmp_path, *, bus=None, driver=None, image=IMAGE, **overrides):
         hidraw_root=tmp_path / "sys",
         verify_interface=lambda d: d,
         read_descriptor=lambda _d: None,
+        sleep=lambda _seconds: None,
     )
     kwargs.update(overrides)
     return kwargs, state
@@ -749,6 +762,149 @@ def test_lock_release_and_reacquire_are_both_recorded(tmp_path):
     log = (tmp_path / "obs.md").read_text()
     assert "lock" in log.lower() and "released" in log.lower()
     assert "re-acquired" in log.lower()
+
+
+# --- the device claim must be released too, not just the lock ---
+#
+# Releasing the lock alone (the previous fix) was not enough: `recover`'s
+# `verify_control_interface` still has to claim the bootloader's usbfs
+# interface itself, and `USBDEVFS_CLAIMINTERFACE` fails EBUSY while this
+# process still holds it open -- found on hardware, at the cost of a second
+# real bootloader entry that again produced nothing (2026-08-08). The device
+# must be closed before the pause and re-opened after, and -- unlike the
+# lock -- a failed re-open is not allowed to fall through silently, because
+# without a transport there is no way to send `DFUExit` at all.
+
+
+def test_device_is_released_before_pause_is_called_and_after_the_lock(tmp_path):
+    """Both resources the second terminal needs -- the lock and the device --
+    have to be free before `pause()` hands control to the operator, and the
+    lock (cheap, already-proven code) is released first so a failure closing
+    the device does not also leave the lock held."""
+    events = []
+    lock = RecordingLock(events)
+    driver = FakeBootloaderDriver()
+    real_close = driver.transport.close
+
+    def recording_close():
+        events.append("device-closed")
+        real_close()
+
+    driver.transport.close = recording_close
+
+    def pause():
+        events.append("pause")
+
+    kwargs, _state = harness(tmp_path, pause=pause, lock=lock, driver=driver)
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert events.index("exit-1") < events.index("device-closed") < events.index("pause"), events
+    assert driver.transport.closed == 1
+
+
+def test_driver_is_reopened_after_pause_and_dfuexit_goes_to_the_new_one(tmp_path):
+    """A stale, already-closed driver must never be the one asked to send
+    `DFUExit` -- that would try to write to a transport this process itself
+    just released."""
+    drivers = [FakeBootloaderDriver(), FakeBootloaderDriver()]
+    opened = []
+
+    def open_driver(_device, _entry):
+        driver = drivers[len(opened)]
+        opened.append(driver)
+        return driver
+
+    kwargs, _state = harness(tmp_path, pause=lambda: None, open_driver=open_driver)
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert len(opened) == 2, "expected one open for identify, one re-open after the pause"
+    assert drivers[0].exited is False, "DFUExit must not go to the pre-pause driver"
+    assert drivers[1].exited is True, "DFUExit must go to the re-opened driver"
+
+
+def test_reopen_retries_a_transient_failure_and_still_completes(tmp_path):
+    """The operator's own `recover --allow-untested` releasing the interface
+    is the expected shape of a first failure -- a race with pressing Enter,
+    not a real problem. It must not be treated as fatal on the first try."""
+    driver = FakeBootloaderDriver()
+    calls = {"n": 0}
+
+    def open_driver(_device, _entry):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the first re-open attempt, right after the pause
+            raise TransportError("EBUSY: interface still claimed")
+        return driver
+
+    sleeps = []
+    kwargs, _state = harness(
+        tmp_path, pause=lambda: None, open_driver=open_driver,
+        sleep=lambda seconds: sleeps.append(seconds),
+    )
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert driver.exited, "DFUExit must still be sent once the retry succeeds"
+    assert calls["n"] == 3, "expected: initial open, one failed re-open, one successful re-open"
+    assert sleeps, "a retry must actually wait between attempts"
+    log = (tmp_path / "obs.md").read_text()
+    assert "re-open attempt 1/" in log
+    assert "EBUSY" in log
+
+
+def test_reopen_that_never_succeeds_raises_with_intact_image_guidance(tmp_path):
+    """The fatal path. A re-open that never succeeds must not be swallowed --
+    it has to raise -- but the operator has to be told, calmly, that nothing
+    was erased and the device should come back on its own."""
+    from razerfw.core import roundtrip as roundtrip_module
+
+    driver = FakeBootloaderDriver()
+    calls = {"n": 0}
+
+    def open_driver(_device, _entry):
+        calls["n"] += 1
+        if calls["n"] == 1:  # the pre-pause open, for identify -- must succeed
+            return driver
+        raise TransportError("EBUSY: interface still claimed")
+
+    sleeps = []
+    kwargs, _state = harness(
+        tmp_path, pause=lambda: None, open_driver=open_driver,
+        sleep=lambda seconds: sleeps.append(seconds),
+    )
+
+    with pytest.raises(RoundTripError, match="could not re-open"):
+        run_roundtrip(**kwargs)
+
+    assert not driver.exited, "DFUExit must never be sent without a re-opened transport"
+    assert calls["n"] == 1 + roundtrip_module._DEVICE_REOPEN_ATTEMPTS
+    assert len(sleeps) == roundtrip_module._DEVICE_REOPEN_ATTEMPTS - 1
+
+    log = (tmp_path / "obs.md").read_text()
+    assert "intact" in log
+    assert "five minutes" in log
+    assert "ornata-abort-plan.md" in log
+    assert "DFUExit could" in log and "NOT be sent" in log
+
+
+def test_with_no_pause_the_driver_is_opened_once_and_never_closed_early(tmp_path):
+    """No behaviour change at all for the plain round-trip: the device is
+    opened exactly once, and never closed before `DFUExit` is sent."""
+    driver = FakeBootloaderDriver()
+    calls = {"n": 0}
+
+    def open_driver(_device, _entry):
+        calls["n"] += 1
+        return driver
+
+    kwargs, _state = harness(tmp_path, open_driver=open_driver)  # no pause
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert calls["n"] == 1
+    assert driver.transport.closed == 0
+    assert driver.exited
 
 
 def test_the_defaults_delegate_to_core_access(tmp_path):
