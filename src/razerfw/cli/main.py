@@ -16,6 +16,8 @@ import argparse
 import functools
 import os
 import sys
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _package_version
 from importlib.resources import files
 
 from razerfw.core.detect import detect_devices
@@ -29,6 +31,16 @@ EXIT_OUTDATED = 1
 EXIT_NO_DEVICES = 2
 EXIT_ERROR = 3
 EXIT_ATTENTION = 4  # a device is unreadable or stranded in bootloader mode
+
+
+def _version_string() -> str:
+    # An uninstalled tree (running from a checkout without `pip install -e .`)
+    # has no distribution metadata; say so rather than crash.
+    try:
+        return f"razerfw {_package_version('razerfw')}"
+    except PackageNotFoundError:
+        return "razerfw (not installed)"
+
 
 _HEADERS = ("DEVICE", "USB ID", "CURRENT", "LATEST", "STATUS")
 
@@ -374,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     # `add_subparsers` creates share this setting, so a future subcommand gets
     # it for free.
     parser = argparse.ArgumentParser(prog="razerfw", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=_version_string())
     subparsers = parser.add_subparsers(
         dest="command", required=True,
         parser_class=functools.partial(argparse.ArgumentParser, allow_abbrev=False),

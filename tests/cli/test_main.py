@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from razerfw.cli.main import (
     EXIT_ATTENTION,
     EXIT_ERROR,
@@ -714,3 +716,10 @@ def test_an_unexpected_exception_with_a_record_path_still_surfaces_it(monkeypatc
     assert code == EXIT_ERROR
     assert "something nobody modelled" in err
     assert "Observations: /tmp/flash-unexpected.md" in err
+
+
+def test_version_flag_prints_version_and_exits_zero(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--version"])
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.startswith("razerfw ")
