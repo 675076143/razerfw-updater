@@ -1,0 +1,50 @@
+name: Successful flash report
+description: >-
+  Report a successful flash so the device's trust tier can be raised to
+  community-tested. Only file this if the device works and reads back the
+  new version.
+title: "[flash report] "
+labels: ["flash-report"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device name
+      placeholder: Razer Ornata V3 X
+    validations:
+      required: true
+  - type: input
+    id: usb-id
+    attributes:
+      label: USB ID
+      placeholder: "1532:02a2"
+    validations:
+      required: true
+  - type: input
+    id: razerfw-version
+    attributes:
+      label: Output of `razerfw --version`
+    validations:
+      required: true
+  - type: input
+    id: version-before
+    attributes:
+      label: Firmware version before the flash
+    validations:
+      required: true
+  - type: input
+    id: version-after
+    attributes:
+      label: Firmware version after (from `razerfw check`)
+    validations:
+      required: true
+  - type: textarea
+    id: record
+    attributes:
+      label: Flash record
+      description: >-
+        Paste the flash record razerfw wrote under ~/.cache/razerfw/
+        (flash-YYYYMMDD-HHMMSS.md). It contains no personal data — only
+        command timings and device replies.
+    validations:
+      required: true
