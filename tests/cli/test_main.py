@@ -1470,3 +1470,46 @@ def test_check_hints_contribute_for_unknown_devices(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "razerfw contribute" in err
     assert unknown.device.usb_id in err
+
+
+def test_check_hints_contribute_for_every_unknown_device(monkeypatch, capsys):
+    """Unlike the bootloader hint (first-only, because a shared bootloader PID
+    makes a `recover` selector genuinely ambiguous across devices), each
+    `contribute --device ... --driver ... --transaction-id ...` command is
+    fully self-contained per device -- nothing makes naming more than one of
+    them ambiguous, so the hint must not silently drop the second device."""
+    first = result(Status.UNKNOWN_DEVICE, current=None, latest=None)
+    second = CheckResult(
+        device=DetectedDevice(0x1532, 0x0578, "Razer Test Mouse", Path("/dev/hidraw7")),
+        entry=None, current=None, latest=None, status=Status.UNKNOWN_DEVICE,
+    )
+    monkeypatch.setattr(
+        "razerfw.cli.main.detect_devices", lambda: [first.device, second.device]
+    )
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [first, second])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert first.device.usb_id in err
+    assert second.device.usb_id in err
+    assert err.count("razerfw contribute --device") == 2
+
+
+def test_check_caps_unknown_device_hints_and_says_how_many_more(monkeypatch, capsys):
+    """A machine with many unindexed devices should not get a wall of
+    near-identical command lines -- cap the individual hints and summarize
+    the rest."""
+    results = [
+        CheckResult(
+            device=DetectedDevice(0x1532, 0x0570 + i, f"Razer Test Device {i}", Path(f"/dev/hidraw{i}")),
+            entry=None, current=None, latest=None, status=Status.UNKNOWN_DEVICE,
+        )
+        for i in range(7)
+    ]
+    monkeypatch.setattr(
+        "razerfw.cli.main.detect_devices", lambda: [r.device for r in results]
+    )
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: results)
+    main(["check"])
+    err = capsys.readouterr().err
+    assert err.count("razerfw contribute --device") == 5
+    assert "and 2 more" in err

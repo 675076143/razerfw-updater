@@ -136,14 +136,28 @@ def _check() -> int:
         )
     unknown = [r for r in results if r.status is Status.UNKNOWN_DEVICE]
     if unknown:
-        device = unknown[0].device
-        print(
-            f"\n{device.usb_id} is not in the device index. Run `razerfw "
-            f"contribute --device {device.usb_id} --driver <name> "
-            "--transaction-id 0xNN` to generate a verified entry for it — "
-            "see CONTRIBUTING.md.",
-            file=sys.stderr,
-        )
+        # Unlike the bootloader hint above, which only ever names the first
+        # stranded device (`_recover_selector`'s docstring explains why: shared
+        # bootloader PIDs make a selector genuinely ambiguous across more than
+        # one device), each `contribute` command here is fully self-contained
+        # per device -- there is no ambiguity to hide behind, so every unknown
+        # device is named. Capped so a machine with many unindexed devices
+        # doesn't dump a wall of near-identical command lines.
+        _MAX_UNKNOWN_HINTS = 5
+        for r in unknown[:_MAX_UNKNOWN_HINTS]:
+            device = r.device
+            print(
+                f"\n{device.usb_id} is not in the device index. Run `razerfw "
+                f"contribute --device {device.usb_id} --driver <name> "
+                "--transaction-id 0xNN` to generate a verified entry for it — "
+                "see CONTRIBUTING.md.",
+                file=sys.stderr,
+            )
+        if len(unknown) > _MAX_UNKNOWN_HINTS:
+            print(
+                f"\n...and {len(unknown) - _MAX_UNKNOWN_HINTS} more unknown device(s).",
+                file=sys.stderr,
+            )
     if any(r.status is Status.OUTDATED for r in results):
         return EXIT_OUTDATED
     if any(r.status in (Status.UNREADABLE, Status.IN_BOOTLOADER) for r in results):
