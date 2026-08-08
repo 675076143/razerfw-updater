@@ -726,7 +726,8 @@ def _roundtrip_locked(
         if entered and not returned:
             record.note(
                 "the device is in bootloader mode. Follow docs/ornata-abort-plan.md, "
-                "section C. `razerfw recover` is the way back, and it is a full flash."
+                f"section C. `razerfw recover {entry.bootloader_usb_id}` is the way "
+                "back, and it is a full flash."
             )
         raise
     finally:

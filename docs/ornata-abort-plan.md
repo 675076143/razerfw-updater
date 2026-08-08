@@ -162,9 +162,14 @@ This is what `recover` is for, and it is the case it was written and reviewed
 for first.
 
 ```
-sudo .venv/bin/razerfw recover                      # dry run: identifies, verifies, writes nothing
-sudo .venv/bin/razerfw recover --confirm-flash --allow-untested
+sudo .venv/bin/razerfw recover 1532:110e                      # dry run: identifies, verifies, writes nothing
+sudo .venv/bin/razerfw recover 1532:110e --confirm-flash --allow-untested
 ```
+
+(If two devices are ever stranded in bootloader mode at once, they will both
+enumerate as `1532:110e` and this selector will no longer pick one of them
+unambiguously — use the device path from the refusal's listing
+(`/dev/bus/usb/BBB/DDD`) instead.)
 
 Run the dry run first. It asks the bootloader which device it is, resolves the
 index entry from the answer, and checksums the image — every step except the

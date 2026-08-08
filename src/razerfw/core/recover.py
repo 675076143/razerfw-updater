@@ -251,7 +251,8 @@ def _recover_locked(
             record.note(
                 f"FAILED: {exc}. The device has been left in bootloader mode "
                 "deliberately -- it was not told to start a half-written "
-                "image. Re-run `razerfw recover` to drive it again."
+                f"image. Re-run `razerfw recover {device.usb_id}` to drive "
+                "it again."
             )
             exc.record_path = record.path
             raise

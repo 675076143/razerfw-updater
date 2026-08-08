@@ -255,11 +255,19 @@ and no longer appears; its successors are *"no Razer devices found"* (no
 Razer device is connected at all), *"multiple devices present; pass a USB
 id (1532:02a2), /dev/hidrawN, or /dev/bus/usb/BBB/DDD"* (a second Razer
 device is connected and no selector was given — should not happen with the
-command above, which already passes `1532:110e`), and *"1532:110e is not
-in bootloader mode"* (the selected device exists but has already left the
-bootloader). If `recover` exits with that last message, the device already
-self-exited (see the clock below) or terminal 1 is not actually paused
-(check it didn't error out before reaching the pause). If it exits with
+command above, which already passes `1532:110e`), and *"no connected device
+matches '1532:110e'; connected: ..."* (the selector was `1532:110e`, but the
+device has already left the bootloader and re-enumerated as `1532:02a2`, so
+nothing on the bus matches the id that was passed — the listing in that
+message will show `1532:02a2` back). Eligibility's own *"... is not in
+bootloader mode"* message can only ever name a selector that *did* resolve to
+a connected, non-bootloader device — e.g. an operator passing `1532:02a2`
+while the keyboard is still in application mode — never `1532:110e`, since
+selection would have already failed to match before eligibility gets a
+chance to run. If `recover` exits with the "no connected device matches"
+message above, the device already self-exited (see the clock below) or
+terminal 1 is not actually paused (check it didn't error out before reaching
+the pause). If it exits with
 *"could not be verified as declaring the standard 90-byte control report,"*
 **check terminal 1's log for `releasing the bootloader's usb interface claim`
 first** — a busy interface (terminal 2 running before that line, or before
@@ -368,7 +376,8 @@ below, unchanged, for the next flash where it might.)*
 bootloader on purpose.** Every failure path declines to `exit_bootloader`,
 because a device sitting at `1532:110e` is reachable and a device told to start
 a half-written image is not. The error message will say so, and now names the
-flag: *"Re-run `razerfw recover --confirm-flash` to drive it again."*
+flag: *"Re-run `razerfw recover 1532:110e --confirm-flash` to drive it
+again."*
 
 **Do not immediately re-run it.** Read the record first. Retrying is a fresh
 decision, not the default.

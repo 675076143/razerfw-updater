@@ -126,6 +126,12 @@ node, usbfs node, or `unreachable`), and name — copy-pasteable as a selector.
   `control_verified`) are unchanged, as is **all** of the pause / lock-release
   / device-reopen machinery.
 - **`run_update`** — unchanged; the CLI selects before calling it, as today.
+  *(Correction 2026-08-08, implementation review: `run_update`'s delegated
+  `run_recover` call now passes `selector=` — the freshly-entered
+  bootloader's usbfs node path, usb-id fallback — because under the strict
+  rule a second connected device would otherwise make the inner selection
+  refuse after the irreversible entry command. See tests in
+  tests/core/test_update.py.)*
 
 ### Error handling
 
