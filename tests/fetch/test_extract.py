@@ -140,6 +140,24 @@ def test_unpack_updater_runs_runner_without_blob_claims(tmp_path):
     assert (dest / "some.file").exists()
 
 
+def test_verify_blob_refuses_to_guess_between_two_matching_resources_files(tmp_path):
+    """The flash path's half of the same refusal `index/verify.py` reports.
+
+    `find_resources_files` returns every candidate and leaves the judgement to
+    the caller; here the judgement must be to stop. Picking either file would
+    be choosing at random which bytes to write to a device, and constraint 3
+    does not permit a guess -- an ExtractError is the only correct answer.
+    """
+    from tests.fetch.test_assemble import write_resources
+
+    write_resources(tmp_path / "a.resources", {"FWPKTData": b"one image"})
+    write_resources(tmp_path / "b.resources", {"FWPKTData": b"another image"})
+    blob = Blob(role="main", sha256="cc" * 32, source=BlobSource.RESOURCE,
+                encoding=BlobEncoding.RAW, key="FWPKTData")
+    with pytest.raises(ExtractError, match="refusing to guess"):
+        verify_blob(tmp_path, blob)
+
+
 def test_unpack_updater_restores_ownership_even_when_the_runner_raises(tmp_path, monkeypatch):
     """A failed unpack under `sudo` still leaves root-owned litter behind.
 

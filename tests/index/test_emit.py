@@ -68,7 +68,7 @@ def test_empty_blobs_roundtrips(tmp_path):
             FirmwareRelease(
                 version=Version.parse("1.0.0"),
                 url="https://example.invalid/fw.exe",
-                sha256="aa",
+                sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 blobs=(),
             ),
         ),
@@ -91,11 +91,11 @@ def test_sfx_blob_with_path_roundtrips(tmp_path):
             FirmwareRelease(
                 version=Version.parse("1.0.0"),
                 url="https://example.invalid/fw.exe",
-                sha256="aa",
+                sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 blobs=(
                     Blob(
                         role="main",
-                        sha256="bb",
+                        sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         source=BlobSource.SFX,
                         path="0402",
                     ),

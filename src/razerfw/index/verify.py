@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from http.client import HTTPException
 from pathlib import Path
@@ -48,15 +48,20 @@ __all__ = [
     "verify_release_from_roots",
 ]
 
-#: Refusals that are the *cache layer's*, not a download's. `CacheError` is
-#: deliberately named alongside `FetchError` rather than reparented under it:
-#: `check_owner` raises it to refuse writing firmware into a directory that is
-#: not the invoking user's, which is a safety refusal, not a download that went
-#: wrong, and folding it into the generic fetch bucket would make it catchable
-#: by accident. What matters here is only that neither escapes -- `CacheError`
-#: subclasses plain `Exception`, so catching `FetchError` alone would let a
-#: `sudo` run against an unowned cache abort the whole batch on its first entry.
-_UNUSABLE_ARTIFACT = (FetchError, CacheError)
+#: razerfw's own refusals: the cache layer declining to be written to, and any
+#: `FetchError` that is not the `ChecksumMismatch` split out at the call site.
+#: These get different wording from a network failure because they are a
+#: different thing to tell a contributor -- nothing is wrong with their PR.
+#:
+#: `CacheError` is named alongside `FetchError` rather than reparented under
+#: it: `check_owner` raises it to refuse writing firmware into a directory that
+#: is not the invoking user's, which is a safety refusal, not a download that
+#: went wrong, and folding it into the generic fetch bucket would make it
+#: catchable by accident. What matters here is only that neither escapes --
+#: `CacheError` subclasses plain `Exception`, so catching `FetchError` alone
+#: would let a `sudo` run against an unowned cache abort the whole batch on its
+#: first entry.
+_RAZERFW_REFUSALS = (FetchError, CacheError)
 
 #: Everything fetching a URL can fail with that is *not* a razerfw error.
 #: Enumerated rather than caught as a bare `Exception`, because a real bug in
@@ -73,7 +78,13 @@ _UNUSABLE_ARTIFACT = (FetchError, CacheError)
 #:   aborts the whole CI batch instead of failing one line.
 _TRANSPORT_FAILURES = (OSError, HTTPException, ValueError)
 
-#: `devices.yaml` validates `sha256` as a string and nothing more.
+#: `Index.load` already gates this (`schema._require_sha256`), which is what
+#: covers the real index and the other two sites that build a path out of a
+#: digest. Repeated here because `Index.load` is not the only way to reach this
+#: function -- the drafter and the tests construct `FirmwareRelease` directly,
+#: and `pin` becomes a directory name a few lines below. Same reasoning as
+#: `core/payload.py` re-checking a hash the fetch layer already checked: the
+#: duplication is the point when the next step writes something.
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -90,19 +101,26 @@ class FindingKind(StrEnum):
     and a plain `Enum` member cannot be compared with `<`.
     """
 
-    #: The rebuilt image's hash disagrees with the index. Hard failure: the
-    #: index no longer describes what the vendor ships.
+    #: A pinned digest does not describe reality: the rebuilt image's hash, or
+    #: the downloaded updater's, disagrees with the index -- or the pin is not
+    #: a digest at all. Hard failure, and always the entry's fault.
     MISMATCH = "mismatch"
     #: The bytes are present and an image could not be produced from them --
-    #: corrupt records, or several candidate files we declined to guess
-    #: between. Hard failure, and not the same as having found nothing.
+    #: corrupt records, several candidate files we declined to guess between,
+    #: an index entry that describes the layout incompletely, or an updater
+    #: that does not contain the resources the entry promises. Hard failure,
+    #: and not the same as having found nothing to look at.
     UNREBUILDABLE = "unrebuildable"
     #: The artifact could not be obtained or opened: dead or malformed URL,
     #: network trouble, a cache we may not write, no working unpacker. May be
     #: transient and may be nobody's fault.
     UNAVAILABLE = "unavailable"
-    #: Nothing was checked -- no cached tree carries this blob's keys. Not
-    #: evidence of a bad index; this is the oracle's skip.
+    #: Nothing was checked, because nothing was available to check against --
+    #: no *pre-existing local* tree carries this blob's keys. Only
+    #: `verify_release_from_roots` called on cache roots can produce this, and
+    #: it is the oracle's skip. A network verify never can: its one root is the
+    #: tree it just unpacked from the pinned updater, so finding nothing there
+    #: is `UNREBUILDABLE`, not an absence of evidence.
     NOT_CHECKED = "not_checked"
 
 
@@ -165,8 +183,8 @@ def _verify_blob_from_roots(
         # what it is rather than reporting an absence from every root in turn.
         wanted = required_keys(blob)
     except AssembleError as exc:
-        return Finding(entry.usb_id, f"blob {blob.role!r}: {exc}",
-                       FindingKind.UNREBUILDABLE)
+        # `required_keys` already names the blob in its message.
+        return Finding(entry.usb_id, str(exc), FindingKind.UNREBUILDABLE)
 
     matches: list[Path] = []
     for root in roots:
@@ -258,8 +276,11 @@ def _verify_one_release(
         # neither, and CI needs to tell them apart.
         return [Finding(entry.usb_id, f"{where}: updater sha256 changed: {exc}",
                         FindingKind.MISMATCH)]
-    except _UNUSABLE_ARTIFACT as exc:
-        return [Finding(entry.usb_id, f"{where}: download failed: {exc}",
+    except _RAZERFW_REFUSALS as exc:
+        # razerfw declined, rather than the network failing. Worth saying so:
+        # nothing is wrong with the entry and re-running will not help until
+        # the operator fixes their cache.
+        return [Finding(entry.usb_id, f"{where}: cannot use the cache: {exc}",
                         FindingKind.UNAVAILABLE)]
     except _TRANSPORT_FAILURES as exc:
         return [Finding(entry.usb_id, f"{where}: download failed: {exc}",
@@ -284,11 +305,42 @@ def _verify_one_release(
     try:
         dest.mkdir(parents=True, exist_ok=True)
         unpack_updater(exe, dest, runner)
-    except (*_UNUSABLE_ARTIFACT, OSError) as exc:
+    except (*_RAZERFW_REFUSALS, OSError) as exc:
         return [Finding(entry.usb_id, f"{where}: unpack failed: {exc}",
                         FindingKind.UNAVAILABLE)]
 
-    return verify_release_from_roots(entry, release, roots=[dest])
+    return [_promote_not_checked(finding)
+            for finding in verify_release_from_roots(entry, release, roots=[dest])]
+
+
+def _promote_not_checked(finding: Finding) -> Finding:
+    """`NOT_CHECKED` cannot mean "nothing to check against" on the network path.
+
+    `verify_release_from_roots` reports `NOT_CHECKED` when no root carries a
+    blob's keys, which for the oracle's pre-existing cache roots correctly
+    means "no cached updater covers this, skip". Here the single root is the
+    tree just unpacked **from the pinned updater itself**, so finding nothing
+    in it is not an absence of evidence -- it is evidence: the download does
+    not contain the image the index promises, which is exactly what a
+    re-uploaded installer looks like.
+
+    Leaving both meanings on one value would be a trap rather than an
+    imprecision, because the documented consumer mapping is
+    `NOT_CHECKED -> skip`. Promoted unconditionally here rather than behind a
+    flag on `verify_release_from_roots`, so the two callers cannot be
+    configured into agreeing.
+    """
+    if finding.kind is not FindingKind.NOT_CHECKED:
+        return finding
+    return replace(
+        finding,
+        message=(
+            f"{finding.message}; that root is the pinned updater's own "
+            "unpacked tree, so the download does not contain the image the "
+            "index promises"
+        ),
+        kind=FindingKind.UNREBUILDABLE,
+    )
 
 
 def changed_entries(

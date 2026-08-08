@@ -252,7 +252,57 @@ def test_a_re_uploaded_installer_is_not_verified_against_the_old_extract(tmp_pat
     )
     assert unpacked_into[0] != unpacked_into[1], "two installers shared one tree"
     assert len(findings) == 1
-    assert findings[0].kind is FindingKind.NOT_CHECKED
+    # UNREBUILDABLE, never NOT_CHECKED: the one root here is the tree unpacked
+    # from the pinned updater, so "nothing carries the keys" is a finding about
+    # the download, not an absence of anything to check. Reporting it as
+    # NOT_CHECKED would hand CI the value its documented mapping skips on, and
+    # re-green this exact case.
+    assert findings[0].kind is FindingKind.UNREBUILDABLE
+    assert "does not contain the image the index promises" in findings[0].message
+
+
+def test_a_network_verify_never_reports_not_checked(tmp_path):
+    """The invariant behind the promotion, stated on its own so a refactor that
+    reintroduces `NOT_CHECKED` here trips even if the scenario above changes.
+    `NOT_CHECKED` means "nothing was available to check against", which cannot
+    be true once an updater has been downloaded and unpacked."""
+    payload = b"an exe with nothing useful in it"
+    rel = release(sha256=hashlib.sha256(payload).hexdigest(),
+                  blobs=(raw_blob("33" * 32),))
+    findings = verify_network_entry(
+        entry_with(rel), cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(payload),
+        runner=lambda exe, dest: (dest / "setup.ini").write_bytes(b"[x]"),
+    )
+    assert findings
+    assert all(f.kind is not FindingKind.NOT_CHECKED for f in findings)
+
+
+@pytest.mark.parametrize("pin", ["../../../../../../tmp/pwned", "/etc/passwd",
+                                 "ab/cd" + "e" * 59, "aa" * 31, "zz" * 32])
+def test_a_pin_that_is_not_a_digest_never_becomes_a_path(tmp_path, pin):
+    """`Index.load` gates this too, but `verify_network_entry` takes an
+    `IndexEntry` object and the drafter builds those without going near
+    `Index.load`. The pin becomes a directory name, so it is re-checked here
+    for the same reason `core/payload.py` re-hashes what the fetch layer
+    already hashed: the duplication is the point when a write follows."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    def must_not_run(url):
+        raise AssertionError("refused pins must not be downloaded")
+
+    findings = verify_network_entry(
+        entry_with(release(sha256=pin, blobs=(raw_blob("33" * 32),))),
+        cache_dir=cache, opener=must_not_run, runner=lambda exe, dest: None,
+    )
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.MISMATCH
+    assert "is not a sha256 digest" in findings[0].message
+    assert list(cache.iterdir()) == [], "nothing may be created inside the cache"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before, \
+        "nothing may be created outside the cache either"
 
 
 def test_the_same_installer_reuses_its_extracted_tree(tmp_path):

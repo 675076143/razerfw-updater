@@ -25,7 +25,7 @@ devices:
     firmware:
       - version: "1.04.00"
         url: "https://example.invalid/a.exe"
-        sha256: "aa"
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         blobs: []
 """
 
@@ -309,8 +309,8 @@ def test_run_extract_downloads_then_extracts(tmp_path):
     release = FirmwareRelease(
         version=Version.parse("1.0.0"),
         url="https://x.invalid/a.exe",
-        sha256="aa",
-        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bb"),),
+        sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        blobs=(Blob(role="headset", path="Resources/h.bin", sha256="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),),
     )
     calls = {}
 
@@ -325,7 +325,7 @@ def test_run_extract_downloads_then_extracts(tmp_path):
     result = run_extract(
         release, cache_dir=tmp_path, download=fake_download, extract=fake_extract
     )
-    assert calls["download"] == ("https://x.invalid/a.exe", "aa")
+    assert calls["download"] == ("https://x.invalid/a.exe", "aa" * 32)
     assert calls["extract"][1] == ["headset"]
     assert result[0][0].role == "headset"
 

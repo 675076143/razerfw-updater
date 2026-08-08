@@ -27,7 +27,7 @@ Claude-Session: https://claude.ai/code/session_015LRiF7ZxVyBhUXYEA7BN91
 - `download_firmware(url, expected_sha256, cache_dir=DEFAULT_CACHE, opener=_default_opener)` (`fetch/download.py:36`); `_sha256(path)` helper exists in the same file. `Opener = Callable[[str], IO[bytes]]`.
 - `extract_firmware(exe_path, dest_dir, blobs, runner=_default_runner)` (`fetch/extract.py:126`); `_default_runner` shells out to 7z.
 - `read_resources(path) -> dict[str, object]` (`fetch/dotnet_resources.py:113`) — values are `str` (hex lines, metadata), `int` (counts), or `bytes` (sectors).
-- `assemble.py`: `_assemble_intel_hex(resources, blob) -> bytes` validates count/keys/record checksums/contiguity via `_validate_hex_records` and `_write_padded_image(lines) -> (bytes, start, end)`; `find_resources_file(root, blob)`; `assemble_from_file(path, blob)`; `AssembleError`.
+- `assemble.py`: `_assemble_intel_hex(resources, blob) -> bytes` validates count/keys/record checksums/contiguity via `_validate_hex_records` and `_write_padded_image(lines) -> (bytes, start, end)`; `find_resources_files(root, blob) -> list[Path]` (every candidate; the caller decides what none and several mean -- do **not** fold them together, see Task 8); `required_keys(blob)`; `ambiguous_resources_message(blob, matches)`; `assemble_from_file(path, blob)`; `AssembleError`.
 - Updater metadata scheme (CustomerFWU2Point5, `docs/re/ornata-v3-x-updater.md`): resources `DeviceNum`, and per device N: `PID<N>`, `VID<N>`, `DevFWVer<N>`, `DevFWUpdate<N>`, `ExtraFWUpdate<N>`, `FlashFWUpdate<N>`, image lines `Dev<N>FWLine0..` with count `Dev<N>FWLineNum`. Ornata: `DeviceNum=2`, `PID1=0294`, `PID2=02A2`, `DevFWVer2=2.01.00`.
 - Ornata shipped blob (the drafter's oracle): `line_key="Dev2FWLine"`, `count_key="Dev2FWLineNum"`, `start_address=0x00002000`, `sha256="abb2f88b97d1bc964c37e50b5af36e16084a0b85d5fe723372286ba4dfffc00a"`, encoding `intel_hex_lines`, source `resource`, transport `usb`.
 - `select_usb_blob(entry, blobs)` raises `PayloadError` on zero USB blobs (`core/payload.py:25`).
@@ -1092,6 +1092,21 @@ def test_changed_entries_reports_new_and_modified():
 
 - [ ] **Step 3: Implement** (`src/razerfw/index/verify.py`):
 
+> ⚠ **Superseded — Task 8 is merged; read `src/razerfw/index/verify.py` instead.**
+> The sketch below is kept for the reasoning in its prose, but it is not the
+> shipped design and copying from it reintroduces fixed bugs. What changed:
+> `Finding` carries a required third field `kind: FindingKind`
+> (`MISMATCH`/`UNREBUILDABLE`/`UNAVAILABLE`/`NOT_CHECKED`) and consumers branch
+> on that, never on message text; the unpack destination is keyed by the
+> updater's sha256, not by `(usb_id, version)`, because `7z x -y` merges into
+> an existing tree and a version-keyed name verified a new installer against
+> the previous one's leftovers; `find_resources_files` returns a list so that
+> "no file carries these keys" (try the next root) stays distinct from
+> "several do, refusing to guess" (a hard failure); `CacheError` is not a
+> `FetchError` and must be caught alongside it; and a not-found on the network
+> path is `UNREBUILDABLE`, not `NOT_CHECKED`, because the only root there is
+> the tree unpacked from the pinned updater itself.
+
 ```python
 """The shared verification core behind `razerfw index verify` and the PR CI job.
 
@@ -1108,7 +1123,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
+from razerfw.fetch.assemble import (
+    AssembleError, ambiguous_resources_message, assemble_from_file,
+    find_resources_files, required_keys,
+)
 from razerfw.fetch.download import _default_opener, download_firmware
 from razerfw.fetch.errors import FetchError
 from razerfw.fetch.extract import _default_runner, unpack_updater, verify_blob
@@ -1136,11 +1154,15 @@ def verify_release_from_roots(
         for root in roots:
             if not root.is_dir():
                 continue
+            matches = find_resources_files(root, blob)  # a list; see the note above
+            if not matches:
+                continue          # this tree does not carry the keys
+            if len(matches) > 1:  # a refusal, NOT an absence -- do not `continue`
+                ...
             try:
-                source = find_resources_file(root, blob)
-                image = assemble_from_file(source, blob)
+                image = assemble_from_file(matches[0], blob)
             except AssembleError:
-                continue
+                ...               # UNREBUILDABLE, never a not-found
             reproduced = hashlib.sha256(image).hexdigest()
             break
         if reproduced is None:
