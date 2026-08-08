@@ -32,3 +32,43 @@ def test_inventory_lists_files_and_resource_families(tmp_path):
     assert hashlib.sha256(payload).hexdigest() in text
     assert "Dev2FWLine" in text
     assert "PID2 = '02A2'" in text or "PID2 = \"02A2\"" in text
+
+
+def test_large_family_members_are_not_leaked_into_scalar_metadata(tmp_path):
+    """A short-but-numerous family (e.g. Intel-HEX lines) must not have a
+    handful of its members show up individually just because they happen to
+    be short strings -- that reads as if those particular members were
+    singled out for a reason, when they are really just the family's length
+    outliers. The family-count line already says everything a reader needs;
+    the genuine scalar must still appear."""
+    exe_dir = tmp_path / "extracted"
+    exe_dir.mkdir()
+
+    resources: dict[str, object] = {f"FooLine{i}": f":{i:02d}" for i in range(20)}
+    resources["PID2"] = "02A2"  # genuine per-device scalar, family size 1
+
+    text = inventory_markdown(exe_dir, resources_by_file={"R.resources": resources})
+
+    assert "`FooLine` × 20" in text
+    for i in range(20):
+        assert f"FooLine{i} =" not in text
+    assert "PID2 = '02A2'" in text or "PID2 = \"02A2\"" in text
+
+
+def test_family_line_reports_a_sampled_value_type(tmp_path):
+    exe_dir = tmp_path / "extracted"
+    exe_dir.mkdir()
+
+    text = inventory_markdown(
+        exe_dir,
+        resources_by_file={
+            "R.resources": {
+                "PID2": "02A2",
+                "Sector0": b"\x01\x02",
+                "Sector1": b"\x03\x04",
+            },
+        },
+    )
+
+    assert "`PID` × 1 (str)" in text
+    assert "`Sector` × 2 (bytes)" in text
