@@ -113,8 +113,12 @@ already include the Ornata's usb id, `1532:02a2`, for that reason)
 
 ```bash
 cd /home/buga/Dev/openrazer-firmware-updater
-sudo .venv/bin/razerfw update 1532:02a2 --allow-untested
+sudo .venv/bin/razerfw update 1532:02a2
 ```
+
+(no `--allow-untested`: since 2026-08-08 this entry's `trust` is
+`maintainer-verified` — see Step 3. On any *other* device, which is still
+`untested`, add the flag.)
 
 No `--confirm-flash`. This runs every gate, reads the version off the device,
 downloads and checksums the image, and stops at the last instruction before the
@@ -176,9 +180,9 @@ device re-opened after the pause (attempt 1/5)
 lock re-acquired after the pause
 ```
 
-**What you should now see on success**: terminal 2's `recover
---allow-untested` reaches the device, passes verification, resolves the
-index entry, and prints a `dry run: would write ... bytes` line — see "What
+**What you should now see on success**: terminal 2's `recover` reaches the
+device, passes verification, resolves the index entry, and prints a
+`dry run: would write ... bytes` line — see "What
 a good result looks like" below. Terminal 1 then shows `device re-opened
 after the pause` (usually on attempt 1) before it sends `DFUExit`.
 
@@ -190,7 +194,7 @@ started terminal 2. R1′ (the descriptor genuinely not declaring the control
 report) was already answered the good way once; this refusal recurring is
 far more likely to be a race than a new finding.
 
-⚠ **If terminal 2's `recover --allow-untested` reports the lock held, that
+⚠ **If terminal 2's `recover` reports the lock held, that
 is a real finding, not expected noise** — it should only happen if you run
 it *before* terminal 1 prints `PAUSED`, or *after* you have already released
 the pause in terminal 1. Anywhere in between, the lock is free. The reverse
@@ -230,15 +234,24 @@ something like:
 
 and blocks. Leave it there.
 
+⚠ **That printed suggestion still carries `--allow-untested`** — the string
+lives in `core/roundtrip.py` and predates the trust promotion. On this
+keyboard the flag is now a no-op (see Step 3); it is still needed on every
+other device, which is why the message keeps it.
+
 **Terminal 2** — while terminal 1 is paused, run the dry run:
 
 ```bash
-sudo .venv/bin/razerfw recover 1532:110e --allow-untested
+sudo .venv/bin/razerfw recover 1532:110e
 ```
+
+(`recover` resolves the bootloader's `1532:110e` back to the *application*
+entry `1532:02a2` before checking trust, so the promotion covers this
+command too.)
 
 ### What a good result looks like
 
-`recover --allow-untested` should find `1532:110e`, silently pass its own
+`recover` should find `1532:110e`, silently pass its own
 control-interface verification (this is R1′, already answered once — the
 bootloader's descriptor wraps the same 90-byte control report the application
 does), resolve the index entry, and print something like:
@@ -296,10 +309,21 @@ as part of the rehearsal's success criteria.
 ## Step 3 — the flash
 
 ```bash
-sudo .venv/bin/razerfw update 1532:02a2 --confirm-flash --allow-untested
+sudo .venv/bin/razerfw update 1532:02a2 --confirm-flash
 ```
 
-`--allow-untested` is required: the index entry's `trust` is `untested`.
+⚠ **`--allow-untested` is no longer required for this device, and the
+2026-08-08 run that this runbook records was executed *with* it** — the
+commands in `docs/hardware-notes.md` show the flag for that reason and are
+correct as history. It became unnecessary the same day: the successful flash
+is the evidence that promoted `1532:02a2` to `trust: maintainer-verified` in
+`src/razerfw/index/devices.yaml`, so the gate it overrides no longer fires
+here. Passing it anyway is harmless (a no-op), but do not read it as
+required. **On any other device it still is** — every other index entry is
+`untested`, and a test pins the above-`untested` set to exactly
+`["1532:02a2"]`, so promoting another device is a deliberate two-place
+change, not a silent one.
+
 `--confirm-flash` is the only flag that writes. Abbreviations of it are
 rejected — `--conf`, `--c` and `--confirm` all fail rather than flash.
 
