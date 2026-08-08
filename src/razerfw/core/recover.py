@@ -10,8 +10,16 @@ Every collaborator is injected, so the whole decision sequence -- which device,
 which entry, which blob, whether to write at all -- is testable without
 hardware, a network, or a daemon.
 
-⚠ **Nothing here is authorised to run against a device.** The CLI keeps it
-behind an explicit opt-in, and CLAUDE.md constraint 7 still stands.
+⚠ **This has run against real hardware, on exactly one device.** Both of its
+paths were exercised on the Ornata V3 X on 2026-08-08: through `update`'s
+delegation during the first successful flash, and standalone as
+`recover --allow-untested` against a bootloader another process had paused
+(`docs/hardware-notes.md`, "The first flash" and "The recovery-net rehearsal").
+What that does *not* cover: recovery from a genuinely failed flash. Nothing has
+ever failed mid-write, so the retry machinery and the stranded-device path are
+still unexercised. **CLAUDE.md constraint 7 stands unchanged for every other
+device** -- nothing has been run against the DeathAdder receiver (`1532:009c`)
+or the BlackShark, and nothing may be without a fresh maintainer decision.
 """
 
 from __future__ import annotations

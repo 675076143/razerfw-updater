@@ -4,10 +4,12 @@
 firmware blob (network, no device I/O). `update` and `recover` are the write
 path: both are dry runs by default and write only behind `--confirm-flash`.
 
-⚠ Neither is authorised to run against hardware. CLAUDE.md constraint 7 forbids
-sending a bootloader-entry, erase, write or reset command to any device until
-the maintainer says otherwise; `--confirm-flash` guards against accident, not
-against that decision.
+WARNING: flashing firmware can permanently brick a device. Exactly one device
+has a flash proven on real hardware -- the Razer Ornata V3 X (1532:02a2).
+Every other indexed device is marked untested and is refused unless you pass
+--allow-untested. On those you are the first person to run a reverse-engineered
+protocol against that hardware, and recovery from a failed flash has never been
+exercised.
 """
 
 from __future__ import annotations
@@ -158,8 +160,11 @@ def _report_failure(prefix: str, exc: Exception) -> None:
 def _update(args) -> int:
     """Enter the bootloader and flash. Writes only behind `--confirm-flash`.
 
-    ⚠ CLAUDE.md constraint 7 still forbids running this against hardware. The
-    flag guards against accident; it is not the maintainer's decision.
+    ⚠ This path has run successfully against exactly one device, the Ornata V3 X
+    (2026-08-08). CLAUDE.md constraint 7 still forbids running it against the
+    DeathAdder receiver (`1532:009c`) or the BlackShark without a fresh
+    maintainer decision. `--confirm-flash` guards against accident; the trust
+    tier and `--allow-untested` are what encode "has anyone proven this device".
     """
     from razerfw.core import update as update_module
     from razerfw.core.flash import FlashError

@@ -21,10 +21,14 @@ Everything before that delegation is refusal. In order:
    its bootloader turns the next five minutes into a real flash, and that is not
    the moment to discover the download is broken.
 
-⚠ **Nothing here is authorised to run against a device.** CLAUDE.md constraint 7
-forbids sending the bootloader-entry command to any device until the maintainer
-says otherwise, and implementing it does not grant that. `--confirm-flash` is a
-gate against accident, not a substitute for the decision.
+⚠ **This has been run against a device exactly once**: the Ornata V3 X on
+2026-08-08, under an explicit maintainer decision (D3), and it succeeded
+(`docs/ornata-d3-runbook.md`, `docs/hardware-notes.md` "The first flash").
+That is one device. **CLAUDE.md constraint 7 stands unchanged for every other
+one** -- the bootloader-entry command has never been sent to the DeathAdder
+receiver (`1532:009c`) or the BlackShark, where the margin is thinner than the
+Ornata's, and it may not be without a fresh maintainer decision.
+`--confirm-flash` is a gate against accident, not a substitute for that.
 """
 
 from __future__ import annotations
