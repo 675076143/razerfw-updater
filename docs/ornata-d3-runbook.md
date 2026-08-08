@@ -71,10 +71,17 @@ Be clear-eyed about this, because the tests cannot tell you:
 - **The recovery path has never been executed.** Stage 5 fixed it from provably
   broken to reachable. Reachable is not the same as working. If you have not
   run the rehearsal in step 2 below, this is the largest untested thing in the
-  system, and it is the net under everything else. **(Partially resolved: the
-  2026-08-08 flash exercised the net's *accept* path for real, since `update`
-  delegates the write to `recover` after entry, and it worked. Recovery from
-  an actual mid-flash *failure* is still untested — nothing has failed yet.)**
+  system, and it is the net under everything else. **(Resolved for the accept
+  path, twice over, on 2026-08-08: the flash exercised it via `update`'s
+  delegation to `recover`, and the step 2 rehearsal then exercised it
+  *standing alone* — `recover` found the paused bootloader, verified its
+  interface over EP0, identified it, resolved the entry, checksummed the
+  image and stopped at the boundary. ⚠ Recovery from an actual mid-flash
+  *failure* is still completely untested: nothing has ever gone wrong
+  mid-flash, so the retry machinery, the partial-walk summaries, the
+  mid-write failure note and `recover --confirm-flash` against a
+  half-written device remain unexercised. For a new device, read this
+  bullet as it stands unqualified.)**
 
 If that is not an acceptable bet on the device in front of you, stop here.
 
