@@ -395,7 +395,7 @@ def _entries_word(count: int) -> str:
     return "entry" if count == 1 else "entries"
 
 
-def _summarise(findings, checked: int) -> str:
+def _summarise(findings, checked: int | None) -> str:
     """One line: how many findings, of what kinds, over how many entries.
 
     Counted by kind because "6 finding(s)" tells a contributor nothing about
@@ -404,10 +404,19 @@ def _summarise(findings, checked: int) -> str:
     printed as its bare `FindingKind` value so a CI job can grep a stable
     token rather than prose. The `0 finding(s)` prefix survives a clean run
     -- that substring is what tells a reader the command ran at all.
+
+    `checked` is None when no entry-scoped pass ran, and the clause is then
+    omitted entirely rather than printed as zero. `--device --changed-since`
+    on an unchanged index used to end "0 finding(s) in 0 entries checked"
+    immediately after reporting a successful live read -- a summary that
+    contradicted the line above it, in the direction of claiming less was
+    verified than really was.
     """
     from razerfw.index.verify import FindingKind
 
-    line = f"{len(findings)} finding(s) in {checked} {_entries_word(checked)} checked"
+    line = f"{len(findings)} finding(s)"
+    if checked is not None:
+        line += f" in {checked} {_entries_word(checked)} checked"
     counts = {kind: sum(1 for f in findings if f.kind is kind) for kind in FindingKind}
     breakdown = ", ".join(f"{n} {kind.value}" for kind, n in counts.items() if n)
     return f"{line}: {breakdown}" if breakdown else line
@@ -431,15 +440,15 @@ def _live_read_finding(device, entry):
     if device.hidraw_path is None:
         # Checked rather than attempted: `HidrawTransport` would call
         # `os.open(None)` and raise `TypeError`, which the top-level guard
-        # renders as a baffling `error:` line. Two real devices land here and
-        # the message must not accuse either -- one stranded in its bootloader
-        # (no endpoints at all) and one Linux `usbhid` never bound, like the
-        # BlackShark on this machine. Neither is a fault in the entry.
+        # renders as a baffling `error:` line. This is not the bootloader
+        # case -- `_index_verify` diverts a stranded device before ever
+        # getting here -- it is a device Linux `usbhid` never bound, like the
+        # BlackShark on this machine, observed 2026-08-09. Not the entry's
+        # fault, so UNAVAILABLE.
         return Finding(
             device.usb_id,
-            "live read failed: no hidraw node to read from — a device in "
-            "bootloader mode, or one Linux exposes over its control endpoint "
-            "only, has none",
+            "live read failed: no hidraw node to read from — Linux exposes "
+            "this device over its control endpoint only",
             FindingKind.UNAVAILABLE,
         )
     try:
@@ -481,16 +490,45 @@ def _index_verify(args) -> int:
         return EXIT_ERROR
 
     entries = list(index.devices)
-    if args.changed_since:
+    # `is not None`, never truthiness. An empty `--changed-since` used to fall
+    # through to "verify everything", and Task 12's workflow interpolates
+    # `origin/${{ github.base_ref }}`, which is empty on any non-pull_request
+    # trigger -- so one refactor into an unset shell variable turns the flag
+    # that exists to keep CI off Razer's CDN into a full-index sweep that
+    # passes green. Same reasoning for `--device` below, where an empty
+    # selector reported success having read no device at all.
+    if args.changed_since is not None:
         ref = args.changed_since
+        if not ref:
+            # Rejected here rather than left to git, which does NOT fail on
+            # it: `git show :path` is git's own syntax for the *staging area*,
+            # so an empty ref quietly diffs against whatever happens to be
+            # staged instead of against a commit. Verified 2026-08-09.
+            print("error: --changed-since needs a git ref; got an empty string",
+                  file=sys.stderr)
+            return EXIT_ERROR
         try:
             # Bytes, not `text=True`: this output is written back out as a
             # file and re-parsed, and a decode/encode round-trip through
             # whatever locale the CI runner happens to have is a way for the
             # old index to differ from what was committed.
+            #
+            # `stdin=DEVNULL` and a timeout because `git show REF:path` is not
+            # always local: in a blobless or partial clone (`--filter=blob:none`,
+            # which CI checkouts increasingly use) it lazily fetches the blob
+            # from the promisor remote, which can hit the network and can
+            # prompt for credentials. Inheriting the terminal, such a prompt
+            # blocks forever with no output -- on GitHub Actions that burns the
+            # 6-hour job timeout instead of failing in seconds. 60s rather than
+            # something tighter: a cold-cache `git show` on a slow disk can
+            # legitimately take a few seconds.
             show = subprocess.run(
-                ["git", "show", f"{ref}:{_INDEX_IN_REPO}"], capture_output=True
+                ["git", "show", f"{ref}:{_INDEX_IN_REPO}"],
+                capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
             )
+        except subprocess.TimeoutExpired:
+            print(f"error: git show {ref!r} timed out after 60s", file=sys.stderr)
+            return EXIT_ERROR
         except OSError as exc:  # no git on the machine at all
             print(f"error: could not run git: {exc}", file=sys.stderr)
             return EXIT_ERROR
@@ -523,28 +561,58 @@ def _index_verify(args) -> int:
         print(f"{len(entries)} {_entries_word(len(entries))} changed since {ref}")
 
     findings = []
-    if args.device:
-        from razerfw.index.resolver import resolve
+    if args.device is not None:
+        from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
+        from razerfw.index.verify import Finding
 
         try:
             device = select_device(detect_devices(), args.device)
         except SelectionError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ERROR
-        entry = resolve(index, device)
-        if entry is None:
-            print(f"error: {device.usb_id} is not in the index", file=sys.stderr)
-            return EXIT_ERROR
-        finding = _live_read_finding(device, entry)
-        if finding is not None:
-            findings.append(finding)
+
+        # Before `resolve`, which matches `usb_id` only and never
+        # `bootloader_usb_id`: a stranded Ornata presents `1532:110e`, so
+        # without this it is turned away as "not in the index" -- false, and
+        # the least useful thing to say to someone whose keyboard has stopped
+        # being a keyboard. `_check` and `_update` already get this right;
+        # this is the same diversion and the same hint.
+        if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
+            print(
+                f"\n{device.usb_id}: this device is in bootloader mode — a "
+                "previous flash may have been interrupted. Run `razerfw recover "
+                f"{_recover_selector(device)}` to re-drive it.",
+                file=sys.stderr,
+            )
+            # A Finding rather than an early return: this is a fact about the
+            # device, not about the invocation, so it must not cancel the
+            # `--network` half of a run that asked for both. UNAVAILABLE
+            # because a bootloader answers no version query -- nothing here
+            # says the entry is wrong.
+            findings.append(Finding(
+                device.usb_id,
+                "live read failed: the device is in bootloader mode, which "
+                "answers no version query",
+                FindingKind.UNAVAILABLE,
+            ))
+        else:
+            entry = resolve(index, device)
+            if entry is None:
+                print(f"error: {device.usb_id} is not in the index", file=sys.stderr)
+                return EXIT_ERROR
+            finding = _live_read_finding(device, entry)
+            if finding is not None:
+                findings.append(finding)
 
     if args.network:
         findings.extend(_network_findings(entries))
 
     for finding in findings:
         print(f"{finding.usb_id} [{finding.kind.value}]: {finding.message}")
-    print(_summarise(findings, len(entries)))
+    # The entry count is claimed only when a pass actually ran over the
+    # entries. Without `--network` nothing did, and printing "in 0 entries
+    # checked" under a successful live read said the opposite of the truth.
+    print(_summarise(findings, len(entries) if args.network else None))
 
     # NOT_CHECKED is not a verdict -- it says nothing was examined (no cached
     # updater carries that blob's keys), which is the oracle's own skip. Exiting
@@ -765,10 +833,10 @@ about having a second keyboard plugged in.
              "safely and proceeds to DFUExit, it does not abandon the device",
     )
 
-    # A subcommand group rather than a top-level `verify`, because the index is
-    # a thing with several possible operations (Task 10 adds `contribute`, which
-    # writes one of these entries) and "verify" alone would not say verify
-    # *what* -- the device, the download, or the YAML.
+    # A subcommand group rather than a top-level `verify`, because "verify"
+    # alone would not say verify *what* -- the device, the download, or the
+    # YAML -- and because the index is a thing with more than one operation
+    # that could be asked of it.
     index_parser = subparsers.add_parser(
         "index", help="work with the device index (verify entries)"
     )
@@ -817,7 +885,11 @@ not an authorization to flash anything.
             return _check()
         if args.command == "extract":
             return _extract(args.selector)
-        if args.command == "index":
+        # Branching on the *sub*command too, so a future `index <something>`
+        # cannot silently route to verify and report a clean index having run
+        # nothing of what was asked. Unreachable today -- argparse allows only
+        # `verify` -- which is exactly when a wrong default gets installed.
+        if args.command == "index" and args.index_command == "verify":
             return _index_verify(args)
         if args.command == "recover":
             return _recover(args)

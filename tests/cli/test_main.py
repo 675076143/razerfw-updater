@@ -1094,3 +1094,141 @@ def test_index_verify_changed_since_an_unparseable_old_index_is_an_exit_code(
     monkeypatch.chdir(_git_repo_with_index(tmp_path, "devices: [oh, dear\n"))
     assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_ERROR
     assert "HEAD" in capsys.readouterr().err
+
+
+def test_index_verify_empty_device_selector_is_not_silence(monkeypatch, capsys):
+    """`--device ""` must not be read as "no --device at all".
+
+    Under a truthiness test it was: the command reported `0 finding(s)` and
+    exited 0 having read nothing, telling a user who explicitly asked for a
+    device check that their device was fine.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def never(device, entry):
+        raise AssertionError("an empty selector must not select anything")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", never)
+    assert main(["index", "verify", "--device", ""]) == EXIT_ERROR
+    assert "no connected device matches ''" in capsys.readouterr().err
+
+
+def test_index_verify_empty_changed_since_never_reaches_the_network(monkeypatch, capsys):
+    """`--changed-since ""` must not widen to the whole index.
+
+    Task 12 interpolates `origin/${{ github.base_ref }}`, and `base_ref` is
+    empty outside a pull_request trigger. Under a truthiness test the flag
+    that exists to keep CI off Razer's CDN became a full-index sweep that
+    passes green. Nor may it be left for git to reject: `git show :path` is
+    git's syntax for the *staging area* and exits 0, so an empty ref would
+    quietly diff against whatever is staged.
+    """
+    def never(entries):
+        raise AssertionError("an empty ref must not reach the CDN")
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", never)
+    assert main(["index", "verify", "--network", "--changed-since", ""]) == EXIT_ERROR
+    assert "empty string" in capsys.readouterr().err
+
+
+def test_index_verify_changed_since_hands_the_network_only_what_changed(
+    tmp_path, monkeypatch
+):
+    """The narrowing must be exact, not merely non-empty.
+
+    Asserting only that an unchanged index checks nothing leaves the
+    over-broad direction -- the one that hammers Razer's CDN on every
+    unrelated PR -- passing. HEAD here differs from the shipped index in one
+    entry's pinned sha256, so exactly that entry may be downloaded.
+    """
+    from importlib.resources import files
+
+    import yaml
+
+    data = yaml.safe_load(files("razerfw.index").joinpath("devices.yaml").read_text())
+    for entry in data["devices"]:
+        if entry["usb_id"] == "1532:02a2":
+            entry["firmware"][0]["sha256"] = "0" * 64
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, yaml.safe_dump(data)))
+
+    checked = []
+
+    def record(entries):
+        checked.extend(entries)
+        return []
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", record)
+    assert main(["index", "verify", "--network", "--changed-since", "HEAD"]) == EXIT_OK
+    assert [entry.usb_id for entry in checked] == ["1532:02a2"]
+
+
+def test_index_verify_changed_since_says_entry_in_the_singular(tmp_path, monkeypatch, capsys):
+    from importlib.resources import files
+
+    import yaml
+
+    data = yaml.safe_load(files("razerfw.index").joinpath("devices.yaml").read_text())
+    for entry in data["devices"]:
+        if entry["usb_id"] == "1532:02a2":
+            entry["firmware"][0]["sha256"] = "0" * 64
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, yaml.safe_dump(data)))
+
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_OK
+    assert "1 entry changed since HEAD" in capsys.readouterr().out
+
+
+def test_index_verify_device_in_bootloader_mode_is_not_absent_from_the_index(
+    monkeypatch, capsys
+):
+    """A stranded Ornata presents 1532:110e, which `resolve` never matches.
+
+    Reporting that as "not in the index" is false -- the entry is right
+    there, carrying that very id as its `bootloader_usb_id` -- and it is the
+    least useful thing to say to someone whose keyboard has stopped being a
+    keyboard. `check` already prints the way out; so must this.
+    """
+    class _Usbfs:
+        node = Path("/dev/bus/usb/001/013")
+
+    stranded = DetectedDevice(0x1532, 0x110E, "Razer Device", None, usbfs=_Usbfs())
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+    assert main(["index", "verify", "--device", "1532:110e"]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert "not in the index" not in captured.err
+    assert "razerfw recover /dev/bus/usb/001/013" in captured.err
+    assert "bootloader mode" in captured.out
+    assert "1 unavailable" in captured.out
+
+
+def test_index_verify_bootloader_device_still_runs_the_network_half(monkeypatch, capsys):
+    """A fact about the device must not cancel the checks that do not need it."""
+    from razerfw.index.verify import FindingKind
+
+    stranded = DetectedDevice(0x1532, 0x110E, "Razer Device", None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.MISMATCH)],
+    )
+    assert main(["index", "verify", "--device", "1532:110e", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "boom" in out
+    assert "1 mismatch" in out and "1 unavailable" in out
+
+
+def test_index_verify_does_not_claim_an_entry_count_it_did_not_check(monkeypatch, capsys):
+    """Without --network no pass ran over the entries, so no count is claimed.
+
+    `--device --changed-since HEAD` on an unchanged index used to print
+    `0 finding(s) in 0 entries checked` directly under a successful live
+    read -- a summary contradicting the line above it.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+    monkeypatch.setattr(
+        "razerfw.cli.main.read_version_over_hidraw",
+        lambda device, entry: Version.parse("2.01.00"),
+    )
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "0 finding(s)" in out
+    assert "entries checked" not in out
