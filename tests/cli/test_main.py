@@ -1460,3 +1460,13 @@ def test_contribute_does_not_claim_an_overwrite_for_a_new_file(monkeypatch, caps
     out = capsys.readouterr().out
     assert f"# entry written to {out_path}\n" in out
     assert "overwrote" not in out
+
+
+def test_check_hints_contribute_for_unknown_devices(monkeypatch, capsys):
+    unknown = result(Status.UNKNOWN_DEVICE, current=None, latest=None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [unknown.device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [unknown])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert "razerfw contribute" in err
+    assert unknown.device.usb_id in err

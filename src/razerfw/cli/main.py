@@ -134,6 +134,16 @@ def _check() -> int:
             f"{_recover_selector(stranded[0].device)}` to re-drive it.",
             file=sys.stderr,
         )
+    unknown = [r for r in results if r.status is Status.UNKNOWN_DEVICE]
+    if unknown:
+        device = unknown[0].device
+        print(
+            f"\n{device.usb_id} is not in the device index. Run `razerfw "
+            f"contribute --device {device.usb_id} --driver <name> "
+            "--transaction-id 0xNN` to generate a verified entry for it — "
+            "see CONTRIBUTING.md.",
+            file=sys.stderr,
+        )
     if any(r.status is Status.OUTDATED for r in results):
         return EXIT_OUTDATED
     if any(r.status in (Status.UNREADABLE, Status.IN_BOOTLOADER) for r in results):
