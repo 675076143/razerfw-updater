@@ -74,6 +74,16 @@ def test_exit_attention_when_in_bootloader(monkeypatch):
     assert main(["check"]) == EXIT_ATTENTION
 
 
+def test_bootloader_hint_prints_the_exact_recover_command(monkeypatch, capsys):
+    """Under the strict selection rule, `recover` needs a selector whenever a
+    second device is connected -- so the hint must be the exact command, not
+    just the command name."""
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.IN_BOOTLOADER).device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.IN_BOOTLOADER, current=None)])
+    main(["check"])
+    assert "razerfw recover 1532:0576" in capsys.readouterr().err
+
+
 def test_outdated_outranks_unreadable_in_exit_code(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
     monkeypatch.setattr(

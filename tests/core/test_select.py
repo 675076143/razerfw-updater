@@ -110,8 +110,11 @@ def test_usb_id_selector_is_case_insensitive():
 def test_no_match_error_lists_what_is_connected():
     """A dead-end selector still gets the copy-pasteable listing the other
     error paths give."""
-    with pytest.raises(SelectionError, match="1532:02a2"):
+    with pytest.raises(SelectionError) as exc:
         select_device([dev(0x02A2)], "1532:9999")
+    message = str(exc.value)
+    assert "1532:02a2" in message
+    assert "/dev/hidraw9" in message
 
 
 def test_the_usbfs_node_attribute_matches_the_real_transport_type():

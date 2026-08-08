@@ -75,10 +75,12 @@ def _check() -> int:
 
     if not results:
         return EXIT_NO_DEVICES
-    if any(r.status is Status.IN_BOOTLOADER for r in results):
+    stranded = [r for r in results if r.status is Status.IN_BOOTLOADER]
+    if stranded:
         print(
             "\nA device is in bootloader mode — a previous flash may have been "
-            "interrupted. Run `razerfw recover` to re-drive it.",
+            f"interrupted. Run `razerfw recover {stranded[0].device.usb_id}` "
+            "to re-drive it.",
             file=sys.stderr,
         )
     if any(r.status is Status.OUTDATED for r in results):
