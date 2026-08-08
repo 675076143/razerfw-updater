@@ -228,9 +228,12 @@ def intel_hex_image_and_span(
     _validate_hex_records(lines, blob)
     image, start, end = _write_padded_image(lines)
 
-    # With contiguous records the padded image is exactly the address span. If
-    # it is not, the writer and the records disagree and the bytes are not what
-    # the vendor would flash.
+    # Should be unreachable: _validate_hex_records already enforces contiguity,
+    # and contiguous records make the padded length equal the address span by
+    # construction. Kept as a tripwire on _write_padded_image's own block
+    # arithmetic -- that writer is a deliberately unimproved port of vendor
+    # logic (see the module docstring), so this is what would catch it if a
+    # future edit ever let its bookkeeping drift out of sync with itself.
     if len(image) != end - start:
         raise AssembleError(
             f"blob {blob.role!r}: assembled {len(image)} bytes but the records "
@@ -240,6 +243,9 @@ def intel_hex_image_and_span(
 
 
 def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
+    """Adds the `blob.start_address` cross-check on top of
+    `intel_hex_image_and_span`; this is the entry point for index-driven
+    blobs, which declare a load address to check the records against."""
     image, start, end = intel_hex_image_and_span(resources, blob)
     if blob.start_address is not None and start != blob.start_address:
         raise AssembleError(

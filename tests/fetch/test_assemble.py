@@ -216,6 +216,18 @@ def test_intel_hex_image_and_span_returns_start_and_end():
     assert end == 0x2000 + len(payload)
 
 
+def test_intel_hex_image_and_span_rejects_a_gap_between_records():
+    """The drafter (Task 6) calls intel_hex_image_and_span directly, not
+    assemble()/_assemble_intel_hex, so its rejections need to be exercised
+    through the public function itself -- not only through the wrapper."""
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"),
+             hex_record(0x3000, b"\x03\x04"), EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    with pytest.raises(AssembleError, match="gap"):
+        intel_hex_image_and_span(values, hex_blob())
+
+
 # --- concat_sectors ---
 
 
