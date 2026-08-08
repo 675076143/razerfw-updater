@@ -227,10 +227,13 @@ def _pause_for_operator() -> None:
     """
     # The `1532:110e` below is the Ornata's own bootloader PID (index
     # `bootloader_usb_id`) -- a future family with a different bootloader PID
-    # must not reuse this banner verbatim.
+    # must not reuse this banner verbatim. It carries no `--allow-untested`
+    # because `recover` resolves that bootloader PID back to the application
+    # entry `1532:02a2`, which is `maintainer-verified`, before the trust
+    # check -- a family still at `trust: untested` would need the flag.
     input(
         "\n>>> Paused in the bootloader. In another terminal, run:\n"
-        "        sudo .venv/bin/razerfw recover 1532:110e --allow-untested\n"
+        "        sudo .venv/bin/razerfw recover 1532:110e\n"
         "    (a dry run -- it writes nothing) to see whether recover reaches "
         "this device.\n"
         "    Press Enter here -- or Ctrl-C -- to release the pause and send "
