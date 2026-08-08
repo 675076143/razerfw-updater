@@ -2,6 +2,8 @@
 
 Firmware is cached outside the repo (default ~/.cache/razerfw) and never
 committed. A checksum mismatch is a hard failure with no override (CLAUDE.md).
+`download_unpinned` is the one exception: trust-on-first-use for a vendor
+updater nobody has pinned a hash for yet.
 
 `DEFAULT_CACHE` is re-exported from `fetch/cache.py`, which decides where that
 is -- under `sudo` it is the *invoking* user's cache, not root's, so the copy a
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -79,7 +82,11 @@ def download_unpinned(
     vendor updater has no expected hash yet. The computed digest is returned
     for the contributor to publish; CI re-downloads from the same URL later
     and compares. `known_sha256` short-circuits to the pinned path when the
-    caller already learned the hash (e.g. re-running contribute).
+    caller already learned the hash (e.g. re-running contribute) -- but if
+    the cached file's content no longer matches it, that's stale or tampered
+    state, not a fact to trust, so it re-downloads and returns the freshly
+    computed digest instead of raising: TOFU has no earlier answer to be
+    wrong against.
     """
     check_owner(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -91,9 +98,14 @@ def download_unpinned(
         if cached.exists() and _sha256(cached) == known:
             return cached, known
 
-    tmp = cache_dir / ".unpinned.part"
+    # Unique per call: unlike download_firmware's `.{expected}.part`, there's
+    # no hash yet to namespace this by, so a fixed name would let concurrent
+    # `contribute` runs against the same cache_dir clobber each other's
+    # in-flight download.
+    fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".unpinned-", suffix=".part")
+    tmp = Path(tmp_name)
     digest = hashlib.sha256()
-    with opener(url) as stream, open(tmp, "wb") as out:
+    with opener(url) as stream, os.fdopen(fd, "wb") as out:
         while chunk := stream.read(_CHUNK):
             digest.update(chunk)
             out.write(chunk)

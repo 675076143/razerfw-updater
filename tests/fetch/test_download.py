@@ -74,3 +74,19 @@ def test_download_unpinned_reuses_existing_file(tmp_path):
         opener=explode, known_sha256=expected,
     )
     assert digest == expected
+
+
+def test_download_unpinned_known_sha256_mismatch_redownloads(tmp_path):
+    known = "aa" * 32
+    (tmp_path / f"{known}.exe").write_bytes(b"stale garbage")
+
+    payload = b"fresh real bytes"
+    real_digest = hashlib.sha256(payload).hexdigest()
+
+    path, digest = download_unpinned(
+        "https://example.invalid/u.exe", cache_dir=tmp_path,
+        opener=lambda url: io.BytesIO(payload), known_sha256=known,
+    )
+    assert digest == real_digest
+    assert path == tmp_path / f"{real_digest}.exe"
+    assert path.read_bytes() == payload
