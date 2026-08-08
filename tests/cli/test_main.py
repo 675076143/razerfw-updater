@@ -576,13 +576,13 @@ def test_recover_reports_a_refusal_without_a_traceback(monkeypatch, capsys):
     from razerfw.core.recover import RecoverError
 
     def boom(**_kw):
-        raise RecoverError("no device is in bootloader mode")
+        raise RecoverError("1532:0576 is not in bootloader mode")
 
     monkeypatch.setattr("razerfw.core.recover.run_recover", boom)
     code = main(["recover"])
     out = capsys.readouterr()
     assert code != 0
-    assert "no device is in bootloader mode" in (out.out + out.err)
+    assert "1532:0576 is not in bootloader mode" in (out.out + out.err)
     assert "Traceback" not in (out.out + out.err)
 
 

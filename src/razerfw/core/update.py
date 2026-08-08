@@ -279,10 +279,16 @@ def _update_locked(
         # and the lock are neutered because this function already owns both --
         # and flock does not nest: a second acquire on a fresh descriptor from
         # this same process would fail exactly as another process's would.
+        node = getattr(bootloader.usbfs, "node", None)
         result = recover(
             index=index,
             allow_untested=allow_untested,
             confirm=True,
+            # Without this, a second connected Razer device makes the inner
+            # `select_device` refuse -- AFTER the irreversible entry command
+            # has already fired. The node path is preferred because a second
+            # stranded device would share the generic bootloader usb id.
+            selector=str(node) if node is not None else bootloader.usb_id,
             cache_dir=cache_dir,
             detect=detect,
             download=download,

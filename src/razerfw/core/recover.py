@@ -94,7 +94,7 @@ def run_recover(
     lock=process_lock,
     progress: Callable[[int, int], None] | None = None,
 ) -> RecoverResult:
-    """Find a bootloader-mode device, confirm what it is, and re-flash it.
+    """Select a device, refuse it unless it is in bootloader mode, and re-flash it.
 
     With `confirm=False` every step runs except the write, which is what makes a
     dry run worth anything: it identifies the device, resolves the entry,

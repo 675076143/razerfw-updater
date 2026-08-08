@@ -9,13 +9,16 @@ The recurring assertion is `entered == []`: whatever went wrong, the
 irreversible command was not sent.
 """
 
+import functools
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from razerfw.core.device import DetectedDevice
 from razerfw.core.lock import LockHeld, process_lock
+from razerfw.core.recover import run_recover as real_run_recover
 from razerfw.core.update import UpdateError, run_update
 from razerfw.core.version import Version
 from razerfw.index.schema import Index
@@ -135,6 +138,121 @@ def test_enters_the_bootloader_then_delegates_the_flash_to_recover(tmp_path):
     assert events["entered"] == ["1532:02a2"]
     assert events["recovered"] == 1
     assert result.flashed
+
+
+def test_the_inner_recover_is_given_a_selector_naming_the_bootloader(tmp_path):
+    """CRITICAL (found in review of the Task 4 commit): without a selector,
+    the inner `select_device` refuses with "multiple devices present" the
+    moment a second Razer device is on the bus -- and that refusal lands
+    *after* the irreversible bootloader-entry command has already fired, not
+    before it. The freshly-entered bootloader's usbfs node path is preferred
+    as the selector because it is unique even if a second, already-stranded
+    `1532:110e` device is also connected; the generic bootloader usb id would
+    not distinguish the two."""
+    captured = {}
+
+    def recover(**kwargs):
+        captured.update(kwargs)
+        return Recovered()
+
+    class FakeUsbfsHandle:
+        node = "/dev/bus/usb/001/013"
+
+    bootloader_with_node = DetectedDevice(
+        0x1532, 0x110E, "Razer Bootloader", None, usbfs=FakeUsbfsHandle()
+    )
+    kwargs, _events = harness(
+        tmp_path, recover=recover, wait_bootloader=lambda **_kw: bootloader_with_node
+    )
+    run_update(**kwargs)
+    assert captured["selector"] == "/dev/bus/usb/001/013"
+
+
+def test_the_inner_recover_falls_back_to_the_usb_id_with_no_usbfs_node(tmp_path):
+    """A bootloader reached over hidraw (or otherwise with no usbfs handle)
+    has no node path to select by, so the usb id -- ambiguous only if a
+    second stranded device of the exact same PID is also connected -- is the
+    fallback."""
+    captured = {}
+
+    def recover(**kwargs):
+        captured.update(kwargs)
+        return Recovered()
+
+    kwargs, _events = harness(
+        tmp_path, recover=recover, wait_bootloader=lambda **_kw: device(0x110E)
+    )
+    run_update(**kwargs)
+    assert captured["selector"] == "1532:110e"
+
+
+def test_update_delegates_to_the_real_recover_with_a_bystander_device_present(tmp_path):
+    """Integration-shaped, using the real `run_recover` rather than the
+    harness's fake -- the exact scenario the CRITICAL fix addresses: after
+    entry, a second, unrelated application-mode device (e.g. the
+    maintainer's BlackShark) is also on the bus. Without the selector fix,
+    `select_device` would refuse with "multiple devices present" here, at
+    the worst possible moment. With it, the flash completes."""
+
+    class FakeDriver:
+        """A cooperative bootloader: stores what it is given, reads it back.
+        Mirrors tests/core/test_recover.py's own FakeDriver."""
+
+        def __init__(self, reported_pid=0x02A2):
+            self.reported_pid = reported_pid
+            self.memory = {}
+            self.exited = False
+
+        def identify_bootloader(self):
+            return self.reported_pid
+
+        def erase(self, start, end):
+            self.memory.clear()
+
+        def program(self, address, chunk):
+            self.memory[address] = chunk
+
+        def verify_region(self, address, length):
+            return self.memory.get(address, b"\xff" * length)[:length]
+
+        def exit_bootloader(self):
+            self.exited = True
+
+        def image(self):
+            return b"".join(self.memory[a] for a in sorted(self.memory))
+
+    driver = FakeDriver()
+    bootloader = DetectedDevice(0x1532, 0x110E, "Razer Bootloader", None)
+    bystander = DetectedDevice(
+        0x1532, 0x0576, "Razer BlackShark V3 Pro (USB)",
+        Path("/dev/hidraw6"), control_verified=True,
+    )
+    flashed_device = device(0x02A2)
+
+    # `open_driver`/`verify_interface`/`wait`/`wait_flashable` stand in for
+    # real device I/O, the same substitutions test_recover.py's own harness
+    # makes for the real `run_recover`; everything else (selector,
+    # detect, download, extract, allow_untested, confirm, read_version) flows
+    # through from `_update_locked`'s real call, unmodified.
+    real_recover = functools.partial(
+        real_run_recover,
+        open_driver=lambda _dev, _entry: driver,
+        verify_interface=lambda d: replace(d, control_verified=True),
+        wait=lambda _usb_id, **_kw: flashed_device,
+        wait_flashable=lambda _usb_id, **_kw: flashed_device,
+    )
+
+    kwargs, _events = harness(
+        tmp_path,
+        recover=real_recover,
+        wait_bootloader=lambda **_kw: bootloader,
+        detect=lambda: [bootloader, bystander],
+    )
+    result = run_update(**kwargs)
+
+    assert result.flashed
+    assert driver.image() == IMAGE
+    assert driver.exited
 
 
 def test_update_result_carries_the_inner_recover_s_record_path(tmp_path):
