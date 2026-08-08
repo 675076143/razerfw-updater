@@ -141,6 +141,15 @@ def _preflight_verify(
     never complete a flash -- so a failure here is recorded as a finding, not
     treated as a verdict on whether the flash would have worked, and the
     sequence proceeds to the erase.
+
+    ⚠ **Consequence for coverage: the end-to-end suite exercises only the
+    failure branch above.** Against `FakeBootloader`, `self.erased` is always
+    `None` when this runs, so every end-to-end test that reaches `write_image`
+    proves the graceful-failure path and nothing else. The success branch --
+    four clean reads and a `data.hex()` line -- is covered only at the unit
+    level, against `RecordingDriver`. A green end-to-end suite is evidence
+    that a failed pre-flight can't wreck a flash; it is not evidence that
+    `DFUVerify` itself works.
     """
     for offset in _PREFLIGHT_OFFSETS:
         if offset + _PREFLIGHT_LENGTH > image_length:
