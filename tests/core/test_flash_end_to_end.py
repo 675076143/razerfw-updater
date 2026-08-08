@@ -117,6 +117,20 @@ def test_the_image_is_split_into_309_chunks_with_a_short_final_one():
     assert fake.memory[0x6D00] == IMAGE[-24:]
 
 
+def test_a_verify_before_any_erase_reads_blank_flash_not_a_failure():
+    """Observed on hardware 2026-08-08 (the first successful flash):
+    `write_image`'s own pre-flight `DFUVerify` reads -- run before the erase,
+    exactly the state this test recreates -- all succeeded, in 5 ms each, with
+    real flash contents. `FakeBootloader` used to fail every verify while
+    `self.erased is None`, an RE-derived guess this observation disproved.
+    Calling `verify_region` directly, before any erase, must now succeed and
+    read as blank (`0xff`) -- hardware's own answer for a region nothing has
+    written to yet."""
+    fake = FakeBootloader(mode=Mode.BOOTLOADER)
+    assert fake.erased is None
+    assert driver_over(fake).verify_region(START, 16) == b"\xff" * 16
+
+
 def test_the_erase_comes_before_the_first_program():
     """Programming un-erased flash is the classic way to write an image that
     verifies chunk-by-chunk and still does not run."""

@@ -14,11 +14,18 @@ It cannot prove that reading is right. For that RE-derived majority: if the RE
 is wrong about a byte, this fake is wrong about the same byte in the same
 direction and agrees with the implementation enthusiastically.
 
-**One byte is the exception, and it runs the other way.** `DFUExit`'s default
-`status 0x01` reply (see the ⚠ comment on that branch, below) came from the
-real bootloader on the 2026-08-07 usbfs round-trip, not from the DLL, and it
-deliberately *disagrees* with the RE's prediction of silence. It is the one
-rule in this file an agent should trust over the reading it was built from.
+**Two rules are the exception, and they run the other way.** Both came from a
+real bootloader rather than the DLL, and both are worth trusting over the
+reading they replaced:
+
+- `DFUExit`'s default `status 0x01` reply (see the ⚠ comment on that branch,
+  below) came from the 2026-08-07 usbfs round-trip. It deliberately
+  *disagrees* with the RE's prediction of silence.
+- `DFUVerify` answering *before any erase* with the stored bytes (`0xff` where
+  nothing has been programmed), rather than a failure status, came from the
+  2026-08-08 flash's pre-flight reads (see the ⚠ comment on that branch,
+  below). It disagrees with the RE-derived model this fake shipped with,
+  which failed every pre-erase verify.
 
 The thing that would have been an oracle is a golden USB capture, and there
 isn't one: the capture needs bare-metal Windows, which is permanently
@@ -50,6 +57,7 @@ from razerfw.drivers.ornata import (
     COMMAND_ID_EXIT,
     COMMAND_ID_IDENTIFY,
     COMMAND_ID_PROGRAM,
+    COMMAND_ID_READ_VERSION,
     COMMAND_ID_VERIFY,
     PACKET_LENGTH,
 )
@@ -62,7 +70,12 @@ _STATUS_FAILURE = 0x03
 _STATUS_UNSUPPORTED = 0x05
 
 #: The application-mode firmware-version read, so the same fake can answer the
-#: preflight gate that `update` runs before it enters anything.
+#: preflight gate that `update` runs before it enters anything. `0x81` is
+#: OpenRazer's/`StandardDriver`'s read (major, minor only); `COMMAND_ID_READ_
+#: VERSION` (`0x87`, imported above) is `OrnataDriver`'s override, Razer's own
+#: keyboard updater's read, which also returns the patch byte. Both are
+#: answered from the same `self.version`, zero-padded to three components, so
+#: the two commands cannot disagree about which firmware is running.
 _COMMAND_ID_READ_VERSION = 0x81
 
 
@@ -99,7 +112,9 @@ class FakeBootloader:
         *,
         application_pid: int = 0x02A2,
         mode: Mode = Mode.APPLICATION,
-        version: tuple[int, int] = (2, 0),
+        #: `(major, minor)` or `(major, minor, patch)` -- a missing patch reads
+        #: as 0 over `0x87`, so existing two-tuple callers need no change.
+        version: tuple[int, int] | tuple[int, int, int] = (2, 0),
         program_ack_id: int = COMMAND_ID_PROGRAM,
         verify_overstates_length: bool = False,
         answers_entry: bool = True,
@@ -214,8 +229,13 @@ class FakeBootloader:
             return self._reply_to(request) if self.answers_entry else None
 
         if request.command_id == _COMMAND_ID_READ_VERSION:
-            major, minor = self.version
+            major, minor = self.version[0], self.version[1]
             return self._reply_to(request, arguments=bytes([major, minor]), data_size=2)
+
+        if request.command_id == COMMAND_ID_READ_VERSION:
+            major, minor, patch = (tuple(self.version) + (0, 0))[:3]
+            arguments = bytes([major, minor, patch]) + bytes(5)
+            return self._reply_to(request, arguments=arguments, data_size=8)
 
         return self._reply_to(request, status=_STATUS_UNSUPPORTED)
 
@@ -255,8 +275,19 @@ class FakeBootloader:
         if request.command_id == COMMAND_ID_VERIFY:
             length = request.arguments[0]
             address = int.from_bytes(request.arguments[1:5], "big")
-            if self.erased is None:
-                return self._reply_to(request, status=_STATUS_FAILURE)
+            # ⚠ Observed on hardware 2026-08-08 (the first successful flash):
+            # all four pre-flight DFUVerify reads, sent before any erase in
+            # that session, succeeded in 5 ms each and returned real flash
+            # contents -- one of them an ARM Cortex-M vector table, not an
+            # echo or a canned reply. This is the SECOND rule in this file
+            # corrected from an observation rather than from the RE (the
+            # first was DFUExit's BUSY reply, above); the RE-derived model
+            # here failed every pre-erase verify, which is what `erased is
+            # None` used to gate on. `self.memory.get(..., b"\xff" * length)`
+            # already reads as 0xff for anything unprogrammed, which is
+            # exactly hardware's behaviour for the blank tail of an old
+            # image -- so the fix is simply to stop treating "before any
+            # erase" as its own failure case.
             stored = self.memory.get(address, b"\xff" * length)[:length]
             echoed = 0xFF if self.verify_overstates_length else len(stored)
             return self._reply_to(

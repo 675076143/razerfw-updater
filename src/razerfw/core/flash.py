@@ -141,24 +141,30 @@ def _preflight_verify(
     they are deliberately not written anywhere that invites the mistake.
 
     ⚠ **A failure here does not abort the flash, on purpose.** The plan this
-    was built from called for exactly that -- but `DFUVerify` may be defined
-    only after a `DFUProgram` has happened in the same session, and this
-    project's own fake bootloader (built from the same RE as everything else)
-    models precisely that: it fails every `DFUVerify` for which nothing has
-    been erased yet, which is the state the pre-flight always runs in. An
-    aborting pre-flight combined with that model means `write_image` could
-    never complete a flash -- so a failure here is recorded as a finding, not
-    treated as a verdict on whether the flash would have worked, and the
-    sequence proceeds to the erase.
+    was built from called for exactly that -- reasoned from
+    `docs/re/ornata-v3-x-updater.md`'s uncertainty over whether `DFUVerify` is
+    even defined before any `DFUProgram` in the same session, which is the
+    state the pre-flight always runs in. **The first real flash (2026-08-08)
+    settled that worry**: all four pre-flight reads succeeded, in 5 ms each,
+    with real flash contents, before anything was erased. The policy of not
+    aborting stands anyway, now on general grounds rather than that specific
+    fear -- this call is forensic (see above), and a diagnostic able to abort
+    the operation it is describing is backwards, the same reasoning behind
+    `_observe_safely`. A failure here is recorded as a finding, not treated as
+    a verdict, and the sequence proceeds to the erase regardless.
 
-    ⚠ **Consequence for coverage: the end-to-end suite exercises only the
-    failure branch above.** Against `FakeBootloader`, `self.erased` is always
-    `None` when this runs, so every end-to-end test that reaches `write_image`
-    proves the graceful-failure path and nothing else. The success branch --
-    four clean reads and a `data.hex()` line -- is covered only at the unit
-    level, against `RecordingDriver`. A green end-to-end suite is evidence
-    that a failed pre-flight can't wreck a flash; it is not evidence that
-    `DFUVerify` itself works.
+    ⚠ **Coverage, corrected 2026-08-08.** `tests/fakes/fake_bootloader.py`
+    used to fail every `DFUVerify` for which nothing had been erased yet --
+    exactly the state above -- an RE-derived guess that turned out to be
+    wrong, since real pre-erase reads succeed. Every end-to-end test that
+    reached `write_image` therefore used to exercise only the failure branch
+    above, leaving the success branch (four clean reads and a `data.hex()`
+    line) covered only at the unit level, against `RecordingDriver`. Now that
+    the fake matches hardware, the end-to-end suite
+    (`tests/core/test_flash_end_to_end.py`) exercises the success branch too;
+    the unit-level test in `tests/core/test_flash.py` that sets
+    `RecordingDriver.verify_failures` is what keeps the failure branch covered
+    explicitly, rather than losing that case.
     """
     for offset in _PREFLIGHT_OFFSETS:
         if offset + _PREFLIGHT_LENGTH > image_length:
