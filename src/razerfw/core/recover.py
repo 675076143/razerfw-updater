@@ -21,15 +21,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from razerfw.core.bootloader import find_bootloader, wait_for_flashable_device, wait_for_usb_id
+from razerfw.core.bootloader import wait_for_flashable_device, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
 from razerfw.core.flash import write_image
 from razerfw.core.lock import process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.core.record import Recorder
+from razerfw.core.select import SelectionError, select_device
 from razerfw.core.version import Version
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
+from razerfw.index.resolver import is_bootloader_id
 from razerfw.index.schema import Index, IndexEntry, Trust
 from razerfw.openrazer.daemon import start_daemon, stop_daemon
 
@@ -76,6 +78,7 @@ def run_recover(
     *,
     allow_untested: bool,
     confirm: bool,
+    selector: str | None = None,
     cache_dir: Path = DEFAULT_CACHE,
     detect: Callable[[], list[DetectedDevice]] | None = None,
     open_driver: Callable[[DetectedDevice, IndexEntry], object] = _open_driver,
@@ -113,6 +116,7 @@ def run_recover(
     with lock():
         return _recover_locked(
             index, allow_untested=allow_untested, confirm=confirm,
+            selector=selector,
             cache_dir=cache_dir, detect=detect, open_driver=open_driver,
             verify_interface=verify_interface,
             download=download, extract=extract, stop=stop, start=start,
@@ -126,6 +130,7 @@ def _recover_locked(
     *,
     allow_untested: bool,
     confirm: bool,
+    selector: str | None,
     cache_dir: Path,
     detect: Callable[[], list[DetectedDevice]],
     open_driver: Callable[[DetectedDevice, IndexEntry], object],
@@ -141,11 +146,19 @@ def _recover_locked(
     progress: Callable[[int, int], None] | None,
 ) -> RecoverResult:
     """The body of `run_recover`, with the lock already held."""
-    device = find_bootloader(detect())
-    if device is None:
+    # Selection first, eligibility second, as two separate refusals: the
+    # strict rule (2+ devices always need a selector) lives in
+    # `core/select.py`, and "the chosen device must actually be in bootloader
+    # mode" stays here, where the command's own contract is enforced.
+    try:
+        device = select_device(detect(), selector)
+    except SelectionError as exc:
+        raise RecoverError(str(exc)) from exc
+    if not is_bootloader_id(device.usb_id):
         raise RecoverError(
-            "no device is in bootloader mode; `recover` only re-drives a device "
-            "that is already there and cannot put one into it"
+            f"{device.usb_id} is not in bootloader mode; `recover` only "
+            "re-drives a device that is already there and cannot put one "
+            "into it"
         )
     # Settle the flag before acting on it. Detection's usbfs sweep is
     # deliberately passive -- it opens nothing -- so a bootloader-mode device

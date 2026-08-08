@@ -157,7 +157,32 @@ def test_restarts_the_daemon_even_when_the_write_fails(tmp_path):
 
 def test_refuses_when_no_device_is_in_bootloader_mode(tmp_path):
     kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x02A2)])
-    with pytest.raises(RecoverError, match="no device"):
+    with pytest.raises(RecoverError, match="not in bootloader mode"):
+        run_recover(**kwargs)
+
+
+def test_two_devices_without_a_selector_are_refused(tmp_path):
+    """The strict rule (maintainer decision, 2026-08-08): even though only one
+    of these is in bootloader mode, an explicit selector is required."""
+    kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x110E), device(0x02A2)])
+    with pytest.raises(RecoverError, match="multiple devices"):
+        run_recover(**kwargs)
+
+
+def test_a_selector_picks_the_bootloader_among_two_devices(tmp_path):
+    kwargs, driver, _calls = harness(tmp_path, bus=[device(0x110E), device(0x02A2)])
+    kwargs["selector"] = "1532:110e"
+    result = run_recover(**kwargs)
+    assert result.flashed
+    assert driver.image() == IMAGE
+
+
+def test_a_selector_naming_an_application_mode_device_is_refused(tmp_path):
+    """Selection never substitutes for eligibility: choosing a device that is
+    not in bootloader mode is refused by name, before anything is opened."""
+    kwargs, _driver, _calls = harness(tmp_path, bus=[device(0x110E), device(0x02A2)])
+    kwargs["selector"] = "1532:02a2"
+    with pytest.raises(RecoverError, match="not in bootloader mode"):
         run_recover(**kwargs)
 
 

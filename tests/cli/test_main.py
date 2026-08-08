@@ -488,17 +488,15 @@ def test_recover_on_an_unidentifiable_bootloader_refuses_clearly(monkeypatch, ca
     --dry-run (a dry run is the default) and finds the device itself."""
     from pathlib import Path
     from razerfw.cli import main as cli
-    from razerfw.core import recover as recover_module
     from razerfw.core.device import DetectedDevice
 
     monkeypatch.setattr(
-        recover_module, "find_bootloader",
-        lambda _devices: DetectedDevice(
+        "razerfw.core.detect.detect_devices",
+        lambda: [DetectedDevice(
             0x1532, 0x110D, "Razer Bootloader", Path("/dev/hidraw6"),
             control_verified=False,
-        ),
+        )],
     )
-    monkeypatch.setattr("razerfw.core.detect.detect_devices", lambda: [])
     code = cli.main(["recover"])
     combined = "".join(capsys.readouterr())
     assert code == cli.EXIT_ATTENTION
@@ -539,6 +537,38 @@ def test_recover_passes_confirm_through(monkeypatch):
     monkeypatch.setattr("razerfw.core.recover.run_recover", fake)
     main(["recover", "--confirm-flash"])
     assert called[0]["confirm"] is True
+
+
+def test_recover_threads_the_selector_through(monkeypatch):
+    from razerfw.cli.main import main
+
+    called = []
+
+    class R:
+        flashed = False
+        message = "dry run"
+        record_path = None
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover",
+                        lambda **kw: called.append(kw) or R())
+    main(["recover", "1532:110e"])
+    assert called and called[0]["selector"] == "1532:110e"
+
+
+def test_recover_without_a_selector_passes_none(monkeypatch):
+    from razerfw.cli.main import main
+
+    called = []
+
+    class R:
+        flashed = False
+        message = "dry run"
+        record_path = None
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover",
+                        lambda **kw: called.append(kw) or R())
+    main(["recover"])
+    assert called and called[0]["selector"] is None
 
 
 def test_recover_reports_a_refusal_without_a_traceback(monkeypatch, capsys):

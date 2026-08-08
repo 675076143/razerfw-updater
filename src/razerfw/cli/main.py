@@ -240,6 +240,7 @@ def _recover(args) -> int:
             index=index,
             allow_untested=args.allow_untested,
             confirm=args.confirm_flash,
+            selector=args.selector,
             progress=_progress_printer() if args.confirm_flash else None,
         )
     except (recover_module.RecoverError, LockError) as exc:
@@ -409,12 +410,16 @@ def main(argv: list[str] | None = None) -> int:
     update_parser.add_argument("--allow-untested", action="store_true",
                                help="permit an 'untested' index entry")
 
-    # `recover` takes no selector -- it finds the bootloader-mode device itself,
-    # because a stranded device does not answer the queries a selector would be
-    # matched against.
+    # `recover` selects like every other device-touching command (strict rule:
+    # 2+ detected devices need an explicit selector), but selection never
+    # substitutes for its own contract -- the chosen device must already be in
+    # bootloader mode, checked in `run_recover`. A stranded device answers no
+    # version queries, which is why the selector matches ids and node paths,
+    # never anything read off the device.
     recover_parser = subparsers.add_parser(
         "recover", help="re-drive a flash on a device already in bootloader mode"
     )
+    recover_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     recover_parser.add_argument(
         "--confirm-flash", action="store_true",
         help="actually write firmware. Without this the command is a dry run.",
