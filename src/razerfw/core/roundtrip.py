@@ -69,7 +69,7 @@ from pathlib import Path
 
 from razerfw.core.bootloader import wait_for_bootloader, wait_for_usb_id
 from razerfw.core.device import DetectedDevice
-from razerfw.core.lock import process_lock
+from razerfw.core.lock import LockError, process_lock
 from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_blob
 from razerfw.core.record import Recorder
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
@@ -252,6 +252,20 @@ def run_roundtrip(
     second terminal could act at all. `None` (the default) means no pause,
     and that default must never change -- every existing caller and test
     depends on the round-trip running start to finish uninterrupted.
+
+    ⚠ **The lock is released for the pause window and best-effort
+    re-acquired afterwards -- but only when `pause is not None`.** The lock
+    exists to stop a second razerfw process touching a device mid-sequence,
+    which is exactly backwards during the pause: the whole point is a second
+    terminal's `recover --allow-untested` touching this same device while
+    this process sits idle. Holding the lock through the pause (as shipped
+    in 1c5b592) makes that rehearsal impossible -- found on hardware, at the
+    cost of a real bootloader entry that produced nothing (2026-08-08).
+    Re-acquisition is deliberately best-effort and never gates `DFUExit`
+    (see `_roundtrip_locked`): a stuck or refused re-acquire must fall
+    straight through to the exit, or this becomes a device-stranding trap
+    by a different route than the one the Ctrl-C handling was built to
+    avoid.
     """
     if detect is None:  # pragma: no cover - the real detector needs a bus
         from razerfw.core.detect import detect_devices
@@ -262,7 +276,15 @@ def run_roundtrip(
 
         read_version = read_version_over_hidraw
 
-    with lock():
+    # A single-element list, not a plain variable, so `_roundtrip_locked` can
+    # swap its contents from inside the pause window (release for the pause,
+    # best-effort re-acquire after) and this `finally` still releases
+    # whatever is actually held when the round-trip ends -- the original
+    # lock, a freshly re-acquired one, or nothing at all if the pause was
+    # never taken or re-acquisition failed.
+    held = [lock()]
+    held[0].__enter__()
+    try:
         return _roundtrip_locked(
             index, confirm=confirm, cache_dir=cache_dir, record_path=record_path,
             detect=detect, read_version=read_version, enter=enter,
@@ -271,7 +293,11 @@ def run_roundtrip(
             wait_bootloader=wait_bootloader,
             wait_application=wait_application, download=download, extract=extract,
             stop=stop, start=start, hidraw_root=hidraw_root, monotonic=monotonic,
+            lock=lock, held=held,
         )
+    finally:
+        if held[0] is not None:
+            held[0].__exit__(None, None, None)
 
 
 def _roundtrip_locked(
@@ -295,8 +321,17 @@ def _roundtrip_locked(
     start,
     hidraw_root: Path,
     monotonic,
+    lock,
+    held: list,
 ) -> RoundTripResult:
-    """The body, with the lock held."""
+    """The body, with the lock held.
+
+    `lock` and `held` exist only for the pause window: `held[0]` is
+    `run_roundtrip`'s currently-held lock context manager (or `None`), and
+    `lock` is the factory to get a fresh one from. Nothing outside the
+    `pause is not None` branch touches either -- the rest of this function
+    behaves exactly as it did before the pause existed.
+    """
     # --- Preconditions. Every one of these is a hard refusal. ---
 
     device = next((d for d in detect() if d.usb_id == ROUNDTRIP_USB_ID), None)
@@ -450,6 +485,25 @@ def _roundtrip_locked(
                 "left idle (watchdog vs. internal key-scan, unresolved). "
                 "Press Enter, or Ctrl-C, to release the pause and send DFUExit."
             )
+
+            # The lock exists to stop a second razerfw process touching this
+            # device mid-sequence -- which is exactly backwards right now:
+            # the pause exists *so that* a second terminal's
+            # `recover --allow-untested` can touch this same device while
+            # this process sits idle. Holding the lock through the pause (as
+            # shipped in 1c5b592) makes that rehearsal impossible -- found on
+            # hardware, at the cost of a real bootloader entry that produced
+            # nothing. Released here, after the operator has been told to
+            # act and before `pause()` blocks, so the second terminal has a
+            # free lock the moment it is told to try.
+            record.note(
+                "releasing the process lock for the pause window -- this "
+                "process is deliberately idle until the pause ends, so it "
+                "has no business holding a lock a second terminal needs"
+            )
+            held[0].__exit__(None, None, None)
+            held[0] = None
+
             pause_started = monotonic()
             # `pause()` can end three ways and all three must fall through to
             # `DFUExit` below -- that is the entire safety argument for this
@@ -488,6 +542,31 @@ def _roundtrip_locked(
                 outcome = "stdin closed (EOFError), no pause available -- proceeding to DFUExit"
             pause_duration = monotonic() - pause_started
             record.note(f"pause ended after {pause_duration:.3f}s: {outcome}")
+
+            # Best-effort re-acquisition. `process_lock` is already
+            # `LOCK_EX | LOCK_NB` and fails closed by raising `LockError`
+            # (never blocks), so this cannot hang -- but even so, it must
+            # NEVER gate what follows. If a second terminal is still mid
+            # `recover --allow-untested` (a dry run; it takes and releases
+            # the lock itself) the re-acquire is *expected* to fail here,
+            # and `DFUExit` still has to go out on schedule regardless. A
+            # `held[0] is None` for the rest of this function's lifetime
+            # just means nobody re-locked it -- not a reason to strand the
+            # device a second way after the Ctrl-C handling above was
+            # written specifically to avoid the first one.
+            try:
+                candidate = lock()
+                candidate.__enter__()
+            except LockError as exc:
+                record.note(
+                    f"lock NOT re-acquired after the pause ({exc}); "
+                    "proceeding to DFUExit regardless -- a free lock during "
+                    "the pause is the whole point, so a second process "
+                    "still holding it here is expected, not an error"
+                )
+            else:
+                held[0] = candidate
+                record.note("lock re-acquired after the pause")
 
         record.note("sending DFUExit (0x10/0x05)")
         exit_reply = driver.exit_bootloader()

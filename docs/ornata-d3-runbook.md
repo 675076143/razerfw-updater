@@ -5,9 +5,15 @@
 `DFUErase`/`DFUProgram`/`DFUVerify` all wire-confirmed for the first time,
 zero retries, device now reads `2.01.00`. Full account:
 `docs/hardware-notes.md`, "The first flash". **Before reusing this runbook
-for a different flash — this device again, or another one — read the
-correction to Step 2 below first**: it describes a rehearsal that does not
-work as written, and that was true on this run too.
+for a different flash — this device again, or another one — read Step 2
+below**: it shipped broken twice in a row on this exact device. First
+`--pause-in-bootloader` didn't exist at all; then, once it did, it held the
+process lock for the whole pause, so the second terminal's `recover
+--allow-untested` always found the lock held and refused before touching
+the device — spending a real bootloader entry for nothing. **Both are now
+fixed** (2026-08-08): the lock is released for the pause window and
+best-effort re-acquired afterwards. Step 2 reflects the current, working
+behaviour.
 
 This was the first real firmware write in this project's history. Read the
 whole thing before you start the next one; most of it is about telling *slow*
@@ -106,15 +112,46 @@ rehearsal working.
 
 ## Step 2 — rehearse the net
 
-**`--pause-in-bootloader` now exists** (added 2026-08-08, after the flash this
-runbook otherwise records) and this step works as written. It was previously
-broken — `roundtrip --confirm-bootloader-entry` used to enter, identify and
-exit in a single uninterruptible call, so by the time a second terminal could
-run `recover` the device had already left `1532:110e`; the maintainer's
-attempt at exactly that returned *"no device is in bootloader mode."* The flag
-adds a real window: enter → identify → **wait for you** → exit. `DFUExit`
-always runs eventually — there is no way to make this leave the device in the
+**This step works as written now (fixed 2026-08-08, twice).** First,
+`--pause-in-bootloader` didn't exist at all — `roundtrip
+--confirm-bootloader-entry` used to enter, identify and exit in a single
+uninterruptible call, so by the time a second terminal could run `recover`
+the device had already left `1532:110e`; the maintainer's attempt at exactly
+that returned *"no device is in bootloader mode."* Adding the flag fixed
+that: enter → identify → **wait for you** → exit, with `DFUExit` always
+running eventually — there is no way to make this leave the device in the
 bootloader on purpose.
+
+Then, the very next time the flag was actually used, it turned out to hold
+`roundtrip`'s process lock for the entire pause — so terminal 2's `recover
+--allow-untested` found `/run/lock/razerfw.lock` already held and refused
+*before it ever touched the device*, spending a real bootloader entry for
+nothing. The lock and the pause were built in direct opposition: the lock
+exists to stop a second razerfw process touching a device mid-sequence, and
+the pause exists *so that* a second process touches this same device while
+the first sits idle.
+
+**Fixed**: `roundtrip` now releases the lock right after printing the
+`PAUSED` message and before it blocks, and makes one non-blocking,
+best-effort attempt to take it back after the pause ends — an attempt that
+never delays or gates `DFUExit`. You will see this in the log (and on
+screen, live) as two extra lines around the pause:
+
+```
+releasing the process lock for the pause window -- ...
+...
+pause ended after N.NNNs: released by the operator
+lock re-acquired after the pause
+```
+
+⚠ **If terminal 2's `recover --allow-untested` reports the lock held, that
+is a real finding, not expected noise** — it should only happen if you run
+it *before* terminal 1 prints `PAUSED`, or *after* you have already released
+the pause in terminal 1. Anywhere in between, the lock is free. The reverse
+case — terminal 1 failing to get the lock back — is silent by design: it
+just logs `lock NOT re-acquired after the pause` and sends `DFUExit` anyway,
+because gating the exit on winning the lock back is exactly the kind of
+stranding bug this flag exists to avoid.
 
 ⚠ This still spends a real bootloader entry, same as the plain round-trip.
 Only do this if you have not already decided to go straight to Step 3 (which
@@ -330,6 +367,6 @@ answer whether a device that fails *mid-program* still answers `identify` —
 nothing failed, so there was nothing to observe.
 
 **For the next flash, on this device or another:** re-read "What you are
-actually betting" above with the new device in mind, and remember Step 2 is
-still broken as written — the accept-path can only be rehearsed by using the
-flasher for real.
+actually betting" above with the new device in mind. Step 2 now works as
+written (see the lock note in that section) — the accept-path no longer
+requires using the flasher for real just to rehearse it.

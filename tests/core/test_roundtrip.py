@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from razerfw.core.device import DetectedDevice
-from razerfw.core.lock import process_lock
+from razerfw.core.lock import LockHeld, process_lock
 from razerfw.core.roundtrip import ROUNDTRIP_USB_ID, RoundTripError, run_roundtrip
 from razerfw.core.version import Version
 from razerfw.index.schema import Index
@@ -602,6 +602,153 @@ def test_default_pause_implementation_blocks_on_stdin(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *a: calls.append(a) or "")
     _pause_for_operator()
     assert calls
+
+
+# --- the lock must not gate the pause, and must never gate DFUExit ---
+#
+# `--pause-in-bootloader` exists so a second terminal can run
+# `recover --allow-untested` while this process idles in the bootloader.
+# Shipped in 1c5b592, `run_roundtrip` held the process lock for that entire
+# idle window, so the second terminal always found the lock taken and
+# refused before ever touching the device -- found on hardware, at the cost
+# of a real bootloader entry that produced nothing (2026-08-08). The lock
+# must be released for the pause and best-effort re-acquired afterwards,
+# and re-acquisition must never gate `DFUExit`.
+
+
+class RecordingLock:
+    """A lock double that proves *ordering* (release before pause,
+    re-acquire after) rather than excluding anything. `events` is shared
+    with whatever else records into the same list, so assertions can
+    interleave lock and pause events. `fail_calls` is a set of 1-based call
+    indices on which `__enter__` raises `LockHeld`, simulating a second
+    process still holding the real lock."""
+
+    def __init__(self, events, fail_calls=frozenset()):
+        self.events = events
+        self.fail_calls = fail_calls
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return _RecordingCM(self.events, self.calls, fail=self.calls in self.fail_calls)
+
+
+class _RecordingCM:
+    def __init__(self, events, index, fail):
+        self.events = events
+        self.index = index
+        self.fail = fail
+
+    def __enter__(self):
+        if self.fail:
+            self.events.append(f"enter-{self.index}-refused")
+            raise LockHeld(f"fake lock held (call {self.index})")
+        self.events.append(f"enter-{self.index}")
+        return self
+
+    def __exit__(self, *exc_info):
+        self.events.append(f"exit-{self.index}")
+        return False
+
+
+def test_lock_is_released_before_pause_is_called(tmp_path):
+    events = []
+    lock = RecordingLock(events)
+
+    def pause():
+        events.append("pause")
+
+    kwargs, _state = harness(tmp_path, pause=pause, lock=lock)
+    run_roundtrip(**kwargs)
+
+    assert events.index("exit-1") < events.index("pause"), events
+
+
+def test_a_second_acquisition_succeeds_while_the_pause_is_in_progress(tmp_path):
+    """The actual user-visible bug, tested directly rather than only via the
+    release call: a second terminal's `recover --allow-untested` must be
+    able to take the *real* lock during the pause window."""
+    lock_path = tmp_path / "razerfw.lock"
+    second_terminal_succeeded = []
+
+    def pause():
+        with process_lock(lock_path):
+            second_terminal_succeeded.append(True)
+
+    kwargs, _state = harness(tmp_path, pause=pause, lock=lambda: process_lock(lock_path))
+    run_roundtrip(**kwargs)
+
+    assert second_terminal_succeeded == [True]
+
+
+def test_dfuexit_still_sent_when_reacquisition_after_the_pause_fails(tmp_path):
+    """The stranding guard. Re-acquiring the lock must never gate `DFUExit`
+    -- if this test is ever deleted or weakened, the flag can strand a
+    device exactly the way the Ctrl-C handling was written to avoid."""
+    events = []
+    lock = RecordingLock(events, fail_calls={2})
+
+    def pause():
+        events.append("pause")
+
+    driver = FakeBootloaderDriver()
+    kwargs, _state = harness(tmp_path, pause=pause, lock=lock, driver=driver)
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert driver.exited
+    log = (tmp_path / "obs.md").read_text()
+    assert "NOT re-acquired" in log
+
+
+def test_dfuexit_still_sent_when_pause_interrupts_and_reacquisition_fails(tmp_path):
+    """Both failure modes together -- a panicking operator's Ctrl-C plus a
+    second process that is still holding the lock when this one tries to
+    take it back. That combination is what an operator plus a stuck second
+    process actually produces."""
+    events = []
+    lock = RecordingLock(events, fail_calls={2})
+
+    def pause():
+        raise KeyboardInterrupt
+
+    driver = FakeBootloaderDriver()
+    kwargs, _state = harness(tmp_path, pause=pause, lock=lock, driver=driver)
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert driver.exited
+    log = (tmp_path / "obs.md").read_text()
+    assert "interrupted" in log.lower()
+    assert "NOT re-acquired" in log
+
+
+def test_with_no_pause_the_lock_is_acquired_once_and_never_released_early(tmp_path):
+    """No behaviour change at all for the plain round-trip: one acquisition,
+    one release, at the top and bottom respectively."""
+    events = []
+    lock = RecordingLock(events)
+
+    kwargs, _state = harness(tmp_path, lock=lock)
+    result = run_roundtrip(**kwargs)
+
+    assert result.entered and result.returned
+    assert lock.calls == 1
+    assert events == ["enter-1", "exit-1"]
+
+
+def test_lock_release_and_reacquire_are_both_recorded(tmp_path):
+    """An operator reading the log after the fact needs to know whether a
+    second terminal's lock message was expected."""
+    def pause():
+        pass
+
+    kwargs, _state = harness(tmp_path, pause=pause)
+    run_roundtrip(**kwargs)
+    log = (tmp_path / "obs.md").read_text()
+    assert "lock" in log.lower() and "released" in log.lower()
+    assert "re-acquired" in log.lower()
 
 
 def test_the_defaults_delegate_to_core_access(tmp_path):
