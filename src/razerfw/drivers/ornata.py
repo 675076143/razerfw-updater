@@ -22,6 +22,7 @@ sending it to any device until the maintainer says otherwise.
 
 from __future__ import annotations
 
+from razerfw.core.version import Version
 from razerfw.drivers.base import DriverError
 from razerfw.drivers.standard import StandardDriver
 from razerfw.transport.base import TransportError
@@ -41,6 +42,16 @@ COMMAND_ID_IDENTIFY = 0x80
 #: device answers before it is in the bootloader.
 COMMAND_CLASS_APPLICATION = 0x00
 COMMAND_ID_ENTER_BOOTLOADER = 0x04
+
+#: `GetFWVersion` -- Razer's own keyboard updater's version read for devtype 2,
+#: also application-class. Probed read-only on this exact device, 2026-08-07,
+#: 60/60 deterministic (`tools/ornata_version_probe.py`): it returns 8 argument
+#: bytes where `StandardDriver`'s `0x81` returns 2, and `arguments[0:2]` are
+#: byte-identical between the two -- same field, with the patch byte `0x81`
+#: drops. The updater renders `arguments[0..2]` as zero-padded `M.NN.PP`,
+#: exactly the index's format.
+COMMAND_ID_READ_VERSION = 0x87
+_READ_VERSION_DATA_SIZE = 8
 
 #: ⚠ **The single most dangerous byte in razerfw.** It is a module constant, and
 #: `enter_bootloader` takes no parameter, on purpose: OpenRazer's
@@ -151,6 +162,75 @@ def _echoes_request(response: RazerReport, command_id: int) -> bool:
 class OrnataDriver(StandardDriver):
     #: Vendor `delaytime` for the DFU commands, in seconds (2 ms).
     _DFU_DELAY_S = 0.002
+
+    def read_version(self) -> Version:
+        """Read the version with `GetFWVersion` (`0x87`), not the base class's
+        OpenRazer-compatible `0x81`.
+
+        Overridden here rather than on `StandardDriver` because `0x87` has only
+        been observed on this device family -- inventing it elsewhere is exactly
+        what this project doesn't do. Rendering all three bytes (`M.NN.PP`) is
+        what lets `check` show `2.01.00` instead of `2.0`, and it is genuinely
+        more precise: two devices differing only in the patch byte both read as
+        `2.0` through `0x81` and would silently compare equal.
+
+        Validation mirrors `StandardDriver.read_version` -- status, command
+        echo, and a floor on `data_size` -- with the floor raised from 2 to 3,
+        so a short or zero-padded ACK still cannot read as a plausible version.
+        """
+        request = RazerReport(
+            command_class=COMMAND_CLASS_APPLICATION,
+            command_id=COMMAND_ID_READ_VERSION,
+            data_size=_READ_VERSION_DATA_SIZE,
+            # This is a version *read*, like the base class's 0x81 -- not a
+            # flash command -- so it carries the index's read transaction id
+            # (self.transaction_id), not DFU_TRANSACTION_ID (0x00), which that
+            # constant's own comment reserves for the flash path. The probe
+            # found this firmware ignores the transaction id on reads (0x87
+            # answered identically at 0x00 and 0xff), so either byte works on
+            # the wire; this one keeps the read path consistent about which id
+            # means what.
+            transaction_id=self.transaction_id,
+        )
+        try:
+            self.transport.send_feature_report(request.pack())
+            self._sleep(self._DELAY_S)
+            raw = self.transport.get_feature_report()
+        except TransportError as exc:
+            raise DriverError(str(exc)) from exc
+
+        try:
+            response = RazerReport.unpack(raw)
+        except ValueError as exc:
+            raise DriverError(str(exc)) from exc
+
+        if response.status != _STATUS_SUCCESSFUL:
+            raise DriverError(
+                f"device returned status {response.status:#04x} "
+                f"({describe_status(response.status)}), "
+                f"expected {_STATUS_SUCCESSFUL:#04x}"
+            )
+        if (response.command_class, response.command_id) != (
+            COMMAND_CLASS_APPLICATION,
+            COMMAND_ID_READ_VERSION,
+        ):
+            raise DriverError(
+                "response does not echo the request command "
+                f"({response.command_class:#04x}/{response.command_id:#04x})"
+            )
+        # Raised from 2 (the base class's floor) to 3: an ACK carrying no real
+        # payload must not read as a plausible three-part version any more than
+        # a two-part one.
+        if response.data_size < 3:
+            raise DriverError(f"response carried {response.data_size} argument bytes, need 3")
+
+        major, minor, patch = response.arguments[0], response.arguments[1], response.arguments[2]
+        parsed = Version.parse(f"{major}.{minor:02d}.{patch:02d}")
+        if parsed is None:
+            # Unreachable: three ints always parse this way. Kept for symmetry
+            # with the base class -- see its comment.
+            raise DriverError(f"could not parse version from bytes {major}, {minor}, {patch}")
+        return parsed
 
     def _poll_slots(self, poll_attempts: int, deadline: float | None):
         """Yield once per poll, bounded by an attempt count or a wall clock.

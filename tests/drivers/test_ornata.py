@@ -10,7 +10,7 @@ spec for why that distinction matters.
 import pytest
 
 from razerfw.drivers.base import DriverError
-from razerfw.drivers.ornata import COMMAND_ID_IDENTIFY, OrnataDriver
+from razerfw.drivers.ornata import COMMAND_ID_IDENTIFY, COMMAND_ID_READ_VERSION, OrnataDriver
 from razerfw.transport.base import FakeTransport
 from razerfw.transport.report import RazerReport
 
@@ -79,6 +79,66 @@ def driver(transport):
 def only_sent(transport):
     assert len(transport.sent) == 1, f"expected one report, got {len(transport.sent)}"
     return RazerReport.unpack(transport.sent[0])
+
+
+# --- read_version: class 0x00 / id 0x87 / data_size 8, all three bytes shown --
+#
+# Probed read-only on this exact device, 2026-08-07, 60/60 deterministic
+# (tools/ornata_version_probe.py). Overrides StandardDriver's 0x81, which this
+# family also answers but which drops the patch byte.
+
+
+def version_reply(major, minor, patch, *, status=0x02):
+    """`arguments[0..2]` is `M.NN.PP`; the rest of the 8 declared bytes are
+    unused by anything we read."""
+    arguments = bytes([major, minor, patch]) + bytes(5)
+    return reply(
+        COMMAND_ID_READ_VERSION, command_class=0x00, arguments=arguments,
+        data_size=8, status=status,
+    )
+
+
+def test_read_version_sends_0x87_not_0x81():
+    transport = FakeTransport(responses=[version_reply(2, 1, 0)])
+    driver(transport).read_version()
+    sent = only_sent(transport)
+    assert (sent.command_class, sent.command_id, sent.data_size) == (0x00, 0x87, 8)
+
+
+def test_read_version_renders_all_three_bytes_zero_padded():
+    """This is the whole point of the override: `0x81` would render this same
+    device as `2.1`, blind to the patch byte. `M.NN.PP` is also the index's own
+    format, so `check` can show `2.01.00` directly."""
+    transport = FakeTransport(responses=[version_reply(2, 1, 0)])
+    version = driver(transport).read_version()
+    assert str(version) == "2.01.00"
+
+
+def test_read_version_rejects_a_short_response():
+    """The data_size guard is raised from 2 to 3 here: a zero-padded ACK
+    carrying only two argument bytes must not read as a plausible version any
+    more than one carrying none would."""
+    transport = FakeTransport(responses=[
+        reply(COMMAND_ID_READ_VERSION, command_class=0x00,
+              arguments=bytes([2, 1]), data_size=2, status=0x02)
+    ])
+    with pytest.raises(DriverError, match="need 3"):
+        driver(transport).read_version()
+
+
+def test_read_version_rejects_a_failure_status():
+    transport = FakeTransport(responses=[version_reply(2, 1, 0, status=0x03)])
+    with pytest.raises(DriverError, match="0x03"):
+        driver(transport).read_version()
+
+
+def test_read_version_uses_the_index_transaction_id_not_the_dfu_one():
+    """This is a read, like the base class's 0x81 -- not a flash command -- so
+    it must carry the index's transaction id, not the DFU path's hardcoded
+    0x00 (see DFU_TRANSACTION_ID's own comment)."""
+    transport = FakeTransport(responses=[version_reply(2, 1, 0)])
+    OrnataDriver(transport, transaction_id=0xFF, sleep=lambda _s: None).read_version()
+    assert only_sent(transport).transaction_id == 0xFF
 
 
 # --- DFUErase: class 0x10 / id 0x01 / data_size 8 / start BE32, end BE32 ---
