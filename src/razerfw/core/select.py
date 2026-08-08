@@ -48,14 +48,15 @@ def _node_of(device: DetectedDevice) -> str:
     return str(node) if node is not None else "unreachable"
 
 
-def _spellings(device: DetectedDevice) -> set[str]:
-    forms = {device.usb_id}
-    if device.hidraw_path is not None:
-        forms.add(str(device.hidraw_path))
+def _matches(device: DetectedDevice, selector: str) -> bool:
+    """USB ids compare case-insensitively (they always render lowercase);
+    node paths compare exactly."""
+    if selector.lower() == device.usb_id:
+        return True
+    if device.hidraw_path is not None and selector == str(device.hidraw_path):
+        return True
     node = getattr(device.usbfs, "node", None)
-    if node is not None:
-        forms.add(str(node))
-    return forms
+    return node is not None and selector == str(node)
 
 
 def _listing(devices: list[DetectedDevice]) -> str:
@@ -81,9 +82,12 @@ def select_device(
             + _listing(devices)
         )
 
-    matches = [d for d in devices if selector in _spellings(d)]
+    matches = [d for d in devices if _matches(d, selector)]
     if not matches:
-        raise SelectionError(f"no connected device matches {selector!r}")
+        raise SelectionError(
+            f"no connected device matches {selector!r}; connected:\n"
+            + _listing(devices)
+        )
     if len(matches) > 1:
         raise SelectionError(
             f"{selector!r} matches {len(matches)} devices; use the device "

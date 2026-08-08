@@ -434,6 +434,43 @@ class _FakeUpdateResult:
     record_path = None
 
 
+def test_update_with_two_devices_and_no_selector_lists_the_candidates(monkeypatch, capsys):
+    """The strict rule, surfaced by the CLI: the refusal must list every
+    candidate in a copy-pasteable form, via core/select.py's single wording."""
+    from pathlib import Path
+    from razerfw.cli import main as cli
+    from razerfw.core.device import DetectedDevice
+
+    monkeypatch.setattr(cli, "detect_devices", lambda: [
+        DetectedDevice(0x1532, 0x02A2, "Razer Ornata V3 X", Path("/dev/hidraw9")),
+        DetectedDevice(0x1532, 0x0577, "BlackShark V3 Pro", Path("/dev/hidraw6")),
+    ])
+    code = cli.main(["update"])
+    err = capsys.readouterr().err
+    assert code == cli.EXIT_ERROR
+    assert "1532:02a2" in err and "1532:0577" in err
+    assert "/dev/hidraw6" in err
+
+
+def test_update_with_a_selector_picks_among_two_devices(monkeypatch):
+    from pathlib import Path
+    from razerfw.cli import main as cli
+    from razerfw.core.device import DetectedDevice
+
+    monkeypatch.setattr(cli, "detect_devices", lambda: [
+        DetectedDevice(0x1532, 0x02A2, "Razer Ornata V3 X", Path("/dev/hidraw9"),
+                       control_verified=True),
+        DetectedDevice(0x1532, 0x0577, "BlackShark V3 Pro", Path("/dev/hidraw6")),
+    ])
+    monkeypatch.setattr("razerfw.openrazer.sysfs.battery_from_sysfs", lambda _d: None)
+    seen = []
+    monkeypatch.setattr("razerfw.core.update.run_update",
+                        lambda index, device, entry, **kw: seen.append(device) or _FakeUpdateResult())
+    code = cli.main(["update", "1532:02a2"])
+    assert code == cli.EXIT_OK
+    assert seen and seen[0].usb_id == "1532:02a2"
+
+
 def test_recover_on_an_unidentifiable_bootloader_refuses_clearly(monkeypatch, capsys):
     """A bootloader-mode device whose control interface was only guessed must be
     refused with a reason, not the misleading 'no firmware known' that plain

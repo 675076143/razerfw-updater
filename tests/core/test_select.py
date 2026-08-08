@@ -97,3 +97,33 @@ def test_an_unreachable_device_is_listed_as_such():
     with pytest.raises(SelectionError) as exc:
         select_device(devices, None)
     assert "unreachable" in str(exc.value)
+
+
+def test_usb_id_selector_is_case_insensitive():
+    """USB ids always render lowercase; an operator typing 02A2 should not
+    hit a dead end over case."""
+    target = dev(0x02A2)
+    other = dev(0x0577, hidraw="/dev/hidraw6")
+    assert select_device([other, target], "1532:02A2") is target
+
+
+def test_no_match_error_lists_what_is_connected():
+    """A dead-end selector still gets the copy-pasteable listing the other
+    error paths give."""
+    with pytest.raises(SelectionError, match="1532:02a2"):
+        select_device([dev(0x02A2)], "1532:9999")
+
+
+def test_the_usbfs_node_attribute_matches_the_real_transport_type():
+    """The SimpleNamespace fakes above pin behavior; this pins the attribute
+    NAME against the real UsbfsDevice, so a rename there cannot silently
+    degrade usbfs-path selection into 'no match'."""
+    from razerfw.transport.usbfs import UsbfsDevice
+
+    real = UsbfsDevice(usb_id="1532:110e", node=Path("/dev/bus/usb/001/013"), interface=0)
+    target = DetectedDevice(
+        vendor_id=0x1532, product_id=0x110E, name="Razer bootloader",
+        hidraw_path=None, usbfs=real,
+    )
+    other = dev(0x0577, hidraw="/dev/hidraw6")
+    assert select_device([target, other], "/dev/bus/usb/001/013") is target

@@ -20,6 +20,7 @@ from importlib.resources import files
 
 from razerfw.core.detect import detect_devices
 from razerfw.core.lock import LockError
+from razerfw.core.select import SELECTOR_FORMS, SelectionError, select_device
 from razerfw.core.session import CheckResult, Status, run_check
 from razerfw.index.schema import Index, IndexError_
 
@@ -87,22 +88,6 @@ def _check() -> int:
     return EXIT_OK
 
 
-def _select_device(selector, devices):
-    """Pick one device by USB id or hidraw path. Returns None (after printing an
-    error to stderr) if the selector is ambiguous or matches nothing, so callers
-    keep the int-return exit-code contract."""
-    if selector is None:
-        if len(devices) == 1:
-            return devices[0]
-        print("error: multiple devices present; pass a USB id or /dev/hidrawN", file=sys.stderr)
-        return None
-    for device in devices:
-        if selector in (device.usb_id, str(device.hidraw_path)):
-            return device
-    print(f"error: no connected device matches {selector!r}", file=sys.stderr)
-    return None
-
-
 def _extract(selector: str | None) -> int:
     from razerfw.core.session import run_extract
     from razerfw.index.resolver import resolve
@@ -112,8 +97,10 @@ def _extract(selector: str | None) -> int:
     if not devices:
         print("No Razer devices found.")
         return EXIT_NO_DEVICES
-    device = _select_device(selector, devices)
-    if device is None:
+    try:
+        device = select_device(devices, selector)
+    except SelectionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     entry = resolve(index, device)
     if entry is None or entry.latest is None:
@@ -171,8 +158,10 @@ def _update(args) -> int:
     if not devices:
         print("No Razer devices found.")
         return EXIT_NO_DEVICES
-    device = _select_device(args.selector, devices)
-    if device is None:
+    try:
+        device = select_device(devices, args.selector)
+    except SelectionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
     # Checked here as well as in run_update, because a bootloader-mode device
@@ -390,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     extract_parser = subparsers.add_parser(
         "extract", help="download and unpack a device's firmware blob (no device I/O)"
     )
-    extract_parser.add_argument("selector", nargs="?", help="USB id (1532:0576) or /dev/hidrawN")
+    extract_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
 
     # Both write commands take `--confirm-flash`, not `--dry-run`: a dry run is
     # the default and writing is the thing you have to ask for, so that no
@@ -410,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     update_parser = subparsers.add_parser(
         "update", help="enter the bootloader and flash a device's firmware"
     )
-    update_parser.add_argument("selector", nargs="?", help="USB id or /dev/hidrawN")
+    update_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
     update_parser.add_argument(
         "--confirm-flash", action="store_true",
         help="actually write firmware. Without this the command is a dry run.",
