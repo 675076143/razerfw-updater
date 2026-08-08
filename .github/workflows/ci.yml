@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e . pytest
+      # NOTE: the blob oracle (tests/fetch/test_shipped_index_hashes.py) skips
+      # without ~/.cache/razerfw, so green CI does NOT cover it. Deliberate:
+      # it needs Razer's updaters, which are never committed (constraint 1).
+      - run: pytest
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install --upgrade build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
