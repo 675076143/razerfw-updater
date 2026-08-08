@@ -233,6 +233,26 @@ def test_a_selector_naming_a_non_expendable_device_is_refused(tmp_path):
     assert state["entered"] == 0
 
 
+@pytest.mark.parametrize("selector", [None, "1532:110e"])
+def test_refuses_a_device_already_in_bootloader_mode(tmp_path, selector):
+    """A bootloader-mode Ornata IS the expendable device, merely mid-recovery
+    -- exactly the id an operator would copy out of a multiple-devices
+    listing at incident time. It must be refused as "already in bootloader
+    mode", not as "not declared expendable", which would read as the wrong
+    refusal for the right device."""
+    kwargs, state = harness(tmp_path, bus=[device(0x110E)], selector=selector)
+    with pytest.raises(RoundTripError, match="already in bootloader mode"):
+        run_roundtrip(**kwargs)
+    assert state["entered"] == 0
+
+
+def test_refuses_when_no_devices_are_on_the_bus(tmp_path):
+    kwargs, state = harness(tmp_path, bus=[])
+    with pytest.raises(RoundTripError, match="no Razer devices found"):
+        run_roundtrip(**kwargs)
+    assert state["entered"] == 0
+
+
 def test_refuses_an_unverified_control_interface(tmp_path):
     kwargs, state = harness(tmp_path, bus=[device(0x02A2, verified=False)])
     with pytest.raises(RoundTripError, match="control interface"):

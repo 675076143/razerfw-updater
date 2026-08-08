@@ -225,6 +225,9 @@ def _pause_for_operator() -> None:
     would let this function silently absorb the exception before the call
     site's test coverage ever sees it.
     """
+    # The `1532:110e` below is the Ornata's own bootloader PID (index
+    # `bootloader_usb_id`) -- a future family with a different bootloader PID
+    # must not reuse this banner verbatim.
     input(
         "\n>>> Paused in the bootloader. In another terminal, run:\n"
         "        sudo .venv/bin/razerfw recover 1532:110e --allow-untested\n"
@@ -442,13 +445,23 @@ def _roundtrip_locked(
         device = select_device(detect(), selector)
     except SelectionError as exc:
         raise RoundTripError(str(exc)) from exc
+    # Checked before the allowlist below, not after: a bootloader-mode Ornata
+    # IS the expendable device, merely mid-recovery, and an operator copying
+    # its id straight out of a multiple-devices listing at incident time must
+    # not be told it "is not declared expendable" -- that reads as refusing
+    # the wrong device when it is actually refusing the right one for the
+    # right reason.
+    if is_bootloader_id(device.usb_id):
+        raise RoundTripError(
+            f"{device.usb_id} is already in bootloader mode; run "
+            f"`razerfw recover {device.usb_id}` -- the round-trip cannot "
+            "enter a bootloader from a bootloader."
+        )
     if device.usb_id != ROUNDTRIP_USB_ID:
         raise RoundTripError(
             f"{device.usb_id} is not declared expendable; the round-trip may "
             f"only target {ROUNDTRIP_USB_ID}."
         )
-    if is_bootloader_id(device.usb_id):  # pragma: no cover - contradicts the match above
-        raise RoundTripError("that device is already in bootloader mode; run `razerfw recover`")
     if not device.control_verified:
         raise RoundTripError(
             f"{device.usb_id}: the control interface was guessed, not identified "
