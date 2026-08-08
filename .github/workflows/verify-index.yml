@@ -1,0 +1,57 @@
+name: Verify index entries
+
+on:
+  pull_request:
+    paths:
+      - "src/razerfw/index/devices.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # Downloads a pinned updater from Razer's CDN per changed entry -- bound
+    # this so a CDN hang blocks the PR's checks list rather than the runner
+    # queue. ci.yml's jobs have no timeout because they touch no third party;
+    # this one does.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # --changed-since needs the base branch's history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"   # matches ci.yml's newest matrix entry
+      - run: sudo apt-get update && sudo apt-get install -y p7zip-full
+      - run: pip install -e .
+      - run: git fetch origin "${{ github.base_ref }}"
+      # Downloads come from Razer's own CDN, are verified against the PR's
+      # pinned hashes, and are never uploaded or cached as artifacts.
+      #
+      # A CDN flake shows up as a *download failure*, not a hash mismatch --
+      # absorbed by retrying the whole command once below. A real mismatch,
+      # or an entry that pins a dead/malformed URL, fails both attempts and
+      # still fails the job: `index verify`'s exit code is taken at face
+      # value here (0 = pass, anything else = fail) and is never loosened
+      # for any finding kind, `unavailable` included -- an UNAVAILABLE
+      # finding also covers a permanent, contributor-caused failure (a 404
+      # on a dead vendor URL, a malformed URL), and treating it as neutral
+      # would let a PR that pins a dead URL merge green.
+      #
+      # `github.base_ref` is interpolated directly into the command on both
+      # attempts, never staged through a shell variable -- an unset variable
+      # would silently become an empty ref.
+      #
+      # Only entries that differ from the base branch are checked. On a PR
+      # that reformats devices.yaml without changing any entry's content,
+      # `--changed-since` finds 0 changed entries and the job exits 0 having
+      # made zero socket calls -- do not "optimize" this flag away, that
+      # CDN-free fast path is the point of it, verified locally: `razerfw
+      # index verify --network --changed-since <unchanged ref>` prints
+      # "0 entries changed since <ref>" / "0 finding(s) in 0 entries
+      # checked" and returns in well under a second.
+      - name: Verify changed index entries against Razer's CDN
+        run: |
+          razerfw index verify --network --changed-since "origin/${{ github.base_ref }}" || \
+            razerfw index verify --network --changed-since "origin/${{ github.base_ref }}"
