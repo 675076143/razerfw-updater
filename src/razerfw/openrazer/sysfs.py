@@ -34,9 +34,15 @@ def firmware_from_sysfs(
 ) -> Version | None:
     """Return the firmware version OpenRazer's kernel driver read, or None.
 
-    None means "this source can't help" (OpenRazer absent, node unreadable, or
-    contents unparseable) — never an error to propagate.
+    None means "this source can't help" (OpenRazer absent, no hidraw node,
+    node unreadable, or contents unparseable) — never an error to propagate.
     """
+    if device.hidraw_path is None:
+        # No hidraw node at all -- Linux `usbhid` never bound the device, so it
+        # is reachable only over its raw control endpoint (see
+        # `_detect_endpointless` in core/detect.py). There is no sysfs path to
+        # even attempt; this source simply has nothing.
+        return None
     node = sysfs_root / device.hidraw_path.name / "device" / "firmware_version"
     try:
         raw = node.read_text().strip()
@@ -55,8 +61,11 @@ def battery_from_sysfs(
     """Return the battery charge as a percentage 0–100, or None if unavailable.
 
     OpenRazer's `charge_level` is a 0–255 raw value; the daemon's own client
-    scales it as round(raw / 255 * 100). Best-effort: any failure returns None.
+    scales it as round(raw / 255 * 100). Best-effort: any failure returns None,
+    including a device with no hidraw node at all (see firmware_from_sysfs).
     """
+    if device.hidraw_path is None:
+        return None
     node = sysfs_root / device.hidraw_path.name / "device" / "charge_level"
     try:
         raw = node.read_text().strip()

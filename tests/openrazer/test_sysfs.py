@@ -57,6 +57,16 @@ def test_empty_contents_returns_none(tmp_path):
     assert firmware_from_sysfs(device(), sysfs_root=tmp_path) is None
 
 
+def test_no_hidraw_node_returns_none_not_crash(tmp_path):
+    """A device with no hidraw node at all (e.g. exposed only over its control
+    endpoint -- the real BlackShark 1532:0577 on this machine) must pass, not
+    crash trying to read .name off a None hidraw_path."""
+    no_hidraw = DetectedDevice(
+        vendor_id=0x1532, product_id=0x0577, name="BlackShark", hidraw_path=None
+    )
+    assert firmware_from_sysfs(no_hidraw, sysfs_root=tmp_path) is None
+
+
 def test_undecodable_contents_returns_none_not_crash(tmp_path):
     """A node with invalid UTF-8 must pass (return None), not raise a
     UnicodeDecodeError that escapes run_check's caught set and crashes the whole
@@ -101,3 +111,8 @@ def test_battery_non_numeric_returns_none(tmp_path):
 def test_battery_out_of_range_returns_none(tmp_path):
     _make_node(tmp_path, "hidraw6", "charge_level", "999\n")
     assert battery_from_sysfs(_device(tmp_path), sysfs_root=tmp_path) is None
+
+
+def test_battery_no_hidraw_node_returns_none_not_crash(tmp_path):
+    no_hidraw = DetectedDevice(0x1532, 0x0577, "BlackShark", hidraw_path=None)
+    assert battery_from_sysfs(no_hidraw, sysfs_root=tmp_path) is None

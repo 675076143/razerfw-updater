@@ -249,6 +249,37 @@ def test_read_version_over_hidraw_wires_driver_and_transport(tmp_path, monkeypat
     assert version == Version.parse("2.5")
 
 
+def test_read_version_over_hidraw_raises_transport_error_with_no_hidraw_node(tmp_path):
+    """A device with no hidraw node at all (e.g. the real BlackShark 1532:0577 on
+    this machine, exposed only over its control endpoint) must raise
+    TransportError -- which run_check already catches and turns into an
+    UNREADABLE row -- rather than crashing with a bare TypeError from
+    os.open(None, ...)."""
+    from razerfw.core.session import read_version_over_hidraw
+    from razerfw.transport.base import TransportError
+
+    index = index_from(tmp_path, YAML_NO_FIRMWARE)
+    entry = index.devices[0]
+    no_hidraw = DetectedDevice(0x1532, 0x0576, "Razer", hidraw_path=None)
+    with pytest.raises(TransportError):
+        read_version_over_hidraw(no_hidraw, entry)
+
+
+def test_run_check_reports_unreadable_not_crash_with_no_hidraw_node(tmp_path, monkeypatch):
+    """End-to-end regression for the live crash: a device with hidraw_path=None
+    and no OpenRazer source available must come back as UNREADABLE, not blow up
+    run_check for every device behind it."""
+    monkeypatch.setattr(session_module, "firmware_from_dbus", lambda dev: None)
+    monkeypatch.setattr(session_module, "firmware_from_sysfs", lambda dev: None)
+    no_hidraw = DetectedDevice(0x1532, 0x0576, "Razer", hidraw_path=None)
+    results = run_check(
+        devices=[no_hidraw],
+        index=index_from(tmp_path, YAML_NO_FIRMWARE),
+        read_version=session_module.read_version_layered,
+    )
+    assert results[0].status is Status.UNREADABLE
+
+
 def test_hidraw_read_passes_the_entrys_transaction_id_to_the_driver(monkeypatch):
     """The transaction ID is index data; it must reach the driver constructor."""
     from razerfw.transport.base import FakeTransport
