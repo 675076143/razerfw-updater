@@ -204,12 +204,20 @@ it by default for everyone.
 
 ## Contributing a device
 
-Add an entry to `src/razerfw/index/devices.yaml`: the device's USB ID, its
-family driver, and the vendor updater's URL and sha256. Leave
-`trust: untested` — tiers are only raised with flash evidence. A device that
-presents separate wireless/USB PIDs gets one entry per PID (see the BlackShark
-V3 Pro). **Never commit firmware blobs** — images are downloaded from Razer
-and rebuilt locally at runtime, and are never redistributed.
+Plug it in and run `razerfw contribute` — it verifies your device against your
+own hardware, by reading its firmware version with the driver and transaction id
+you name, and emits a ready-to-PR index entry. With `--updater-url` it also pins
+Razer's updater by sha256, writes an inventory report, and can draft the
+firmware image entries automatically. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including what your
+contribution enables and what still needs maintainer work — an index entry buys
+`check` coverage for everyone, while flashing additionally needs a reversed flash
+protocol for that device family, which today exists only for keyboards.
+
+Leave `trust: untested` — tiers are only raised with flash evidence. A device
+that presents separate wireless/USB PIDs gets one entry per PID (see the
+BlackShark V3 Pro). **Never commit firmware blobs** — images are downloaded from
+Razer and rebuilt locally at runtime, and are never redistributed.
 
 To build and test a checkout (no hardware needed — the whole suite runs against
 fakes):
