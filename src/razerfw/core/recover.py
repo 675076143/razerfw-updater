@@ -228,14 +228,18 @@ def _recover_locked(
         except Exception as exc:  # noqa: BLE001 - record the failure, then let it propagate unchanged
             # Without this, a flash that dies mid-write leaves a record that
             # just stops after the last successful observation -- silent on
-            # the one run where the record matters most. The exception itself
-            # is not altered or swallowed; this only makes sure it is written
-            # down before it unwinds past `record`.
+            # the one run where the record matters most. The exception's type
+            # and message are not altered or swallowed; it only gains a
+            # `record_path` attribute so a caller (the CLI) that has to report
+            # this failure to the operator can still say where the
+            # observations went, even though no `RecoverResult` is ever
+            # returned on this path.
             record.note(
                 f"FAILED: {exc}. The device has been left in bootloader mode "
                 "deliberately -- it was not told to start a half-written "
                 "image. Re-run `razerfw recover` to drive it again."
             )
+            exc.record_path = record.path
             raise
     finally:
         # Restart only what was stopped, including on failure: a machine left

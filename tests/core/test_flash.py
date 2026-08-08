@@ -11,6 +11,7 @@ import pytest
 
 from razerfw.core.flash import FlashError, write_image
 from razerfw.drivers.base import DriverError
+from razerfw.drivers.ornata import PACKET_LENGTH
 
 START = 0x00002000
 
@@ -65,8 +66,16 @@ class RecordingDriver:
         self.program_failures = 0
         self.verify_failures = 0
         self.corrupt_at = None
+        #: Unlike `program_failures`/`verify_failures`, this isn't a retry
+        #: counter -- `erase` is called directly, with no `_with_retries`
+        #: wrapper, so there is nothing to retry through. Set to an exception
+        #: instance to make the one and only `erase()` call raise it.
+        self.erase_error: Exception | None = None
 
     def erase(self, start, end):
+        if self.erase_error is not None:
+            self.calls.append(("erase-failed", start, end))
+            raise self.erase_error
         self.calls.append(("erase", start, end))
         self.memory.clear()
 
@@ -222,6 +231,30 @@ def test_every_phase_is_recorded_with_its_duration():
     assert re.search(r"DFUExit -> returned in 250 ms", joined)
 
 
+def test_a_failing_erase_still_records_its_duration():
+    """DFUErase is the single command this stage exists to instrument for R2,
+    and its own failure is the one case that used to leave no timing at all:
+    `driver.erase(...)` is called directly (not through `_with_retries`), so
+    when it raised, the `_timed(...)`-then-observe line right after it was
+    never reached -- the record showed the pre-flight lines and then nothing.
+    That is backwards: a failed erase, on a real device, is exactly the run
+    where the duration is most valuable."""
+    clock = _FakeClock(step=0.25)
+    driver = RecordingDriver()
+    driver.erase_error = DriverError("device returned status 0x03")
+    lines = []
+
+    with pytest.raises(DriverError, match="status 0x03"):
+        write_image(driver, IMAGE, START, observe=lines.append, monotonic=clock)
+
+    joined = "\n".join(lines)
+    assert "DFUErase" in joined
+    assert re.search(r"DFUErase .* -> FAILED after 250 ms", joined)
+    assert "status 0x03" in joined
+    # Nothing past the erase ever ran.
+    assert "program" not in driver.kinds() and "exit" not in driver.kinds()
+
+
 def test_the_observer_is_optional():
     """`recover`'s dry run and every existing caller pass nothing."""
     driver = RecordingDriver()
@@ -242,6 +275,80 @@ def test_every_retry_is_recorded_individually():
     retry_lines = [line for line in lines if "retry" in line.lower()]
     assert len(retry_lines) == 3, f"expected 3 retry lines, got {retry_lines}"
     assert "0x00002000" in retry_lines[0]
+
+
+class _FailsAtAddress(RecordingDriver):
+    """Like `RecordingDriver`, but one specific chunk's `program()` always
+    fails -- every attempt, not just a limited number of them -- so it
+    exhausts the retry budget deterministically regardless of
+    `MAX_CHUNK_ATTEMPTS`, unlike `program_failures` (a countdown that, set
+    high enough to exhaust one chunk's retries, exhausts it on the *first*
+    chunk rather than partway through the walk)."""
+
+    def __init__(self, fail_address):
+        super().__init__()
+        self.fail_address = fail_address
+
+    def program(self, address, chunk):
+        if address == self.fail_address:
+            raise DriverError("device returned status 0x03")
+        super().program(address, chunk)
+
+
+def test_a_mid_program_failure_still_summarises_the_chunks_that_completed():
+    """Before this fix, a chunk exhausting its retries discarded every
+    duration already collected for the chunks before it -- the record showed
+    only the failing chunk's retry lines and nothing about how far the walk
+    got or how it was performing. A mid-walk failure is a highly plausible
+    first-flash outcome, and it is exactly where R2 evidence matters most."""
+    driver = _FailsAtAddress(fail_address=START + 4 * PACKET_LENGTH)
+    lines = []
+
+    with pytest.raises(FlashError):
+        write_image(driver, IMAGE, START, observe=lines.append)
+
+    joined = "\n".join(lines)
+    assert re.search(r"program walk \(PARTIAL[^)]*\): 4 commands", joined)
+    # The walk never reached the verify phase.
+    assert "verify walk" not in joined
+
+
+def test_a_program_failure_on_the_first_chunk_still_emits_a_partial_summary():
+    """`_summarise` must tolerate zero completed chunks -- a walk that fails on
+    chunk 1 collects no durations at all, and an unguarded min()/max() would
+    raise `ValueError` from *inside* the failure path, masking the real error
+    with a confusing one at the worst possible moment."""
+    driver = _FailsAtAddress(fail_address=START)
+    lines = []
+
+    with pytest.raises(FlashError):
+        write_image(driver, IMAGE, START, observe=lines.append)
+
+    joined = "\n".join(lines)
+    assert "program walk (PARTIAL -- stopped early): 0 commands" in joined
+
+
+def test_a_mid_verify_mismatch_still_summarises_the_chunks_verified_so_far():
+    """Same reasoning as the program-walk tests above, for a verify *mismatch*
+    -- raised directly, not via retry exhaustion -- to prove the partial
+    summary covers both ways a walk can stop early.
+
+    Needs a non-zero image: `RecordingDriver.corrupt_at` makes the read-back
+    all zero bytes, which is indistinguishable from the real payload against
+    the module's usual all-zero `IMAGE` fixture -- no mismatch would ever be
+    detected."""
+    nonzero_image = bytes((i * 31) % 256 for i in range(19_736))
+    driver = RecordingDriver()
+    driver.corrupt_at = START + 4 * PACKET_LENGTH
+    lines = []
+
+    with pytest.raises(FlashError, match="mismatch"):
+        write_image(driver, nonzero_image, START, observe=lines.append)
+
+    joined = "\n".join(lines)
+    # The program walk ran to completion before the verify walk started.
+    assert re.search(r"program walk: 309 commands", joined)
+    assert re.search(r"verify walk \(PARTIAL[^)]*\): 5 commands", joined)
 
 
 def test_each_walk_ends_with_a_summary_of_command_durations():

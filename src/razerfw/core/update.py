@@ -64,6 +64,14 @@ class UpdateResult:
     flashed: bool
     message: str
     blocks: list[str] = field(default_factory=list)
+    #: `None` until a confirmed run opens a `Recorder` -- mirrors
+    #: `RecoverResult.record_path`. `update` delegates the actual write to
+    #: `recover` (see the module docstring), so this is just that inner
+    #: result's `record_path` carried through -- without it, `update` (the
+    #: natural entry point for a first real flash, since the device starts in
+    #: application mode) would never tell the operator where the observations
+    #: went, even on success.
+    record_path: Path | None = None
 
 
 def _enter_bootloader(device: DetectedDevice, entry: IndexEntry) -> None:
@@ -302,4 +310,5 @@ def _update_locked(
             f"entered the bootloader as {bootloader.usb_id}; {result.message}. "
             f"{entry.name} should now be on {release.version}.{restart_warning}"
         ),
+        record_path=result.record_path,
     )

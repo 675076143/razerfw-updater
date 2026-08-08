@@ -79,6 +79,7 @@ def device(pid=0x02A2, *, verified=True):
 class Recovered:
     flashed = True
     message = "wrote 19736 bytes; device returned as 1532:02a2"
+    record_path = None
 
 
 def harness(tmp_path, *, index=None, target=None, entry_usb_id="1532:02a2",
@@ -134,6 +135,27 @@ def test_enters_the_bootloader_then_delegates_the_flash_to_recover(tmp_path):
     assert events["entered"] == ["1532:02a2"]
     assert events["recovered"] == 1
     assert result.flashed
+
+
+def test_update_result_carries_the_inner_recover_s_record_path(tmp_path):
+    """`update` is a thin delegation to `recover` -- but before this fix
+    `UpdateResult` had no `record_path` field at all, so the path the inner
+    `recover` call opened its `Recorder` at was silently dropped even on a
+    successful flash. `update` is the natural entry point for a *first* real
+    flash (the device starts in application mode), so this was the one
+    command most likely to be run first and least likely to say where its
+    observations went."""
+    expected_record_path = tmp_path / "flash-20260808-000000.md"
+
+    class RecoveredWithRecord(Recovered):
+        record_path = expected_record_path
+
+    def recover(**_kwargs):
+        return RecoveredWithRecord()
+
+    kwargs, _events = harness(tmp_path, recover=recover)
+    result = run_update(**kwargs)
+    assert result.record_path == expected_record_path
 
 
 def test_stops_the_daemon_before_entry_and_restarts_it_after(tmp_path):

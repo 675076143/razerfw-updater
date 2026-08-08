@@ -183,6 +183,109 @@ def test_the_old_confirm_flag_is_rejected_and_names_its_replacement(monkeypatch,
     assert "erases" in err.lower()
 
 
+def _must_not_be_called(name):
+    def raiser(*_a, **_kw):
+        raise AssertionError(
+            f"{name} must never be reached from an abbreviated confirm flag -- "
+            "argparse (allow_abbrev=False) must reject it first. This stub is "
+            "defense in depth: if the CLI's abbreviation guard ever regresses, "
+            "this must fail loudly rather than let the test fall through to a "
+            "real driver, a real lock file, or a real device."
+        )
+
+    return raiser
+
+
+def test_confirm_flash_abbreviations_are_rejected_for_update(monkeypatch):
+    """The literal `"--confirm"` check above does NOT close argparse's
+    abbreviation matching -- `--conf`, `--c`, `--confirm-f` and `--confirm-`
+    all resolve to `--confirm-flash` under argparse's default
+    `allow_abbrev=True` without ever equaling the literal string the check
+    looks for, so none of them would trip it. `allow_abbrev=False` on the
+    `update` subparser is what actually closes this; without it every one of
+    these would reach `run_update` with `confirm=True` instead of raising.
+
+    `run_update` is stubbed to raise rather than left real: this test's job is
+    to prove argparse stops the flag, not to additionally exercise (or, on a
+    regression, actually run) the write path."""
+    import pytest
+
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    monkeypatch.setattr("razerfw.core.update.run_update", _must_not_be_called("run_update"))
+    for flag in ("--conf", "--c", "--confirm-f", "--confirm-"):
+        with pytest.raises(SystemExit):
+            main(["update", flag])
+
+
+def test_confirm_flash_abbreviations_are_rejected_for_recover(monkeypatch):
+    """See test_confirm_flash_abbreviations_are_rejected_for_update -- same gap,
+    same fix, `recover`'s parser. `run_recover` is stubbed for the same reason:
+    without it, a regression here would fall through to the real
+    `run_recover`, which calls the real `detect_devices()` by default."""
+    import pytest
+
+    from razerfw.cli.main import main
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover", _must_not_be_called("run_recover"))
+    for flag in ("--conf", "--c", "--confirm-f", "--confirm-"):
+        with pytest.raises(SystemExit):
+            main(["recover", flag])
+
+
+def test_confirm_bootloader_entry_abbreviations_are_rejected_for_roundtrip(monkeypatch):
+    """Same hole, same fix, on the reversible-but-still-irreversible-if-stuck
+    `roundtrip` flag: `--confirm-b`, `--confirm-bootloader` and `--c` must not
+    resolve to `--confirm-bootloader-entry` by abbreviation. `run_roundtrip` is
+    stubbed for the same reason as the two tests above -- a regression here
+    would otherwise fall through to the real bootloader-entry path."""
+    import pytest
+
+    from razerfw.cli.main import main
+
+    monkeypatch.setattr(
+        "razerfw.core.roundtrip.run_roundtrip", _must_not_be_called("run_roundtrip")
+    )
+    for flag in ("--confirm-b", "--confirm-bootloader", "--c"):
+        with pytest.raises(SystemExit):
+            main(["roundtrip", flag])
+
+
+def test_full_confirm_flags_still_work_with_allow_abbrev_false(monkeypatch):
+    """Sanity check alongside the abbreviation-rejection tests: turning off
+    abbreviation matching must not accidentally reject the correctly spelled
+    flags too."""
+    from pathlib import Path
+
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+    monkeypatch.setattr("razerfw.core.update.run_update",
+                        lambda *a, **kw: _FakeUpdateResult())
+    assert main(["update", "--confirm-flash", "--allow-untested"]) == EXIT_OK
+
+    class R:
+        flashed = True
+        message = "done"
+        reported_usb_id = "1532:02a2"
+        record_path = None
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover", lambda **kw: R())
+    assert main(["recover", "--confirm-flash"]) == EXIT_OK
+
+    from razerfw.core import roundtrip as roundtrip_module
+
+    monkeypatch.setattr(
+        roundtrip_module, "run_roundtrip",
+        lambda **kw: roundtrip_module.RoundTripResult(
+            entered=True, returned=True, bootloader_usb_id="1532:110e",
+            reported_pid=0x02A2, record_path=Path("/tmp/roundtrip.md"),
+        ),
+    )
+    assert main(["roundtrip", "--confirm-bootloader-entry"]) == EXIT_OK
+
+
 def test_confirm_flash_is_what_actually_writes(monkeypatch, capsys):
     from razerfw.cli.main import main
 
@@ -265,6 +368,7 @@ class _FakeUpdateResult:
     blocks: list[str] = []
     flashed = False
     message = "dry run"
+    record_path = None
 
 
 def test_recover_on_an_unidentifiable_bootloader_refuses_clearly(monkeypatch, capsys):
@@ -340,3 +444,118 @@ def test_recover_reports_a_refusal_without_a_traceback(monkeypatch, capsys):
     assert code != 0
     assert "no device is in bootloader mode" in (out.out + out.err)
     assert "Traceback" not in (out.out + out.err)
+
+
+# --- Item 2: the record path must be surfaced on every write-command outcome ---
+
+
+def test_update_surfaces_the_record_path_on_success(monkeypatch, capsys):
+    """`UpdateResult` used to have no `record_path` field at all, so `update`
+    -- the natural entry point for a *first* real flash, since the device
+    starts in application mode -- never told the operator where the
+    observation record went, even on a clean flash."""
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+
+    class R:
+        blocks: list[str] = []
+        flashed = True
+        message = "wrote 19736 bytes"
+        record_path = Path("/tmp/flash-update-success.md")
+
+    monkeypatch.setattr("razerfw.core.update.run_update", lambda *a, **kw: R())
+    code = main(["update", "--confirm-flash", "--allow-untested"])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "Observations: /tmp/flash-update-success.md" in out
+
+
+def test_update_surfaces_the_record_path_on_a_failed_flash(monkeypatch, capsys):
+    """A `FlashError`/`DriverError` raised out of `run_update` used to be
+    caught only by `main()`'s generic top-level handler (`update`'s own
+    `except` clause named only `UpdateError`/`LockError`), which prints just
+    `error: {exc}` -- so on every failed flash the operator was never told
+    where the record was, on exactly the run where it matters most."""
+    from razerfw.cli.main import main
+    from razerfw.core.flash import FlashError
+
+    _one_device(monkeypatch)
+
+    def boom(*_a, **_kw):
+        exc = FlashError("verify mismatch at 0x00002000")
+        exc.record_path = Path("/tmp/flash-update-failed.md")
+        raise exc
+
+    monkeypatch.setattr("razerfw.core.update.run_update", boom)
+    code = main(["update", "--confirm-flash", "--allow-untested"])
+    err = capsys.readouterr().err
+    assert code == EXIT_ATTENTION
+    assert "verify mismatch" in err
+    assert "Observations: /tmp/flash-update-failed.md" in err
+
+
+def test_recover_surfaces_the_record_path_on_a_failed_flash(monkeypatch, capsys):
+    """Same gap as `update`'s, on `recover`'s own failure path: `_recover`'s
+    `except` clause named only `RecoverError`/`LockError`, so a `FlashError`/
+    `DriverError` fell through to `error: {exc}` with no record path."""
+    from razerfw.cli.main import main
+    from razerfw.core.flash import FlashError
+
+    def boom(**_kw):
+        exc = FlashError("the device stayed busy")
+        exc.record_path = Path("/tmp/flash-recover-failed.md")
+        raise exc
+
+    monkeypatch.setattr("razerfw.core.recover.run_recover", boom)
+    code = main(["recover", "--confirm-flash"])
+    err = capsys.readouterr().err
+    assert code == EXIT_ATTENTION
+    assert "the device stayed busy" in err
+    assert "Observations: /tmp/flash-recover-failed.md" in err
+
+
+def test_a_failure_with_no_record_path_does_not_crash_the_cli(monkeypatch, capsys):
+    """Most failures (a bad index entry, a locked device, a preflight refusal)
+    happen before any `Recorder` exists at all -- the exception carries no
+    `record_path` attribute in that case, and the CLI must not choke on the
+    `getattr` or print a bogus 'Observations:' line for a record that was
+    never opened."""
+    from razerfw.cli.main import main
+    from razerfw.drivers.base import DriverError
+
+    _one_device(monkeypatch)
+
+    def boom(*_a, **_kw):
+        raise DriverError("the device never answered")
+
+    monkeypatch.setattr("razerfw.core.update.run_update", boom)
+    code = main(["update", "--confirm-flash", "--allow-untested"])
+    err = capsys.readouterr().err
+    assert code == EXIT_ATTENTION
+    assert "the device never answered" in err
+    assert "Observations" not in err
+
+
+def test_an_unexpected_exception_with_a_record_path_still_surfaces_it(monkeypatch, capsys):
+    """`core/recover.py` attaches `record_path` to *any* exception it re-raises
+    from a failed write, not only `FlashError`/`DriverError` -- so a genuinely
+    unexpected exception type from that path (a bug, not a modelled failure)
+    must not lose the path by falling through `_update`'s
+    `(FlashError, DriverError)` clause into `main()`'s generic top-level
+    handler. That handler is the true backstop and must check for it too."""
+    from razerfw.cli.main import main
+
+    _one_device(monkeypatch)
+
+    def boom(*_a, **_kw):
+        exc = RuntimeError("something nobody modelled")
+        exc.record_path = Path("/tmp/flash-unexpected.md")
+        raise exc
+
+    monkeypatch.setattr("razerfw.core.update.run_update", boom)
+    code = main(["update", "--confirm-flash", "--allow-untested"])
+    err = capsys.readouterr().err
+    assert code == EXIT_ERROR
+    assert "something nobody modelled" in err
+    assert "Observations: /tmp/flash-unexpected.md" in err

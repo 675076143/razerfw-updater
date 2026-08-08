@@ -13,6 +13,7 @@ against that decision.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 from importlib.resources import files
@@ -134,6 +135,25 @@ def _progress_printer():
     return show
 
 
+def _report_failure(prefix: str, exc: Exception) -> None:
+    """Print a write-command failure and, if the failing exception carries
+    one, the path to the observation record.
+
+    A `FlashError`/`DriverError` raised from inside `write_image` reaches here
+    without ever producing a `RecoverResult`/`UpdateResult` -- the write
+    sequence failed before there was a result to return -- so the record path
+    travels as an attribute on the exception itself (set in
+    `core/recover.py`'s failure handler) rather than through a return value.
+    `getattr(..., None)` because most failures (a bad index entry, a locked
+    device, a preflight refusal) happen before any `Recorder` exists at all,
+    and for those there really is nothing to point at.
+    """
+    print(f"{prefix}: {exc}", file=sys.stderr)
+    record_path = getattr(exc, "record_path", None)
+    if record_path is not None:
+        print(f"\nObservations: {record_path}", file=sys.stderr)
+
+
 def _update(args) -> int:
     """Enter the bootloader and flash. Writes only behind `--confirm-flash`.
 
@@ -141,6 +161,8 @@ def _update(args) -> int:
     flag guards against accident; it is not the maintainer's decision.
     """
     from razerfw.core import update as update_module
+    from razerfw.core.flash import FlashError
+    from razerfw.drivers.base import DriverError
     from razerfw.index.resolver import is_bootloader_id, resolve, resolve_bootloader
     from razerfw.openrazer.sysfs import battery_from_sysfs
 
@@ -185,6 +207,16 @@ def _update(args) -> int:
     except (update_module.UpdateError, LockError) as exc:
         print(f"update: {exc}", file=sys.stderr)
         return EXIT_ATTENTION
+    except (FlashError, DriverError) as exc:
+        # `update` delegates the actual write to `recover` (see
+        # core/update.py's module docstring), so a write-sequence failure
+        # surfaces here as the same exception `recover` would raise -- and
+        # `update` is the natural entry point for a *first* real flash, since
+        # the device starts in application mode. Without this the operator is
+        # never told where the observation record went on exactly the run
+        # where it matters most.
+        _report_failure("update", exc)
+        return EXIT_ATTENTION
 
     if result.blocks:
         print("Preflight blocked the update:")
@@ -192,6 +224,10 @@ def _update(args) -> int:
             print(f"  - {reason}")
         return EXIT_ATTENTION
     print(result.message)
+    # `None` on a dry run -- no `Recorder` is opened until `--confirm-flash`,
+    # so there is nothing to point at.
+    if result.record_path is not None:
+        print(f"\nObservations: {result.record_path}")
     return EXIT_OK
 
 
@@ -203,6 +239,8 @@ def _recover(args) -> int:
     Without it, every step runs except the write.
     """
     from razerfw.core import recover as recover_module
+    from razerfw.core.flash import FlashError
+    from razerfw.drivers.base import DriverError
 
     index = load_shipped_index()
 
@@ -216,10 +254,18 @@ def _recover(args) -> int:
     except (recover_module.RecoverError, LockError) as exc:
         print(f"recover: {exc}", file=sys.stderr)
         return EXIT_ATTENTION
+    except (FlashError, DriverError) as exc:
+        # Unlike RecoverError/LockError (a refusal before anything is
+        # written), this is a write sequence that actually started and then
+        # failed -- exactly the run where the observation record matters
+        # most, and the exception carries its path (see
+        # core/recover.py's failure handler).
+        _report_failure("recover", exc)
+        return EXIT_ATTENTION
 
     print(result.message)
-    # `None` on a dry run -- no `Recorder` is opened until `--confirm`, so
-    # there is nothing to point at.
+    # `None` on a dry run -- no `Recorder` is opened until `--confirm-flash`,
+    # so there is nothing to point at.
     if result.record_path is not None:
         print(f"\nObservations: {result.record_path}")
     return EXIT_OK
@@ -231,9 +277,13 @@ def _roundtrip(args) -> int:
     ⚠ Requires the maintainer's D2. The flag is spelled out in full, distinct
     from `update`/`recover`'s `--confirm-flash` past the shared `--confirm-`
     stem, so it cannot be reached by fat-fingering the flash path or by shell
-    history -- and each subcommand's parser only ever offers one flag
-    beginning with `--confirm`, so argparse's abbreviation matching can never
-    pick the wrong one for you.
+    history. ⚠ Each subcommand's parser only ever offering one flag beginning
+    with `--confirm` is NOT what keeps a short typo from reaching it -- an
+    abbreviation like `--confirm-b` or even `--c` would still resolve to it
+    unambiguously under argparse's default `allow_abbrev=True`, which is
+    exactly the hole a previous version of this comment missed for
+    `--confirm-flash`. What actually closes it is `allow_abbrev=False`, set on
+    every parser and subparser in `main()`.
     """
     from razerfw.core import roundtrip as roundtrip_module
 
@@ -272,11 +322,20 @@ def main(argv: list[str] | None = None) -> int:
     # Removed, not aliased. The flag for an irreversible act must be impossible
     # to reach by fat-fingering a shorter one, and a stale invocation from
     # muscle memory or a copy-pasted note has to fail loudly rather than erase
-    # something. This check has to run *before* `parse_args`: once
-    # `--confirm-flash` is the only `--confirm`-prefixed flag on the `update`/
-    # `recover` parsers, argparse's default abbreviation matching would
-    # otherwise silently accept the bare `--confirm` as short for it and flash
-    # anyway -- verified empirically, not assumed.
+    # something. This check has to run *before* `parse_args` and exists purely
+    # for a friendlier message than argparse's generic "unrecognized
+    # arguments" -- what actually *closes the hole* is `allow_abbrev=False` on
+    # every parser and subparser below.
+    #
+    # ⚠ A literal `"--confirm"` check alone does NOT close this. It was
+    # believed to, and that belief was wrong: with argparse's default
+    # `allow_abbrev=True`, `--conf`, `--c` and `--confirm-f` all resolve to
+    # `--confirm-flash` too, none of them equal the literal string
+    # `"--confirm"`, and this check does not fire for any of them -- so the
+    # rename from `--confirm` to `--confirm-flash` made the destructive flag
+    # *easier* to fat-finger, not harder. Verified empirically with a bare
+    # argparse reproduction, both before and after `allow_abbrev=False` was
+    # added; see the CLI abbreviation tests in tests/cli/test_main.py.
     #
     # `roundtrip`'s `--confirm-bootloader-entry` also starts with `--confirm`,
     # and it guards a reversible operation, not an erase -- so the message is
@@ -298,8 +357,20 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 2
 
-    parser = argparse.ArgumentParser(prog="razerfw", description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    # `allow_abbrev=False` on the top-level parser AND on every subparser --
+    # subparsers do not inherit it from their parent, so it has to be passed to
+    # each one individually. This is what actually closes the abbreviation
+    # hole described above: without it, argparse resolves `--conf`, `--c` and
+    # `--confirm-f` to `--confirm-flash` (or `--confirm-b` to
+    # `--confirm-bootloader-entry`) all on its own, before the literal-string
+    # check above ever gets a look. `parser_class` makes every subparser
+    # `add_subparsers` creates share this setting, so a future subcommand gets
+    # it for free.
+    parser = argparse.ArgumentParser(prog="razerfw", description=__doc__, allow_abbrev=False)
+    subparsers = parser.add_subparsers(
+        dest="command", required=True,
+        parser_class=functools.partial(argparse.ArgumentParser, allow_abbrev=False),
+    )
     subparsers.add_parser("check", help="list Razer devices and their firmware status")
 
     extract_parser = subparsers.add_parser(
@@ -317,10 +388,11 @@ def main(argv: list[str] | None = None) -> int:
     # The flag itself used to be plain `--confirm` -- the least distinctive
     # name in the CLI for the one command that erases the device. Renamed
     # (not aliased) to `--confirm-flash`, spelled out fully so it reads like
-    # what it does. The old name is rejected explicitly below, in `main`,
-    # before `parse_args` ever runs -- required because argparse's default
-    # abbreviation matching would otherwise silently accept `--confirm` as an
-    # unambiguous short form of `--confirm-flash` and flash anyway.
+    # what it does. The old name is rejected explicitly in `main`, before
+    # `parse_args` ever runs, purely for a friendlier message -- what actually
+    # stops argparse from treating `--confirm`, or any other abbreviation like
+    # `--conf`/`--c`, as an unambiguous short form of `--confirm-flash` is
+    # `allow_abbrev=False`, passed to this subparser above.
     update_parser = subparsers.add_parser(
         "update", help="enter the bootloader and flash a device's firmware"
     )
@@ -377,7 +449,17 @@ def main(argv: list[str] | None = None) -> int:
         # where they stop. Set RAZERFW_DEBUG=1 to get the traceback for a bug report.
         if os.environ.get("RAZERFW_DEBUG"):
             raise
+        # Belt and braces alongside `_update`/`_recover`'s own
+        # `(FlashError, DriverError)` handling: `core/recover.py` attaches
+        # `record_path` to *any* exception it re-raises out of a failed write,
+        # not just those two types, so a truly unexpected exception from that
+        # path still carries it here -- and it must not be silently dropped on
+        # exactly the run (an unanticipated failure mid-flash) where it matters
+        # most.
+        record_path = getattr(exc, "record_path", None)
         print(f"error: {exc}", file=sys.stderr)
+        if record_path is not None:
+            print(f"\nObservations: {record_path}", file=sys.stderr)
         return EXIT_ERROR
 
 

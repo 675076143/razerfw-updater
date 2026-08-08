@@ -34,7 +34,7 @@ is unharmed, on `2.0`, and `EnterDeviceMode` provably sets **no sticky
 "update pending" state** — the assumption D2's safety case rested on, now
 observed to hold. Full account: `docs/hardware-notes.md`, "The D2 round-trip";
 raw record `~/.cache/razerfw/roundtrip-20260807-215943.md`.
-**579 tests, all passing with no device attached** (stage 5 landed
+**594 tests, all passing with no device attached** (stage 5 landed
 2026-08-08 — see below; still D1-class, nothing run against hardware).
 
 ⚠ **That gap is closed in code, and the transport is now WIRE-CONFIRMED**
@@ -238,9 +238,21 @@ see the delay-tier note below.
     flash path cannot be fat-fingered into. It shares the `--confirm-` stem
     with `update`/`recover`'s `--confirm-flash` (stage 5 renamed the old bare
     `--confirm`), so `main()` rejects the bare `--confirm` explicitly, before
-    `parse_args`, naming the right flag per subcommand — that is what actually
-    keeps argparse's abbreviation matching from picking the wrong one, not the
-    flags' spelling. Its no-erase guarantee is structural — a test walks the
+    `parse_args`, naming the right flag per subcommand.
+    ⚠ **That literal check does NOT stop argparse's abbreviation matching, and
+    a version of this file used to claim it did** (fixed 2026-08-08, final
+    review). `--conf`, `--c`, `--confirm-f` and `--confirm-b` all resolve
+    unambiguously to `--confirm-flash`/`--confirm-bootloader-entry` under
+    argparse's default `allow_abbrev=True`, without ever equaling the literal
+    string `"--confirm"` the check looks for — so the stage 5 rename made the
+    destructive flag *easier* to fat-finger (`--c` sufficed), not harder. What
+    actually closes it is `allow_abbrev=False`, now set on the top-level parser
+    and on every subparser in `main()` (subparsers do not inherit it from
+    their parent). The literal check is kept only because it gives a friendlier
+    message than argparse's generic "unrecognized arguments". See the CLI
+    abbreviation tests in `tests/cli/test_main.py`.
+
+    Its no-erase guarantee is structural — a test walks the
     module's syntax tree for calls to or imports of `erase`/`program`/
     `write_image`/`run_recover`. Observations are flushed to disk line by line
     as they happen, because the device being driven is the operator's keyboard
@@ -290,6 +302,20 @@ see the delay-tier note below.
     back as `2.1`, and `Version` right-pads with zeros so the two compare
     equal; a naive string compare would warn on every successful flash.
     Pinned by a test.
+  ⚠ **The record path used to reach the operator only on `recover`'s success
+  path** (fixed 2026-08-08, final review). `UpdateResult` had no `record_path`
+  field at all, so `update` — the natural entry point for a *first* real
+  flash, since the device starts in application mode — never reported it, even
+  on a clean flash; and a `FlashError`/`DriverError` from a failed write fell
+  through both commands' `except (…Error, LockError)` clauses into `main()`'s
+  generic handler, which prints only `error: {exc}`. So on every failed flash
+  — exactly the run where the record matters most — the operator was never
+  told where it was. `core/recover.py`'s failure handler now attaches
+  `record_path` to the exception it re-raises; `UpdateResult` carries
+  `record_path` threaded from the inner `recover` call; and both CLI commands
+  catch `(FlashError, DriverError)` explicitly and print the path (via
+  `getattr(exc, "record_path", None)`, since most refusals happen before any
+  `Recorder` exists) alongside the error.
 - **Write scaffolding** — `core/preflight.py` gates (battery ≥ 50%, trust,
   USB-cable via `flash_usb_id`); `openrazer/daemon.py` (systemctl stop/start);
   `core/lock.py` (flock).
@@ -415,7 +441,7 @@ The ground truth ledger after all three runs:
 | `DFUExit` `0x10`/`0x05` | ✅ **wire-confirmed** — with a divergence: it *answers*, `status 0x01` |
 | `DFUErase` `0x10`/`0x01` | ❌ RE-only, never sent |
 | `DFUProgram` `0x10`/`0x02` | ❌ RE-only, never sent |
-| `DFUVerify` `0x10`/`0x03` | ❌ RE-only, never sent |
+| `DFUVerify` `0x10`/`0x83` | ❌ RE-only, never sent |
 
 The fake bootloader got the protocol plausibly right and the transport wrong —
 trust it accordingly. Its `DFUExit` model was corrected in stage 5 (Task 3,

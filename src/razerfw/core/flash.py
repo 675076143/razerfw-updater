@@ -100,10 +100,18 @@ def _summarise(label: str, durations_ms: list[float], retries: int) -> str:
     this says whether the walk as a whole was healthy -- the shape R2 actually
     needs, rather than 309 lines nobody reads.
 
-    `durations_ms` must be non-empty -- `min`/`max`/the mean division would
-    raise otherwise. `write_image` guarantees this by refusing an empty image
-    before either walk runs, so there is no caller that can pass an empty list.
+    ⚠ **Must tolerate an empty `durations_ms`.** A completed walk can never
+    produce one -- `write_image` refuses an empty image before either walk
+    runs -- but a walk that fails on its *first* chunk produces exactly one:
+    `write_image` emits a partial summary before re-raising, precisely so a
+    mid-walk failure does not discard every duration collected so far, and if
+    that failure lands on chunk 1 there is nothing to summarise yet. Without
+    this guard, `min`/`max`/the mean division would raise `ValueError` from
+    *inside* that failure path, masking the real error with a confusing one at
+    the worst possible moment.
     """
+    if not durations_ms:
+        return f"{label}: 0 commands, {retries} retries"
     return (
         f"{label}: {len(durations_ms)} commands, "
         f"min {min(durations_ms):.0f} ms, max {max(durations_ms):.0f} ms, "
@@ -200,9 +208,27 @@ def write_image(
     # here, and after the erase there is nothing left to read it from.
     _preflight_verify(driver, start_address, len(image), observe, monotonic)
 
-    _, erase_ms = _timed(
-        lambda: driver.erase(start_address, start_address + len(image)), monotonic
-    )
+    # Not `_timed`: erase is the single command this module exists to
+    # instrument for R2, and it is also the one command called directly
+    # rather than through `_with_retries` -- so a failure here raises straight
+    # out of `driver.erase`, and `_timed`'s `action()` would never return to
+    # its own `(monotonic() - started) * 1000.0` line. Without the `except`
+    # below, a failing erase would leave the record showing the four
+    # pre-flight lines and then nothing -- no duration at all for the one
+    # command whose timing this stage exists to measure, on exactly the run
+    # (a real erase failure) where that number matters most.
+    erase_started = monotonic()
+    try:
+        driver.erase(start_address, start_address + len(image))
+    except Exception as exc:  # noqa: BLE001 - record duration + failure, then propagate unchanged
+        erase_ms = (monotonic() - erase_started) * 1000.0
+        _observe_safely(
+            observe,
+            f"DFUErase {start_address:#010x}..{start_address + len(image):#010x} "
+            f"-> FAILED after {erase_ms:.0f} ms: {exc}",
+        )
+        raise
+    erase_ms = (monotonic() - erase_started) * 1000.0
     _observe_safely(
         observe,
         f"DFUErase {start_address:#010x}..{start_address + len(image):#010x} "
@@ -211,40 +237,65 @@ def write_image(
 
     program_ms: list[float] = []
     program_retries = 0
-    for index, (address, payload) in enumerate(chunks, start=1):
-        retries, elapsed = _timed(
-            lambda: _program_with_retries(driver, address, payload, observe),  # noqa: B023
-            monotonic,
+    # A mid-walk failure (a chunk exhausting its retries) is a plausible first-
+    # flash outcome, and it is exactly where R2 evidence matters. Without this
+    # `try`, the durations for every chunk that *did* complete before the
+    # failure are computed, held in `program_ms`, and then discarded when the
+    # exception unwinds past the summary line below -- the record would show
+    # the failing chunk's retry lines and nothing about how far the walk got
+    # or how it was performing up to that point.
+    try:
+        for index, (address, payload) in enumerate(chunks, start=1):
+            retries, elapsed = _timed(
+                lambda: _program_with_retries(driver, address, payload, observe),  # noqa: B023
+                monotonic,
+            )
+            program_ms.append(elapsed)
+            program_retries += retries
+            if progress is not None:
+                progress(index, total)
+    except Exception:  # noqa: BLE001 - emit what was collected, then propagate unchanged
+        _observe_safely(
+            observe,
+            _summarise("program walk (PARTIAL -- stopped early)", program_ms, program_retries),
         )
-        program_ms.append(elapsed)
-        program_retries += retries
-        if progress is not None:
-            progress(index, total)
+        raise
     _observe_safely(observe, _summarise("program walk", program_ms, program_retries))
 
     verify_ms: list[float] = []
     verify_retries = 0
-    for address, payload in chunks:
-        (read_back, retries), elapsed = _timed(
-            lambda: _with_retries(  # noqa: B023
-                lambda: driver.verify_region(address, len(payload)),  # noqa: B023
-                f"reading back {address:#010x}",
-                observe,
-            ),
-            monotonic,
-        )
-        verify_ms.append(elapsed)
-        verify_retries += retries
-        # A *mismatch* is not retried, unlike a failed read-back. The vendor
-        # draws the same line: it retries `VerifyFW` on a bad status, then does
-        # a byte-for-byte compare whose result is final. A device that answered
-        # cleanly and returned the wrong bytes has told us something, and asking
-        # again would only launder it.
-        if read_back != payload:
-            raise _fail(
-                f"verify mismatch at {address:#010x}: the device did not store "
-                "what we wrote"
+    # Same reasoning as the program walk above -- including for a *mismatch*
+    # (raised directly below, not via a retry exhaustion), since the point of
+    # the partial summary is "how far did the walk get and how was it
+    # performing", which a mismatch answers just as much as a retry failure.
+    try:
+        for address, payload in chunks:
+            (read_back, retries), elapsed = _timed(
+                lambda: _with_retries(  # noqa: B023
+                    lambda: driver.verify_region(address, len(payload)),  # noqa: B023
+                    f"reading back {address:#010x}",
+                    observe,
+                ),
+                monotonic,
             )
+            verify_ms.append(elapsed)
+            verify_retries += retries
+            # A *mismatch* is not retried, unlike a failed read-back. The vendor
+            # draws the same line: it retries `VerifyFW` on a bad status, then does
+            # a byte-for-byte compare whose result is final. A device that answered
+            # cleanly and returned the wrong bytes has told us something, and asking
+            # again would only launder it.
+            if read_back != payload:
+                raise _fail(
+                    f"verify mismatch at {address:#010x}: the device did not store "
+                    "what we wrote"
+                )
+    except Exception:  # noqa: BLE001 - emit what was collected, then propagate unchanged
+        _observe_safely(
+            observe,
+            _summarise("verify walk (PARTIAL -- stopped early)", verify_ms, verify_retries),
+        )
+        raise
     _observe_safely(observe, _summarise("verify walk", verify_ms, verify_retries))
 
     _, exit_ms = _timed(driver.exit_bootloader, monotonic)
