@@ -83,7 +83,31 @@ def test_bootloader_hint_prints_the_exact_recover_command(monkeypatch, capsys):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.IN_BOOTLOADER).device])
     monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.IN_BOOTLOADER, current=None)])
     main(["check"])
-    assert "razerfw recover 1532:0576" in capsys.readouterr().err
+    assert "razerfw recover /dev/hidraw6" in capsys.readouterr().err
+
+
+def test_bootloader_hint_names_the_usbfs_node_not_the_shared_id(monkeypatch, capsys):
+    """The real shape of a stranded device: no hidraw node, only usbfs.
+
+    The hint used to print the bootloader USB id, which README.md and
+    `core/select.py` both say is the wrong spelling for exactly this case --
+    the Ornata and the DeathAdder receiver share bootloader PID `1532:110e`,
+    so with two stranded devices the id matches both and `recover` refuses
+    after telling the user to type it.
+    """
+    class _Usbfs:
+        node = Path("/dev/bus/usb/001/013")
+
+    stranded = CheckResult(
+        device=DetectedDevice(0x1532, 0x110E, "Razer Device", None, usbfs=_Usbfs()),
+        entry=None, current=None, latest=None, status=Status.IN_BOOTLOADER,
+    )
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded.device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [stranded])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert "razerfw recover /dev/bus/usb/001/013" in err
+    assert "recover 1532:110e" not in err
 
 
 def test_outdated_outranks_unreadable_in_exit_code(monkeypatch):

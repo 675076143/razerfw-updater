@@ -77,7 +77,12 @@ body:
     id: command
     attributes:
       label: The exact command you ran
-      placeholder: sudo razerfw update 1532:02a2 --confirm-flash --allow-untested
+      description: >-
+        Every flag, verbatim. This report is about a device that was still
+        `untested`, so it will normally include `--allow-untested`; the
+        placeholder omits it only because `1532:02a2` is the one device that
+        does not need it.
+      placeholder: sudo razerfw update 1532:02a2 --confirm-flash
     validations:
       required: true
   - type: input

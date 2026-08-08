@@ -97,6 +97,14 @@ node, usbfs node, or `unreachable`), and name — copy-pasteable as a selector.
   process lock, where their detection already happens.
 - `check`'s bootloader hint becomes copy-pasteable and uses the detected id:
   ``Run `razerfw recover 1532:110e` to re-drive it.``
+  ⚠ **Superseded 2026-08-08 (pre-release review).** The hint now prints the
+  device *path* — usbfs node, else hidraw node, with the id only as a last
+  resort. The id is the wrong spelling for exactly this case by this
+  document's own reasoning above: the Ornata and the DeathAdder receiver
+  share bootloader PID `1532:110e`, so with two stranded devices it matches
+  both and `recover` refuses — after the hint told the user to type it.
+  `README.md` already advised the usbfs form here, so the hint was the half
+  that disagreed. See `_recover_selector` in `cli/main.py`.
 - The comment claiming "`recover` takes no selector" is replaced with the new
   rationale (decision 4 above).
 - No new option begins with `--confirm`; the abbreviation-safety posture

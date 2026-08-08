@@ -85,6 +85,29 @@ def format_table(results: list[CheckResult]) -> str:
     return "\n".join(lines) + "".join(notes)
 
 
+def _recover_selector(device) -> str:
+    """The selector to hand `recover` for a device stranded in its bootloader.
+
+    A device *path* wherever one exists, never the USB id. A bootloader-mode
+    device has no hidraw node, and the Ornata and the DeathAdder receiver both
+    declare bootloader PID `1532:110e` -- so with two stranded devices the id
+    matches both, and `recover` refuses rather than guessing (`core/select.py`
+    says exactly this, and README.md tells people to use the usbfs form for
+    this case). This hint used to print the id and contradict both.
+
+    `getattr` because `DetectedDevice.usbfs` is deliberately typed `object` to
+    keep `core/device.py` free of transport imports. The id remains the last
+    resort: a hint naming no device at all would be worse than an ambiguous
+    one, and detection can in principle produce a device with neither node.
+    """
+    node = getattr(device.usbfs, "node", None)
+    if node is not None:
+        return str(node)
+    if device.hidraw_path is not None:
+        return str(device.hidraw_path)
+    return device.usb_id
+
+
 def _check() -> int:
     try:
         index = load_shipped_index()
@@ -101,8 +124,8 @@ def _check() -> int:
     if stranded:
         print(
             "\nA device is in bootloader mode — a previous flash may have been "
-            f"interrupted. Run `razerfw recover {stranded[0].device.usb_id}` "
-            "to re-drive it.",
+            "interrupted. Run `razerfw recover "
+            f"{_recover_selector(stranded[0].device)}` to re-drive it.",
             file=sys.stderr,
         )
     if any(r.status is Status.OUTDATED for r in results):

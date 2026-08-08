@@ -60,3 +60,23 @@ jobs:
           assert index.devices, 'the shipped index is empty'
           print(f'shipped index loaded from the wheel: {len(index.devices)} devices')
           "
+      # `twine check --strict` validates metadata and README rendering. It says
+      # nothing about sdist *completeness*, and the wheel steps above cannot:
+      # tests are not in the wheel. So an edit to MANIFEST.in could ship an
+      # sdist missing the test suite -- or missing tools/scrub_capture.py,
+      # which one test imports by path -- and every job here would stay green
+      # while a packager running `pytest` on the sdist read the green exit code
+      # as "the suite passes". That is the exact lie MANIFEST.in was written
+      # against, so it needs a check of its own.
+      #
+      # Rehearsed against that regression: with `include tools/scrub_capture.py`
+      # deleted from MANIFEST.in, collection fails with ModuleNotFoundError and
+      # pytest exits 2. Intact, it runs the full suite out of the sdist.
+      - name: Run the sdist's own test suite
+        run: |
+          mkdir -p /tmp/sdist-check
+          tar -xzf dist/*.tar.gz -C /tmp/sdist-check
+          cd /tmp/sdist-check/razerfw-*
+          python -m venv .venv
+          .venv/bin/pip install . pytest
+          .venv/bin/python -m pytest -q
