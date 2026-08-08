@@ -138,4 +138,19 @@ and rebuilt locally at runtime, and are never redistributed.
 ## Design
 
 Full design: `docs/superpowers/specs/2026-07-24-razer-firmware-updater-design.md`.
-Empirical per-device findings: `docs/hardware-notes.md`. License: GPL-2.0-or-later.
+Empirical per-device findings: `docs/hardware-notes.md`.
+
+## License
+
+Copyright (C) 2026 rashidmya
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full text of version 2 is in [`LICENSE`](LICENSE).
