@@ -1,0 +1,29 @@
+# What goes into the sdist beyond the package itself.
+#
+# setuptools' default heuristic picks up `tests/test*.py` at the top level only,
+# so without this the sdist shipped exactly one test file while
+# `[tool.pytest.ini_options] testpaths = ["tests"]` invited a packager to run
+# `pytest` and read the green exit code as "the suite passes".
+#
+# Patterns here are deliberately narrow rather than a `graft` of the tree.
+# Firmware blobs and extracted vendor binaries must never be distributed
+# (CLAUDE.md constraint 1), and a recursive wildcard is exactly how a cached
+# one gets vacuumed in by accident.
+
+recursive-include tests *.py
+
+# The udev rule (and the sysusers/AUR files beside it) are what make razerfw
+# usable without `sudo`; a PyPI user who never clones the repo has no other way
+# to obtain them.
+recursive-include packaging *.rules *.conf PKGBUILD
+
+# `tests/transport/test_scrub_capture.py` imports this off `tools/` by path, so
+# without it the sdist's suite fails at collection -- which is the same lie in a
+# louder register. The rest of `tools/` is hardware probes and RE scratch and
+# stays out.
+include tools/scrub_capture.py
+
+# No `global-exclude`/`prune` for bytecode: every include above names explicit
+# extensions, so `__pycache__` cannot be reached in the first place, and a
+# no-op exclude only prints "no previously-included files found" on every build.
+# If you ever loosen an include to `*`, add the excludes back with it.
