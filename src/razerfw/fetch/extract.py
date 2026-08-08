@@ -134,10 +134,19 @@ def unpack_updater(
     blobs yet -- it unpacks to inventory what is there.
     """
     check_owner(dest_dir)
-    runner(exe_path, dest_dir)
-    # The unpack creates a whole tree; hand it back before anything is written
-    # into it, so a later unprivileged run is not locked out of its own cache.
-    restore_owner(dest_dir)
+    try:
+        runner(exe_path, dest_dir)
+    finally:
+        # The unpack creates a whole tree; hand it back before anything is
+        # written into it, so a later unprivileged run is not locked out of its
+        # own cache. In a `finally` because the *failed* unpack needs this more
+        # than the successful one does: 7z writes as it goes, so a run that
+        # dies partway has already created root-owned files inside the invoking
+        # user's cache, and leaving them there strands the next unprivileged
+        # `razerfw extract` behind a manual `chown`. `restore_owner` swallows
+        # its own failures by design, so it cannot mask the error propagating
+        # out of the runner.
+        restore_owner(dest_dir)
 
 
 def extract_firmware(

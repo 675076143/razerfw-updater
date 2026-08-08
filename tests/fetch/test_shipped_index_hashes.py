@@ -19,14 +19,14 @@ As of 2026-08-07 this covers **7 of 7** resource blobs: three `concat_sectors`
 encodings, all three device families.
 """
 
-import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from razerfw.cli.main import load_shipped_index
-from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
 from razerfw.index.schema import BlobSource
+from razerfw.index.verify import verify_release_from_roots
 
 #: Where the updaters were unpacked. Searched in order; the first one carrying a
 #: blob's resource keys wins. Several hold a `DeviceUpdater.resources` — Razer
@@ -44,24 +44,34 @@ def resource_blobs():
         for release in entry.firmware:
             for blob in release.blobs:
                 if blob.source is BlobSource.RESOURCE:
-                    yield pytest.param(blob, id=f"{entry.usb_id}-{blob.role}")
+                    yield pytest.param(
+                        (entry, release, blob), id=f"{entry.usb_id}-{blob.role}"
+                    )
 
 
-@pytest.mark.parametrize("blob", list(resource_blobs()))
-def test_the_shipped_hash_is_reproducible_from_the_real_updater(blob):
-    for root in CACHE_ROOTS:
-        if not root.is_dir():
-            continue
-        try:
-            source = find_resources_file(root, blob)
-        except AssembleError:
-            continue
-        image = assemble_from_file(source, blob)
-        digest = hashlib.sha256(image).hexdigest()
-        assert digest == blob.sha256.lower(), (
-            f"{blob.role}: rebuilt {len(image)} bytes hashing {digest}, but the "
-            f"index says {blob.sha256.lower()}. The port does not reproduce what "
-            "Razer's own code generates, and nothing may be flashed on it."
-        )
-        return
-    pytest.skip(f"no cached updater carries {blob.role!r}; see this module's docstring")
+@pytest.mark.parametrize("indexed", list(resource_blobs()))
+def test_the_shipped_hash_is_reproducible_from_the_real_updater(indexed):
+    """The reproduction itself lives in `index/verify.py`, which is also what
+    `razerfw index verify` and the PR CI job call, so there is one
+    implementation rather than an oracle and a lookalike.
+
+    Still parametrised **per blob, not per release**. Grouping the three
+    BlackShark blobs into one case would collapse this from 7 checks to 3 and,
+    worse, make a release skip whenever any one of its blobs was missing from
+    the cache -- silently dropping the blobs that were present and did pass.
+    Per-blob keeps every id, and each blob skips or passes on its own evidence.
+    """
+    entry, release, blob = indexed
+    available = [root for root in CACHE_ROOTS if root.is_dir()]
+    if not available:
+        pytest.skip("no cached updaters; see this module's docstring")
+
+    findings = verify_release_from_roots(
+        entry, replace(release, blobs=(blob,)), roots=available
+    )
+    if findings and "no root contains" in findings[0].message:
+        pytest.skip(f"no cached updater carries {blob.role!r}; see this module's docstring")
+    assert findings == [], (
+        f"{blob.role}: {findings[0].message}. The port does not reproduce what "
+        "Razer's own code generates, and nothing may be flashed on it."
+    )

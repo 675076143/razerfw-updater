@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from razerfw.fetch import extract
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
 from razerfw.fetch.extract import extract_firmware, unpack_updater, verify_blob
 from razerfw.index.schema import Blob, BlobEncoding, BlobSource
@@ -137,6 +138,31 @@ def test_unpack_updater_runs_runner_without_blob_claims(tmp_path):
     unpack_updater(tmp_path / "u.exe", dest, runner=runner)
     assert calls == [(tmp_path / "u.exe", dest)]
     assert (dest / "some.file").exists()
+
+
+def test_unpack_updater_restores_ownership_even_when_the_runner_raises(tmp_path, monkeypatch):
+    """A failed unpack under `sudo` still leaves root-owned litter behind.
+
+    7z writes as it goes, so a run that dies partway has already created files
+    -- as root, owned by root, inside the invoking user's cache. Without the
+    handback the next *unprivileged* `razerfw extract` cannot overwrite them
+    and the operator is stuck behind a manual `chown` at the worst moment,
+    which is precisely the failure `restore_owner` exists to prevent. The
+    error path needs it more than the success path does. `restore_owner` is
+    documented as failure-swallowing, so it is always safe to call here.
+    """
+    restored = []
+    monkeypatch.setattr(extract, "restore_owner", restored.append)
+
+    def die(exe_path, dest_dir):
+        (dest_dir / "half-written.bin").write_bytes(b"partial")
+        raise ExtractError("7z fell over halfway")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ExtractError):
+        unpack_updater(tmp_path / "u.exe", dest, runner=die)
+    assert restored == [dest]
 
 
 @pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")
