@@ -104,28 +104,85 @@ nobody had noticed. Expect it to end with a line naming the byte count and the
 target address; if it does not, you have found something, and that is the
 rehearsal working.
 
-## Step 2 — rehearse the net (does not currently work as written)
+## Step 2 — rehearse the net
 
-⚠ **This step is broken, and was found broken on the 2026-08-08 run: there is
-no window to run `recover` in.** `roundtrip --confirm-bootloader-entry` enters,
-identifies, and exits in a single call — there is no flag to stop partway —
-so by the time a second terminal could run `recover`, the device has already
-left `1532:110e`. The maintainer's attempt at exactly this returned *"no
-device is in bootloader mode."* **Do not attempt this rehearsal as written**;
-it will not show you anything, and it spends a bootloader entry for nothing.
+**`--pause-in-bootloader` now exists** (added 2026-08-08, after the flash this
+runbook otherwise records) and this step works as written. It was previously
+broken — `roundtrip --confirm-bootloader-entry` used to enter, identify and
+exit in a single uninterruptible call, so by the time a second terminal could
+run `recover` the device had already left `1532:110e`; the maintainer's
+attempt at exactly that returned *"no device is in bootloader mode."* The flag
+adds a real window: enter → identify → **wait for you** → exit. `DFUExit`
+always runs eventually — there is no way to make this leave the device in the
+bootloader on purpose.
 
-The fix would be a `--pause-in-bootloader` flag on `roundtrip` that enters,
-identifies, and then waits for the operator — instead of immediately calling
-`DFUExit` — so a `recover --allow-untested` dry run in a second terminal has
-an actual device to find, and the operator decides when to let `roundtrip`
-proceed to exit. **That flag does not exist yet.** Until it does, the
-recovery net's *accept*-path can only be rehearsed the way the 2026-08-08
-flash actually exercised it: for real, via `update`'s delegation to `recover`
-after entry — which is what a full flash does anyway, so there is currently
-no cheaper way to test the net than to use it.
+⚠ This still spends a real bootloader entry, same as the plain round-trip.
+Only do this if you have not already decided to go straight to Step 3 (which
+exercises the net's accept-path for real anyway, via `update`'s delegation to
+`recover`).
 
-⚠ You are on a clock regardless of whether you attempt this step: the
-bootloader self-exited at **t+299 s** on the one occasion it was left idle.
+### What to run
+
+**Terminal 1** — enter the bootloader and pause in it:
+
+```bash
+sudo .venv/bin/razerfw roundtrip --confirm-bootloader-entry --pause-in-bootloader
+```
+
+It runs exactly like the plain round-trip up through `identify`, then prints
+something like:
+
+```
+>>> Paused in the bootloader. In another terminal, run:
+        sudo .venv/bin/razerfw recover --allow-untested
+    (a dry run -- it writes nothing) to see whether recover reaches this device.
+    Press Enter here -- or Ctrl-C -- to release the pause and send DFUExit.
+```
+
+and blocks. Leave it there.
+
+**Terminal 2** — while terminal 1 is paused, run the dry run:
+
+```bash
+sudo .venv/bin/razerfw recover --allow-untested
+```
+
+### What a good result looks like
+
+`recover --allow-untested` should find `1532:110e`, silently pass its own
+control-interface verification (this is R1′, already answered once — the
+bootloader's descriptor wraps the same 90-byte control report the application
+does), resolve the index entry, and print something like:
+
+```
+dry run: would write 19736 bytes to 1532:02a2 at 0x00002000. Re-run with --confirm-flash to write.
+```
+
+No `--confirm-flash` was given, so nothing is written. That message — not an
+error — is "the net reaches the device," the thing Step 2 exists to check. If
+`recover` instead exits with *"no device is in bootloader mode,"* terminal 1
+is not actually paused (check it didn't error out before reaching the pause)
+or the device already self-exited (see the clock below). If it exits with
+*"could not be verified as declaring the standard 90-byte control report,"*
+that is R1′ coming back the bad way — a real, useful, and previously
+unobserved finding, not a bug in the rehearsal.
+
+**Release the pause** by going back to terminal 1 and pressing Enter. It logs
+how long the pause lasted and how it ended, then sends `DFUExit`, waits for
+re-enumeration, and finishes exactly like the plain round-trip.
+
+**Ctrl-C in terminal 1 is safe.** It releases the pause the same as Enter and
+proceeds straight to `DFUExit` — it does not abort the tool and does not
+strand the device. If you get nervous partway through, hitting Ctrl-C is the
+correct move, not something to avoid.
+
+⚠ You are on a clock regardless: the bootloader self-exited at **t+299 s** on
+the one occasion it was left idle, and whether that is an inactivity watchdog
+or an absolute timer is still unresolved. If you have the time and hands off
+the keyboard, waiting out that clock during the pause (instead of pressing
+Enter promptly) is itself a useful experiment — the pause's logged duration is
+exactly the data that would settle it. But that is optional; do not treat it
+as part of the rehearsal's success criteria.
 
 ## Step 3 — the flash
 

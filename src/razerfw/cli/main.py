@@ -287,6 +287,19 @@ def _roundtrip(args) -> int:
     """
     from razerfw.core import roundtrip as roundtrip_module
 
+    # `--pause-in-bootloader` without `--confirm-bootloader-entry` is a dry
+    # run that enters nothing -- there is nothing to pause *in*. Accepting it
+    # silently would teach the operator a flag that does nothing on exactly
+    # the kind of rehearsal run this tool otherwise goes out of its way to
+    # make trustworthy; reject it before anything else runs.
+    if args.pause_in_bootloader and not args.confirm_bootloader_entry:
+        print(
+            "error: --pause-in-bootloader requires --confirm-bootloader-entry "
+            "-- a dry run enters nothing, so there is nothing to pause in.",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
     if args.confirm_bootloader_entry:
         print(
             "WARNING: this sends the irreversible bootloader-entry command.\n"
@@ -301,6 +314,7 @@ def _roundtrip(args) -> int:
         result = roundtrip_module.run_roundtrip(
             index=load_shipped_index(),
             confirm=args.confirm_bootloader_entry,
+            pause=roundtrip_module._pause_for_operator if args.pause_in_bootloader else None,
         )
     except (roundtrip_module.RoundTripError, LockError) as exc:
         print(f"roundtrip: {exc}", file=sys.stderr)
@@ -429,6 +443,18 @@ def main(argv: list[str] | None = None) -> int:
         "--confirm-bootloader-entry", action="store_true",
         help="actually send the irreversible entry command; without this every "
              "precondition is checked and nothing is entered",
+    )
+    # Opens a window between `identify` and `DFUExit` for a second terminal to
+    # run `recover --allow-untested` (a dry run) against a real bootloader-mode
+    # device -- the plain round-trip offers no such window, it exits before a
+    # second terminal could act at all. Requires `--confirm-bootloader-entry`
+    # (checked in `_roundtrip`, not by argparse itself): a dry run enters
+    # nothing, so pausing "in the bootloader" would be pausing nowhere.
+    roundtrip_parser.add_argument(
+        "--pause-in-bootloader", action="store_true",
+        help="after identify, wait for the operator before sending DFUExit "
+             "(requires --confirm-bootloader-entry); Ctrl-C releases the pause "
+             "safely and proceeds to DFUExit, it does not abandon the device",
     )
 
     args = parser.parse_args(argv)  # argparse exits on bad args; let that through

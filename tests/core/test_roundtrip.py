@@ -8,6 +8,7 @@ terminal.
 """
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -494,6 +495,113 @@ def test_the_verified_device_is_the_one_that_gets_driven(tmp_path):
     )
     run_roundtrip(**kwargs)
     assert [d.control_verified for d in driven] == [True]
+
+
+# --- --pause-in-bootloader ---
+#
+# The window this flag creates between `identify` and `DFUExit`, so a second
+# terminal can rehearse `recover --allow-untested` against a real
+# bootloader-mode device. The Ctrl-C/EOFError cases are the ones that matter:
+# get them wrong and the flag becomes a way to strand the device it exists to
+# let people test recovering.
+
+
+def test_pause_defaults_to_none_so_existing_behaviour_is_unchanged():
+    """`None` is not just a default value here, it is a promise: every caller
+    that does not know about this flag must keep getting the old, uninterrupted
+    sequence. Pinning it as a test means a future refactor cannot quietly
+    change it."""
+    import inspect
+
+    assert inspect.signature(run_roundtrip).parameters["pause"].default is None
+
+
+def test_no_pause_injected_means_no_pause_and_dfuexit_still_runs(tmp_path):
+    kwargs, _state = harness(tmp_path)
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    log = (tmp_path / "obs.md").read_text()
+    assert "PAUSED" not in log
+    assert "exit did not answer" in log  # DFUExit really was sent
+
+
+def test_pause_is_called_between_identify_and_dfuexit(tmp_path):
+    """Ordering, not just occurrence: the operator needs the identify result
+    on screen before deciding, and DFUExit must not have gone out yet."""
+    order = []
+
+    class OrderedDriver(FakeBootloaderDriver):
+        def identify_bootloader(self):
+            order.append("identify")
+            return super().identify_bootloader()
+
+        def exit_bootloader(self):
+            order.append("exit")
+            return super().exit_bootloader()
+
+    def pause():
+        order.append("pause")
+
+    kwargs, _state = harness(tmp_path, driver=OrderedDriver(), pause=pause)
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    assert order == ["identify", "pause", "exit"]
+
+
+def test_keyboard_interrupt_during_the_pause_still_sends_dfuexit(tmp_path):
+    """The important one. `KeyboardInterrupt` is a `BaseException`, invisible
+    to the outer `except Exception` -- an operator who hits Ctrl-C while
+    paused wants OUT, and out means DFUExit, not a device abandoned in the
+    bootloader because the tool unwound past its own cleanup."""
+    def pause():
+        raise KeyboardInterrupt
+
+    kwargs, _state = harness(tmp_path, pause=pause)
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    log = (tmp_path / "obs.md").read_text()
+    assert "interrupted" in log.lower()
+    assert "exit did not answer" in log  # DFUExit really was sent, not skipped
+
+
+def test_eof_during_the_pause_also_proceeds_to_dfuexit(tmp_path):
+    """Under sudo with piped/non-TTY stdin, `input()` raises `EOFError`
+    immediately. That is the absence of an operator decision, not one, and
+    must be equally harmless."""
+    def pause():
+        raise EOFError
+
+    kwargs, _state = harness(tmp_path, pause=pause)
+    result = run_roundtrip(**kwargs)
+    assert result.entered and result.returned
+    log = (tmp_path / "obs.md").read_text()
+    assert "eof" in log.lower()
+    assert "exit did not answer" in log
+
+
+def test_pause_outcome_and_duration_reach_the_record(tmp_path):
+    """The duration is the data that would settle whether the bootloader's
+    observed self-exit at t+299s is an inactivity watchdog or an absolute
+    timer -- it has to actually land in the persisted record, not just be
+    computed and discarded."""
+    def pause():
+        pass
+
+    kwargs, _state = harness(tmp_path, pause=pause)
+    run_roundtrip(**kwargs)
+    log = (tmp_path / "obs.md").read_text()
+    assert re.search(r"pause ended after \d+\.\d+s: released by the operator", log)
+
+
+def test_default_pause_implementation_blocks_on_stdin(monkeypatch):
+    """The CLI's own default -- a smoke test that it prompts via `input()`
+    rather than, say, sleeping or doing nothing."""
+    from razerfw.core.roundtrip import _pause_for_operator
+
+    calls = []
+    monkeypatch.setattr("builtins.input", lambda *a: calls.append(a) or "")
+    _pause_for_operator()
+    assert calls
 
 
 def test_the_defaults_delegate_to_core_access(tmp_path):

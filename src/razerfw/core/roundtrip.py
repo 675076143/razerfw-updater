@@ -187,6 +187,35 @@ def _enter_bootloader(device: DetectedDevice, entry: IndexEntry):
         driver.transport.close()
 
 
+def _pause_for_operator() -> None:
+    """Default `--pause-in-bootloader` implementation: block on stdin.
+
+    This is what the CLI passes when the operator asks to pause. It exists so
+    a second terminal has a real device to test `recover --allow-untested`
+    (a dry run) against, in the window between `identify` and `DFUExit` --
+    the plain round-trip has no such window, it exits before a second
+    terminal can act at all.
+
+    Deliberately dumb: it does not time out, validate the input, or do
+    anything with it -- it just blocks until Enter (or Ctrl-C, or a closed
+    stdin) ends it. **Catching `KeyboardInterrupt`/`EOFError` is
+    deliberately NOT done here** -- it happens once, at the call site in
+    `_roundtrip_locked`, so that an injected test double which simply raises
+    either exception exercises the exact same catch a real Ctrl-C or a real
+    non-interactive `sudo` stdin would hit. Duplicating the catch here too
+    would let this function silently absorb the exception before the call
+    site's test coverage ever sees it.
+    """
+    input(
+        "\n>>> Paused in the bootloader. In another terminal, run:\n"
+        "        sudo .venv/bin/razerfw recover --allow-untested\n"
+        "    (a dry run -- it writes nothing) to see whether recover reaches "
+        "this device.\n"
+        "    Press Enter here -- or Ctrl-C -- to release the pause and send "
+        "DFUExit.\n"
+    )
+
+
 def run_roundtrip(
     index: Index,
     *,
@@ -199,6 +228,7 @@ def run_roundtrip(
     open_driver=_open_driver,
     verify_interface=_verify_control_interface,
     read_descriptor=_read_ep0_descriptor,
+    pause: Callable[[], None] | None = None,
     wait_bootloader=wait_for_bootloader,
     wait_application=wait_for_usb_id,
     download=download_firmware,
@@ -214,6 +244,14 @@ def run_roundtrip(
     With `confirm=False` every precondition is checked and nothing is entered,
     which is the useful rehearsal: it proves the image is on disk and verified,
     the daemon can be managed, and the device is the one we think it is.
+
+    `pause`, when not `None`, is called once, after `identify` and before
+    `DFUExit` -- the CLI's `--pause-in-bootloader`. It gives a second terminal
+    a real bootloader-mode device to run `recover --allow-untested` (a dry
+    run) against, which the plain round-trip never offers: it exits before a
+    second terminal could act at all. `None` (the default) means no pause,
+    and that default must never change -- every existing caller and test
+    depends on the round-trip running start to finish uninterrupted.
     """
     if detect is None:  # pragma: no cover - the real detector needs a bus
         from razerfw.core.detect import detect_devices
@@ -229,7 +267,8 @@ def run_roundtrip(
             index, confirm=confirm, cache_dir=cache_dir, record_path=record_path,
             detect=detect, read_version=read_version, enter=enter,
             open_driver=open_driver, verify_interface=verify_interface,
-            read_descriptor=read_descriptor, wait_bootloader=wait_bootloader,
+            read_descriptor=read_descriptor, pause=pause,
+            wait_bootloader=wait_bootloader,
             wait_application=wait_application, download=download, extract=extract,
             stop=stop, start=start, hidraw_root=hidraw_root, monotonic=monotonic,
         )
@@ -247,6 +286,7 @@ def _roundtrip_locked(
     open_driver,
     verify_interface,
     read_descriptor,
+    pause,
     wait_bootloader,
     wait_application,
     download,
@@ -396,6 +436,58 @@ def _roundtrip_locked(
             f"identify (0x10/0x80) returned {reported_pid:#06x}"
             + ("  <-- matches" if reported_pid == 0x02A2 else "  <-- UNEXPECTED")
         )
+
+        if pause is not None:
+            record.note(
+                "PAUSED in the bootloader, operator control. In another "
+                "terminal: `sudo .venv/bin/razerfw recover --allow-untested` "
+                "-- a dry run, it writes nothing -- to see whether recover "
+                "reaches this device. This is the only rehearsal window "
+                "`recover` gets before a real flash; the plain round-trip "
+                "exits before a second terminal could ever act. ⚠ Not "
+                "unlimited time: the bootloader self-exited to the "
+                "application on its own at t+299s the one occasion it was "
+                "left idle (watchdog vs. internal key-scan, unresolved). "
+                "Press Enter, or Ctrl-C, to release the pause and send DFUExit."
+            )
+            pause_started = monotonic()
+            # `pause()` can end three ways and all three must fall through to
+            # `DFUExit` below -- that is the entire safety argument for this
+            # flag existing at all.
+            #
+            # `KeyboardInterrupt` is what a nervous operator actually presses,
+            # and it is a `BaseException`, not an `Exception` -- invisible to
+            # the `except Exception` wrapping this whole sequence further
+            # down. Left uncaught, it would unwind straight past `DFUExit`
+            # and every other step in this function, leaving the device
+            # sitting in the bootloader -- the one outcome a "pause" flag must
+            # never produce; an operator hitting Ctrl-C wants OUT, and out
+            # means back in the application, not the tool quitting on them.
+            # It is caught right here, narrowly, around only the pause --
+            # NOT by widening the outer `except Exception` to `BaseException`.
+            # That would change what happens on every *other* failure in this
+            # function (a failed `enter`, a `wait_bootloader` timeout, a
+            # broken `identify`), where letting Ctrl-C abort immediately is
+            # the correct, existing, and unrelated behaviour. Do not
+            # "simplify" this by removing the narrow catch in favour of a
+            # broader one -- that swaps a contained, deliberate fix for a
+            # much bigger behavioural change, in the one file where that
+            # change would be hardest to catch in review.
+            #
+            # `EOFError` is what a non-interactive stdin gives `input()`
+            # immediately -- `sudo` with piped or redirected input, most
+            # commonly -- and it is not an operator decision, just the
+            # absence of one. It must be equally harmless: proceed exactly as
+            # if no pause had been requested at all.
+            try:
+                pause()
+                outcome = "released by the operator"
+            except KeyboardInterrupt:
+                outcome = "interrupted (Ctrl-C) -- proceeding to DFUExit, not stranding the device"
+            except EOFError:
+                outcome = "stdin closed (EOFError), no pause available -- proceeding to DFUExit"
+            pause_duration = monotonic() - pause_started
+            record.note(f"pause ended after {pause_duration:.3f}s: {outcome}")
 
         record.note("sending DFUExit (0x10/0x05)")
         exit_reply = driver.exit_bootloader()

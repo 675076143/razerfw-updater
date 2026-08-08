@@ -252,6 +252,69 @@ def test_confirm_bootloader_entry_abbreviations_are_rejected_for_roundtrip(monke
             main(["roundtrip", flag])
 
 
+def test_pause_in_bootloader_without_confirm_is_rejected(monkeypatch, capsys):
+    """A dry run enters nothing, so `--pause-in-bootloader` alone would be
+    pausing in a bootloader the device never entered. `run_roundtrip` is
+    stubbed to raise -- this must be caught before the command ever runs, not
+    merely produce a confusing dry-run log."""
+    from razerfw.cli.main import main
+
+    monkeypatch.setattr(
+        "razerfw.core.roundtrip.run_roundtrip", _must_not_be_called("run_roundtrip")
+    )
+    code = main(["roundtrip", "--pause-in-bootloader"])
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "--confirm-bootloader-entry" in err
+
+
+def test_pause_in_bootloader_reaches_run_roundtrip_with_confirm(monkeypatch):
+    """With `--confirm-bootloader-entry` present too, the flag must actually
+    reach `run_roundtrip` as a real (non-`None`) `pause` callable -- otherwise
+    the CLI flag is wired to nothing."""
+    from pathlib import Path
+
+    from razerfw.cli.main import EXIT_OK, main
+    from razerfw.core import roundtrip as roundtrip_module
+
+    captured = {}
+
+    def fake_run_roundtrip(**kwargs):
+        captured.update(kwargs)
+        return roundtrip_module.RoundTripResult(
+            entered=True, returned=True, bootloader_usb_id="1532:110e",
+            reported_pid=0x02A2, record_path=Path("/tmp/roundtrip.md"),
+        )
+
+    monkeypatch.setattr(roundtrip_module, "run_roundtrip", fake_run_roundtrip)
+    code = main(["roundtrip", "--confirm-bootloader-entry", "--pause-in-bootloader"])
+    assert code == EXIT_OK
+    assert captured["pause"] is not None
+
+
+def test_without_pause_in_bootloader_the_pause_kwarg_is_none(monkeypatch):
+    """Regression guard alongside the test above: the flag being present must
+    turn the pause on, and its absence must keep it off -- not always-on."""
+    from pathlib import Path
+
+    from razerfw.cli.main import EXIT_OK, main
+    from razerfw.core import roundtrip as roundtrip_module
+
+    captured = {}
+
+    def fake_run_roundtrip(**kwargs):
+        captured.update(kwargs)
+        return roundtrip_module.RoundTripResult(
+            entered=True, returned=True, bootloader_usb_id="1532:110e",
+            reported_pid=0x02A2, record_path=Path("/tmp/roundtrip.md"),
+        )
+
+    monkeypatch.setattr(roundtrip_module, "run_roundtrip", fake_run_roundtrip)
+    code = main(["roundtrip", "--confirm-bootloader-entry"])
+    assert code == EXIT_OK
+    assert captured["pause"] is None
+
+
 def test_full_confirm_flags_still_work_with_allow_abbrev_false(monkeypatch):
     """Sanity check alongside the abbreviation-rejection tests: turning off
     abbreviation matching must not accidentally reject the correctly spelled
