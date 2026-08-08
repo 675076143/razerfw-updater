@@ -236,7 +236,7 @@ def select_device(
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `cd /home/buga/Dev/openrazer-firmware-updater && .venv/bin/python -m pytest tests/core/test_select.py -v`
-Expected: all 10 PASS
+Expected: all 9 PASS
 
 - [ ] **Step 5: Commit**
 
