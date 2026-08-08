@@ -158,6 +158,42 @@ def test_update_result_carries_the_inner_recover_s_record_path(tmp_path):
     assert result.record_path == expected_record_path
 
 
+def test_passes_read_version_through_to_recover_for_post_flash_confirmation(tmp_path):
+    """`run_update` already had a `read_version` parameter and used it for the
+    pre-flash gate (step 5) -- but until this fix it stopped there: `recover`
+    defaults its own `read_version` to `None`, meaning "skip the post-flash
+    confirmation", and `update` never overrode that default. So the
+    confirmation feature -- read the version back and warn if it is not what
+    was just flashed -- never fired when the write was driven through
+    `update`, which is the entry point for a device's very first flash (the
+    one starting in application mode).
+
+    Asserted two ways: `recover` actually receives a usable `read_version`
+    (not `None`), and calling it produces a value that reaches
+    `UpdateResult.message` -- so this is checking the plumbing works, not just
+    that an argument was forwarded."""
+    calls = []
+
+    def recover(**kwargs):
+        read_version = kwargs["read_version"]
+        assert read_version is not None, (
+            "recover would default to None and skip the confirmation entirely"
+        )
+        version = read_version(device(0x02A2), kwargs["index"].devices[0])
+        calls.append(version)
+
+        class Confirmed(Recovered):
+            message = f"wrote 19736 bytes; version after flash: {version}"
+
+        return Confirmed()
+
+    kwargs, _events = harness(tmp_path, recover=recover)
+    result = run_update(**kwargs)
+
+    assert calls == [Version.parse("2.0")]
+    assert "version after flash: 2.0" in result.message
+
+
 def test_stops_the_daemon_before_entry_and_restarts_it_after(tmp_path):
     """Invariant 7. The daemon is down for the *whole* transition, not just the
     write: a poll landing on the entry command is as bad as one landing

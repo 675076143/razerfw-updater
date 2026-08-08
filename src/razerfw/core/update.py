@@ -291,6 +291,15 @@ def _update_locked(
             start=lambda: None,
             lock=contextlib.nullcontext,
             progress=progress,
+            # `read_version` was resolved to a real reader above (never left
+            # `None`) for the *pre*-flash gate at step 5, but until this fix it
+            # stopped there: `recover` defaults its own `read_version` to
+            # `None`, meaning "skip the post-flash confirmation", so the
+            # feature added for exactly this moment never fired on `update`.
+            # Passing the same reader through means the post-flash read uses
+            # the identical direct-hidraw-not-OpenRazer reader invariant 5
+            # already requires, rather than a second, undeclared default.
+            read_version=read_version,
         )
     finally:
         # Restart only what was stopped. A restart failure must never
