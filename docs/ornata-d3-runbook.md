@@ -112,7 +112,7 @@ selector whenever a second Razer device is connected — the commands below
 already include the Ornata's usb id, `1532:02a2`, for that reason)
 
 ```bash
-cd /home/buga/Dev/openrazer-firmware-updater
+cd /home/buga/Dev/razerfw-updater
 sudo .venv/bin/razerfw update 1532:02a2
 ```
 

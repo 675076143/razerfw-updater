@@ -131,7 +131,7 @@ def test_an_unreachable_device_is_listed_as_such():
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd /home/buga/Dev/openrazer-firmware-updater && .venv/bin/python -m pytest tests/core/test_select.py -v`
+Run: `cd /home/buga/Dev/razerfw-updater && .venv/bin/python -m pytest tests/core/test_select.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'razerfw.core.select'`
 
 - [ ] **Step 3: Write the implementation**
@@ -235,7 +235,7 @@ def select_device(
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cd /home/buga/Dev/openrazer-firmware-updater && .venv/bin/python -m pytest tests/core/test_select.py -v`
+Run: `cd /home/buga/Dev/razerfw-updater && .venv/bin/python -m pytest tests/core/test_select.py -v`
 Expected: all 9 PASS
 
 - [ ] **Step 5: Commit**
@@ -940,7 +940,7 @@ with the maintainer's explicit approval (spec, 2026-08-08)."
 
 - [ ] **Step 1: Run the whole suite**
 
-Run: `cd /home/buga/Dev/openrazer-firmware-updater && .venv/bin/python -m pytest`
+Run: `cd /home/buga/Dev/razerfw-updater && .venv/bin/python -m pytest`
 Expected: everything passes (624 pre-existing + the ~20 added here). If anything unrelated fails, stop and investigate before proceeding — do not paper over it.
 
 - [ ] **Step 2: Update CLAUDE.md**

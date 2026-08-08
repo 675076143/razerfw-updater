@@ -15,7 +15,7 @@
 **Baseline:** 554 tests passing. Verify before starting:
 
 ```bash
-cd /home/buga/Dev/openrazer-firmware-updater
+cd /home/buga/Dev/razerfw-updater
 .venv/bin/python -m pytest -q
 ```
 

@@ -64,7 +64,7 @@ def test_only_the_ornata_is_trusted_above_untested():
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `cd /home/buga/Dev/openrazer-firmware-updater && .venv/bin/python -m pytest tests/index/test_shipped_index.py -v`
+Run: `cd /home/buga/Dev/razerfw-updater && .venv/bin/python -m pytest tests/index/test_shipped_index.py -v`
 Expected: `test_ornata_v3_x_is_indexed` and `test_only_the_ornata_is_trusted_above_untested` both FAIL (trust is still `UNTESTED` in the YAML).
 
 - [ ] **Step 3: Edit the index**
@@ -109,7 +109,7 @@ There is currently no license at all — a release blocker. Decision from the sp
 - [ ] **Step 1: Fetch the canonical GPLv2 text**
 
 ```bash
-cd /home/buga/Dev/openrazer-firmware-updater
+cd /home/buga/Dev/razerfw-updater
 curl -sSf -o LICENSE https://www.gnu.org/licenses/gpl-2.0.txt
 head -3 LICENSE   # expect: "GNU GENERAL PUBLIC LICENSE / Version 2, June 1991"
 ```
@@ -692,6 +692,14 @@ git commit  # subject: "Add AUR packaging with udev and sysusers integration"
 
 Ordering matters: the PyPI trusted publisher must exist **before** the tag push, or the publish workflow fails.
 
+⚠ **The GitHub repository was renamed to `rashidmya/razerfw-updater` on 2026-08-08**,
+after this plan was written. Steps below use the new name; the old name still
+appears in this file's earlier quoted code blocks, which record what was
+specified rather than what shipped — the committed `pyproject.toml`,
+`README.md` and `PKGBUILD` all carry the new URLs. The rename matters most in
+Step 3: a trusted publisher registered against the old repository name will not
+match the OIDC claim, and the publish job will fail.
+
 **Files:**
 - Modify: `packaging/aur/PKGBUILD` (real sha256 after the tag exists)
 
@@ -706,14 +714,14 @@ Ordering matters: the PyPI trusted publisher must exist **before** the tag push,
 
 ```bash
 git push origin master
-# then: https://github.com/rashidmya/openrazer-firmware-updater/actions
+# then: https://github.com/rashidmya/razerfw-updater/actions
 ```
 
 - [ ] **Step 3 (MANUAL, maintainer): Register the PyPI trusted publisher**
 
 On https://pypi.org → account → Publishing → "Add a new pending publisher":
 - PyPI project name: `razerfw`
-- Owner: `rashidmya` · Repository: `openrazer-firmware-updater`
+- Owner: `rashidmya` · Repository: `razerfw-updater`
 - Workflow name: `publish.yml` · Environment name: `pypi`
 
 Also create the `pypi` environment in the GitHub repo settings (Settings → Environments → New environment → `pypi`).
