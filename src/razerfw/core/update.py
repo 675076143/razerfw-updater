@@ -176,9 +176,10 @@ def _update_locked(
     if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
         raise UpdateError(
             f"{device.usb_id}: this device is already in bootloader mode. "
-            "`update` cannot enter a bootloader from a bootloader -- run "
+            "`update` cannot enter a bootloader from a bootloader -- try "
             f"`razerfw recover {device.usb_id}` instead, which re-drives a "
-            "flash from there."
+            "flash from there for families whose flash protocol razerfw has "
+            "reversed, and refuses without writing for the rest."
         )
 
     # 2. Invariant 3. A guessed interface is never a write target.

@@ -91,6 +91,25 @@ def format_table(results: list[CheckResult]) -> str:
     return "\n".join(lines) + "".join(notes)
 
 
+#: Tail of every "you are stranded, here is the way out" hint.
+#:
+#: `recover` refuses any family whose flash protocol razerfw has not reversed
+#: (`drivers/registry.supports_bootloader_entry`), and **nothing available at
+#: hint time can tell which family this is**: bootloader PIDs are shared --
+#: `1532:110e` is the Ornata's *and* the DeathAdder receiver's -- and only the
+#: bootloader's `identify` reply resolves it, which is device I/O `check` is
+#: forbidden to do (constraint 5). So the hint must offer the route without
+#: promising it: the alternative, staying silent about the refusal, is telling
+#: someone whose keyboard has stopped being a keyboard to run a command that
+#: then declines. One constant, shared by all three hint sites (`check`, the
+#: `update`-on-a-bootloader redirect, and `index verify --device`), so they
+#: cannot drift into making different promises about the same command.
+_RECOVER_MAY_REFUSE = (
+    " razerfw only drives bootloaders for families whose flash protocol it has "
+    "reversed, so `recover` may refuse -- it writes nothing if it does."
+)
+
+
 def _recover_selector(device) -> str:
     """The selector to hand `recover` for a device stranded in its bootloader.
 
@@ -130,8 +149,8 @@ def _check() -> int:
     if stranded:
         print(
             "\nA device is in bootloader mode — a previous flash may have been "
-            "interrupted. Run `razerfw recover "
-            f"{_recover_selector(stranded[0].device)}` to re-drive it.",
+            "interrupted. It may be recoverable: try `razerfw recover "
+            f"{_recover_selector(stranded[0].device)}`.{_RECOVER_MAY_REFUSE}",
             file=sys.stderr,
         )
     unknown = [r for r in results if r.status is Status.UNKNOWN_DEVICE]
@@ -251,8 +270,8 @@ def _update(args) -> int:
     if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
         print(
             f"{device.usb_id}: this device is already in bootloader mode. "
-            "Run `razerfw recover` — `update` cannot enter a bootloader from a "
-            "bootloader.",
+            "Try `razerfw recover` — `update` cannot enter a bootloader from a "
+            f"bootloader.{_RECOVER_MAY_REFUSE}",
             file=sys.stderr,
         )
         return EXIT_ATTENTION
@@ -736,8 +755,9 @@ def _index_verify(args) -> int:
         if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
             print(
                 f"\n{device.usb_id}: this device is in bootloader mode — a "
-                "previous flash may have been interrupted. Run `razerfw recover "
-                f"{_recover_selector(device)}` to re-drive it.",
+                "previous flash may have been interrupted. It may be "
+                f"recoverable: try `razerfw recover {_recover_selector(device)}`."
+                f"{_RECOVER_MAY_REFUSE}",
                 file=sys.stderr,
             )
             # A Finding rather than an early return: this is a fact about the

@@ -110,6 +110,27 @@ def test_bootloader_hint_names_the_usbfs_node_not_the_shared_id(monkeypatch, cap
     assert "recover 1532:110e" not in err
 
 
+def test_bootloader_hint_does_not_promise_a_recovery_that_may_refuse(monkeypatch, capsys):
+    """`recover` refuses families with no reversed flash protocol, and `check`
+    cannot know which family a stranded device belongs to.
+
+    Bootloader PIDs are shared -- `1532:110e` is the Ornata's *and* the
+    DeathAdder receiver's -- and only the bootloader's `identify` reply tells
+    them apart, which is device I/O `check` is forbidden to do (constraint 5).
+    The hint used to end "to re-drive it", i.e. a flat promise; on a `standard`
+    or `kraken` device that promise is false, and the reader is someone whose
+    device has stopped working.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.IN_BOOTLOADER).device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.IN_BOOTLOADER, current=None)])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert "may be recoverable" in err
+    assert "may refuse" in err
+    assert "writes nothing" in err
+    assert "to re-drive it" not in err
+
+
 def test_outdated_outranks_unreadable_in_exit_code(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
     monkeypatch.setattr(
@@ -1196,6 +1217,10 @@ def test_index_verify_device_in_bootloader_mode_is_not_absent_from_the_index(
     captured = capsys.readouterr()
     assert "not in the index" not in captured.err
     assert "razerfw recover /dev/bus/usb/001/013" in captured.err
+    # The same hint as `check`'s, so it carries the same caveat: `recover`
+    # refuses families with no reversed flash protocol, and this call site
+    # cannot tell which family a shared bootloader PID belongs to either.
+    assert "may refuse" in captured.err
     assert "bootloader mode" in captured.out
     assert "1 unavailable" in captured.out
 
