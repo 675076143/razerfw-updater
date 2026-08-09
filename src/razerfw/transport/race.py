@@ -240,7 +240,7 @@ class RaceTransport:
     def get_input_report(self) -> bytes:
         """Issue one HIDIOCGINPUT (GET_REPORT Input) and return 62 bytes."""
         buffer = bytearray(rf.REPORT_SIZE)
-        buffer[0] = rf.HID_REPORT_ID
+        buffer[0] = rf.HID_REPLY_REPORT_ID
         try:
             self._ioctl(self._fd, hidiocginput(rf.REPORT_SIZE), buffer)
         except OSError as exc:

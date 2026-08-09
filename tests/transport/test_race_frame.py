@@ -101,3 +101,20 @@ def test_looks_like_version_reply_predicate():
     good = rf.build_reply(status=0x00, role=0x00, data=b"1.0")
     assert rf.looks_like_version_reply(good) is True
     assert rf.looks_like_version_reply(bytes(62)) is False
+
+
+def test_tx_and_reply_report_ids_are_different():
+    """TX is report ID 0x06; the reply comes back under 0x07, not 0x06.
+
+    The RE only ever established the transmit side (`parseTxDataToPacket` emits
+    `movb $0x6`) and never covered which report ID the device answers under. The
+    BlackShark's own report descriptor settles it: on vendor usage page 0xFF13
+    the collection declares report ID 0x06 as Output (61 data bytes) and report
+    ID 0x07 as Input (61 data bytes). Asking for 0x06 on the input side matches
+    nothing -- which is exactly how the first hardware probe failed, silently,
+    as a 2 s timeout. Unifying these two constants reintroduces that bug.
+    """
+    assert rf.HID_REPORT_ID == 0x06
+    assert rf.HID_REPLY_REPORT_ID == 0x07
+    assert rf.build_version_read_report(rf.ROLE_AGENT)[0] == rf.HID_REPORT_ID
+    assert rf.build_reply(status=0x00, role=0x00, data=b"1.0")[0] == rf.HID_REPLY_REPORT_ID

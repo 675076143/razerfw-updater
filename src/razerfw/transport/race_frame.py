@@ -33,6 +33,14 @@ from dataclasses import dataclass
 #: The only race ID this module -- and therefore the shipped RACE code -- may build.
 RACE_VERSION_READ = 0x1C07
 HID_REPORT_ID = 0x06
+#: The reply arrives under a *different* report ID. The RE only ever established
+#: the TX side (``parseTxDataToPacket`` emits ``movb $0x6``); it never covered
+#: which report ID the device answers under. The BlackShark's own report
+#: descriptor settles it: on vendor usage page 0xFF13 the collection declares
+#: report ID 0x06 as **Output** (61 data bytes) and report ID 0x07 as **Input**
+#: (61 data bytes). Asking for 0x06 on the input side matches nothing, which is
+#: exactly how the first hardware probe failed. Read from the device, 2026-08-09.
+HID_REPLY_REPORT_ID = 0x07
 MTU = 59
 REPORT_SIZE = 62
 #: Version read is on the ordinary command plane, not the flash plane (0x15).
@@ -148,7 +156,7 @@ def build_reply(*, status: int, role: int, data: bytes) -> bytes:
     ) + payload
     if len(frame_after_channel) > MTU:
         raise RaceFrameError("canned reply exceeds a single report")
-    report = bytes([HID_REPORT_ID, len(frame_after_channel), DEFAULT_CHANNEL])
+    report = bytes([HID_REPLY_REPORT_ID, len(frame_after_channel), DEFAULT_CHANNEL])
     report += frame_after_channel
     report += bytes(REPORT_SIZE - len(report))
     return report
@@ -164,8 +172,10 @@ def parse_version_reply(report: bytes) -> VersionReply:
     """
     if len(report) < 3:
         raise RaceFrameError("reply shorter than the HID wrapper")
-    if report[0] != HID_REPORT_ID:
-        raise RaceFrameError(f"reply report ID {report[0]:#04x} != {HID_REPORT_ID:#04x}")
+    if report[0] != HID_REPLY_REPORT_ID:
+        raise RaceFrameError(
+            f"reply report ID {report[0]:#04x} != {HID_REPLY_REPORT_ID:#04x}"
+        )
     nbytes = report[1]
     frame = report[3 : 3 + nbytes]
     # frame = packet_type, race_type, len_lo, len_hi, id_lo, id_hi, status, role,
