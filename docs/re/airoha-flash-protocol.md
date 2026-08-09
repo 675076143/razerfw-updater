@@ -59,13 +59,17 @@ this:
   caller, or platform/protocol semantics. Reasonable, not proven by the bytes.
 - **unknown** — not established; collected in **Gaps**.
 
-Three compound labels are also used, and mean exactly this:
+Four further labels are also used, and mean exactly this:
 
 - **mixed** — a section whose items carry different labels; each item is labelled
   individually and the section header is only a warning not to read one label
   across the whole thing.
 - **confirmed — names only** / **confirmed — method** — the *names* or the
   *procedure* are read out of a file; no claim is made about values or behaviour.
+- **observed on hardware** — a measurement taken from a real device, not read
+  from a file. Used exactly once (*What the device reported today*), because
+  this cycle permits exactly one read-only round trip. It is not `confirmed`:
+  reproducing it needs the same hardware in the same state, not the same file.
 - ⚠ **confirmed as an absence** — a search was run and found nothing. This is
   **weaker than `confirmed`** and must be read as such: it is only ever as strong
   as the search behind it, and it fails silently when the search was aimed at the
@@ -755,8 +759,11 @@ The read-only probe Task 3 wanted resolved first is fully visible from here:
 `QUERY_SINGLE_FOTA_INFO` / `QUERY_DUAL_FOTA_INFO` with an ASCII version in
 `extra3`. Two parsing quirks in `OnCompareDeviceVersion`, both **confirmed**:
 for the `DUAL` PIDs (including `0576`) the headset string is split on its **first
-space** and only the tail kept — so the reply carries **at least two
-space-separated fields** (Gap 13) — and any version longer than 6 characters has
+space** and only the tail kept — so the reply carries at least two
+space-separated fields; 🚧 **Task 6 has since closed Gap 13 and made that
+*exactly* two, `"<agent> <partner>"`, with the compared value being the
+partner's — see *The version field, and whether it is OpenRazer's*** — and any
+version longer than 6 characters has
 its last dot-component dropped. The `"0.2.0"` → `"1.1.1.0"` quirk already
 recorded in `blackshark-v3-updater.md` is confirmed present.
 
@@ -1182,15 +1189,16 @@ a one-experiment gap rather than a shrug. Two things around it *are* settled:
 what the Airoha payload is, and that the two readings would not be
 interchangeable even if they shared a source.
 
-### The payload is text, and the device is what emits it (confidence: confirmed)
+### The payload is text, and the device is what emits it (confidence: mixed — labelled per item)
 
-`RaceGetAgentClientVersion::respParser` calls its base validator, then reads the
-byte at **+2** past the start of the response body — `status`, `role`,
-`data_len`, exactly the XML's layout — and if it is zero logs `version length = 0`
-and returns false. Otherwise it copies **`data_len` bytes, verbatim**, from **+3**
-into a `vector<uint8>` wrapped in a plain `RaceBaseResult`. It formats nothing.
+**confirmed:** `RaceGetAgentClientVersion::respParser` calls its base validator,
+then reads the byte at **+2** past the start of the response body — `status`,
+`role`, `data_len`, exactly the XML's layout — and if it is zero logs
+`version length = 0` and returns false. Otherwise it copies **`data_len` bytes,
+verbatim**, from **+3** into a `vector<uint8>` wrapped in a plain
+`RaceBaseResult`. It formats nothing.
 
-Neither does the task above it:
+**confirmed:** neither does the task above it:
 
 - `QueryFwVersionTask::getResults` (`msgID` **10003** = `QUERY_SINGLE_FOTA_INFO`)
   walks the payload byte range and appends **each byte as a `char`**.
@@ -1201,11 +1209,19 @@ Both then `snprintf(<message> + 0x18, 1024, "%s", …)` into the message's
 1,024-byte character buffer — the field the managed layer reads as
 `Result.extra3`.
 
-**So the dots and digits in `extra3` came off the wire.** There is no numeric
-decode, no BCD conversion, no dot-joining and no hex rendering anywhere on this
-path. The `ByteUtility::BytesToHexString` and `IntegerToHexString<uint16>` calls
-that *do* appear in these two functions render the **device handle** into the
-results-map key (`READ_FW_VERSION(<handle>)`) — they never touch the version.
+**So the dots and digits in `extra3` came off the wire** — ⚠ **confirmed as an
+absence**, which is weaker than `confirmed` and should be read as such. The
+claim is that there is no numeric decode, no BCD conversion, no dot-joining and
+no hex rendering anywhere on this path. **What was searched:** all three
+functions above, plus `RaceGetAgentClientVersion::respParser`, disassembled end
+to end with every call relocation enumerated and demangled — not a keyword
+filter over the object. The only string-producing calls in any of them are
+`ByteUtility::BytesToHexString` and `IntegerToHexString<uint16>`, and both render
+the **device handle** into the results-map key (`READ_FW_VERSION(<handle>)` in
+the `DUAL` task; `READ_AGENT_FW_VERSION(` and `QUERY_FOTA_STATE(` in the single
+one). Neither ever touches the version. *Caveat:* this covers the FOTA
+version path only — it says nothing about what other tasks do with other
+payloads, and *Where it is stored* below has a counter-example.
 
 ### `extra3` for `QUERY_DUAL_FOTA_INFO`, exactly — Gap 13 closed (confidence: confirmed)
 
@@ -1220,25 +1236,39 @@ extra3 = "<agent version> <partner version>"
 ```
 
 Two fields, one separator, no labels, nothing after them but the buffer's zero
-fill. That is the whole layout, and **Gap 13 is closed**. The relocation order
-inside the function fixes which is which: both `READ_FW_VERSION(` keys and their
-map lookups precede both `READ_FW_VERSION_CLIENT(` ones, and the space is
-prepended to the *client* string before it is appended to the *agent* string.
+fill. That is the whole layout, and **Gap 13 is closed**.
+
+**Which field is which is a direct reading, not an inference from call order.**
+The object retains CodeView `S_LOCAL` records, and they name the three locals
+outright: **`versionA`**, **`versionP`** and **`ret_version`**. Their frame
+offsets differ by exactly the deltas between the three stack slots the
+disassembly uses — `0x70` between the first two, `0x20` between the second and
+third — which ties `versionA` to the slot filled from the `READ_FW_VERSION(`
+lookup, `versionP` to the one filled from `READ_FW_VERSION_CLIENT(`, and
+`ret_version` to the joined result. The vendor's own names say agent, partner,
+return. The two literals decode as expected too: `??_C@_01CLKCMJKC@?5@` is a
+single space and `??_C@_02DKCKIIND@?$CFs@` is `"%s"`. Call order agrees — both
+`READ_FW_VERSION(` keys and lookups precede both `READ_FW_VERSION_CLIENT(` ones —
+but it is now corroboration rather than the argument.
 
 ⚠ **The order is not cosmetic.** `OnCompareDeviceVersion` splits on the **first**
 space and keeps the **tail** (Task 4) — so for the seven headset PIDs listed in
 that branch (`0567 0576 0A4E 101C 0579 0A51 101F`) the vendor gates the headset
 flash on the **partner** version, the one belonging to `headsetslavefw.bin`. The
-agent's value is never compared against anything; it survives only inside the
-`Console.WriteLine` that logs the raw string. An implementation that reads one
-version and calls it "the headset's" is not reproducing the vendor's decision.
+agent's value is never **version**-compared: it reaches `Console.WriteLine` with
+the raw string, and it is inside the raw string that the caller substring-matches
+for `BATTERY_LEVEL_LOW` before any of this runs — but no `System.Version` is ever
+built from it. An implementation that reads one version and calls it "the
+headset's" is not reproducing the vendor's decision.
 
 ### How many components, and how the host normalises them (confidence: mixed)
 
 **confirmed**, from `OnCompareDeviceVersion` in the decompiled updater, in the
 order it applies them:
 
-1. `DUAL` PIDs only: split on the first space, keep the tail, trim.
+1. Gated on **both** the PID being one of the seven **and** the reply being the
+   headset's (`isHeadset`) — the dongle's own reply never takes this branch:
+   split on the first space, keep the tail, trim.
 2. If the string starts with `v`, **drop the `v`**. The device is therefore
    expected to be *able* to prefix its version; this was not recorded before.
 3. The literal remap `"0.2.0"` → `"1.1.1.0"`.
@@ -1267,24 +1297,44 @@ answers as an agent of its own. A BlackShark V3 Pro therefore exposes **three**
 FOTA versions across its two USB devices: dongle, headset master (agent), headset
 slave (partner), matching its three images exactly.
 
-**confirmed:** `0x1C07` is a **FOTA-plane** command, sitting in the opcode block
-with erase, program and commit. Nothing in the request names an address, a
+**confirmed:** `0x1C07` is a **FOTA-plane** command, belonging to the same
+opcode book and the same FOTA command set as erase, page program and commit.
+*Caveat:* that is set membership, not numeric adjacency — commit is a `0x1Cxx`
+neighbour but erase and page program are `0x0402`/`0x0404`/`0x0432`, in the
+storage range (*The opcode book*). Nothing in the request names an address, a
 partition or a key — one role byte, and the device resolves the rest internally.
 **Where the bytes physically live on the device is not established by anything in
 these binaries**, and no request field would reveal it.
 
 **confirmed:** it is not the only version the device will hand out.
-`RACE_READ_NVDM_VERSION` is a different command on a different plane — the XML
-command book gives it `race_id` **`0x0A0C`** (`RACE_NVKEY_READFULLKEY_RETURN_NVID`,
-the generic NV-key read) with `nv_id` **`0x1001`** and a `uint16` `data_len` of
-1000 — and `GetNvdmVersionTask::getResults` publishes it as `msgID` **9001**,
-which is `CHIP_SETTING`: the very notification the managed layer waits for before
-calling `RequestDFUInfoEx` (Task 4, step 3). **The updater uses 9001 purely as a
-readiness signal and never reads its payload.** So the Airoha side alone carries
-at least two version-shaped fields in two different storage domains — an NVDM key
-and whatever `0x1C07` reads (Gap 26).
+`RACE_READ_NVDM_VERSION` is a different command on a different plane. The XML
+command book gives it `race_id` **`0x0A0C`** with `nv_id` **`0x1001`** and a
+`uint16` `data_len` of 1000; `0x0A0C` is the **generic NV-key read**, serving
+five of the book's 46 commands — `RACE_READ_NV`, `RACE_READ_PRODUCT_CATEGORY`,
+`RACE_READ_NVDM_VERSION`, `RACE_READ_DEFAULT_DEVICE_NAME` and
+`RACE_GET_MULTI_AI_STATUS` — discriminated only by `nv_id`. The enum name
+`RACE_NVKEY_READFULLKEY_RETURN_NVID` this document gives it elsewhere comes from
+the **`.lib`**, not the XML: zero hits in `AirohaHidCoreDll.dll` and zero in the
+command book, nine in `AirohaHidCoreLib.lib`.
 
-### The verdict on EEPROM `0x0030` (confidence: unknown)
+`GetNvdmVersionTask::getResults` publishes the result as `msgID` **9001**, which
+is `CHIP_SETTING`: the very notification the managed layer waits for before
+calling `RequestDFUInfoEx` (Task 4, step 3). **The managed layer uses 9001 purely
+as a readiness signal and never reads its payload.**
+
+⚠ **The native layer is a different matter, and this is the counter-example to
+the absence claim above.** `GetNvdmVersionTask::getResults` *does* read the
+payload — `movzbl (%rax), %ebx` takes byte **[0]** — and then does two things
+with it: it branches on it (`cmpb $0x1, %bl`), and it **adds it to the address of
+the `"NvdmVersion="` string literal** and scans from there. That is pointer
+arithmetic on a string constant driven by a device-supplied byte, where
+formatting was plainly intended; it reads out-of-bounds for any value the
+literal is shorter than. It is a vendor defect, it is on the very first
+notification of every session, and an implementer must not copy it. So the
+Airoha side alone carries at least two version-shaped fields in two different
+storage domains — an NVDM key and whatever `0x1C07` reads (Gap 26).
+
+### The verdict on EEPROM `0x0030` (confidence: mixed — the verdict itself is unknown)
 
 **Undetermined.** Not "probably different", not "probably the same": what would
 decide it is in neither binary.
@@ -1338,7 +1388,7 @@ part is **confirmed**: the updater compares the **partner** version for `0576`,
 while `read_version` returns a single role-less value. Whatever `1.0` is, it is
 not the quantity `OnCompareDeviceVersion` gates on.
 
-### What would settle it, exactly — Gap 25
+### What would settle it, exactly — Gap 25 (confidence: mixed — labelled per item)
 
 One read-only round trip, on the Airoha HID interface of `1532:0576`, in
 USB-cable mode:
@@ -1354,24 +1404,40 @@ components — they are different fields, and `check`'s `1.0` is not a firmware
 version in the sense the updater means. Either way the step is a **read**: no
 session is opened, no erase, no write, nothing is modified.
 
-🚧 **razerfw cannot do this today, deliberately.** `KrakenDriver` overrides
-`read_version` and nothing else, and razerfw has no RACE transport at all: no
-report-ID `0x06` 62-byte path, no `SET_REPORT`/`GET_REPORT` control-transfer path
-(Gap 23), no frame builder. Adding one is a driver, and the driver belongs to the
-next spec — this cycle writes nothing to hardware and adds no transport. The gap
-is one experiment wide, and the experiment is safe; it is simply not this
-cycle's.
+🚧 **razerfw cannot do this today** (**confirmed**, from the tree at this commit).
+`KrakenDriver` overrides `read_version` and nothing else, and razerfw has no RACE
+framing anywhere: no frame builder, no opcode table, no `0x06` report path.
 
-### What the device reported today
+⚠ **The control-transfer plumbing, however, already exists — do not reuse it
+naively.** `src/razerfw/transport/usbfs.py` implements exactly the
+`SET_REPORT`/`GET_REPORT` path Gap 23 is about: `USBDEVFS_CONTROL`,
+`bmRequestType` `0x21`/`0xa1`, `bRequest` `0x09`/`0x01`, `wValue` `0x0300`,
+hardware-validated 5/5 on 2026-08-07 against the Ornata. But every one of those
+values is **fixed**: `wValue 0x0300` is report **type 3 (Feature), report id
+`0x00`**, and both directions assert `len == REPORT_SIZE`, which is **90**. A
+RACE frame is report id **`0x06`** at **62** bytes. The transport therefore
+cannot carry one without being parameterised on report type, id and size — and
+a port that points `usbfs.py` at the Airoha interface unchanged will send a
+90-byte Feature report with the wrong id, not a RACE frame.
 
-**Observed on hardware, not read from a binary** — the one read-only device round
-trip this cycle permits. `.venv/bin/razerfw check`, run once, 2026-08-09:
+So what is missing is **framing plus parameterisation**, not a transport from
+scratch. That is still a driver, and the driver belongs to the next spec — this
+cycle writes nothing to hardware and adds no transport. The gap is one
+experiment wide, and the experiment is safe; it is simply not this cycle's.
+
+### What the device reported today (confidence: observed on hardware)
+
+**Observed, not read from a binary** — the only claim in this document sourced
+that way, and the one read-only device round trip this cycle permits. It is
+neither `confirmed` (nothing was read out of a file) nor `inferred`: it is a
+single measurement, reproducible only by someone holding the same hardware.
+`.venv/bin/razerfw check`, run once, 2026-08-09:
 
 | device | USB ID | current | latest | status |
 |---|---|---|---|---|
 | Razer Inc BlackShark V3 Pro | `1532:0577` | `1.0` | — | no firmware known |
 
-⚠ **That is the dongle, not the headset.** `1532:0576` — the USB-cable PID the
+**That is the dongle, not the headset.** `1532:0576` — the USB-cable PID the
 version-scheme question is about — was **not connected**, so the paper comparison
 above stands unchanged and nothing here decides it.
 
