@@ -62,20 +62,51 @@ Two independent name sources agree and are used together:
 ### Reproducing the extraction
 
 The symbol set was taken **unfiltered** — every `?`-prefixed string in the file,
-then demangled, then searched — rather than grepping the mangled names for
-flash-related keywords first. That matters: the keyword pre-filter the cycle plan
-specified would have missed the entire session/lifecycle layer, the `Agent`/
-`Partner` axis and the transport classes, because those names contain none of its
-terms. **Demangle first, filter second.**
+then demangled, then searched — rather than grepping the *mangled* names for
+flash-related keywords first. **Demangle first, filter second.**
 
-Two gotchas for anyone redoing it:
+That is not a stylistic preference. The cycle plan's keyword pre-filter keeps
+**6,463** of the 23,822 symbols, and measuring what it drops (counts are
+`pre-filter / total` symbols per name):
 
-- `llvm-undname` echoes each input line and appends a blank line, so its raw
-  output is **3×** the input line count. Strip with `grep -v '^?'` before counting
-  or `sort -u`, or the totals are meaningless.
-- Command-name literals like `RACE_FOTA_COMMIT` are **not** recoverable from
-  demangled output — `llvm-undname` truncates decoded string literals at 32
-  characters. They need a separate plain `strings` pass over the `.lib`.
+| dropped entirely | partially captured | fully captured |
+|---|---|---|
+| `CommitTask` 0/115, `CancelTask` 0/36, `StartTransactionTask` 0/70, `QueryStateTask` 0/101, `AirohaSDK` 0/92, `TxScheduler` 0/88, `ApiScheduler` 0/87, `CheckPartnerExistenceTask` 0/38, `AirohaCmdRecipient` 0/3 | `HidTransport` 9/121, `H4Transport` 12/115, `UartPhy` 7/126, `SkipType` 59/74 | `AgentProgramDiffFotaStorageTask` 60/60, `PartnerProgramDiffFotaStorageTask` 59/59, `FotaPingTask` 36/36 |
+
+So the filter loses **most of the session/lifecycle layer** and the whole
+command-recipient routing model, and reduces the transports to the ~8% of their
+surface whose names happen to contain a keyword — which is where `parseRace`
+lives, so they look present while nearly all of them is gone. It does *not* lose
+the `Agent`/`Partner` program tasks, whose names already contain filter terms.
+The lesson is narrower than "the filter is useless": **a name-keyword filter
+cannot find the layers whose vocabulary you don't yet know**, and those are
+exactly the layers a taxonomy pass exists to discover.
+
+Two `llvm-undname` gotchas for anyone redoing it:
+
+- It echoes each input line and appends a blank line, so its raw output is **3×**
+  the input line count. Strip with `grep -v '^?'` before counting or `sort -u`,
+  or the totals are meaningless.
+- **Command-name literals mostly cannot be recovered from demangled output at
+  all** — a separate plain `strings` pass over the `.lib` is required. Two
+  distinct reasons, both verified here:
+  1. **Most have no symbol.** `RACE_FOTA_COMMIT` has **no `??_C@` entry**
+     anywhere in the 23,822 symbols; it exists only as raw `.rdata` string data.
+     Demangling cannot reach it by any means.
+  2. **Those that do have one are truncated by MSVC, not by the demangler.**
+     The `??_C@` mangling encodes at most **32 bytes of the literal including its
+     NUL terminator**, so at most 31 characters survive into the symbol name.
+     Across every `??_C@` symbol in this file the decoded content never exceeds
+     31 source bytes. The 38-character `check dongle relay HID recipient fail!`
+     is stored as `??_C@_0CH@…` — its length field records the true 39 bytes
+     while only `check dongle relay HID recipien` is encoded.
+
+  ⚠ **The trailing `...` in demangled output is not a truncation marker.**
+  `llvm-undname` appends it unconditionally: the 18-character
+  `??_C@_0BD@IAEMGBKC@RACE_FACTORY_RESET@` — nowhere near any limit, and fully
+  intact — still demangles to `"RACE_FACTORY_RESET"...`. Reading those dots as
+  "something was cut" will make you distrust complete strings and trust
+  incomplete ones.
 
 Cache artifacts (never committed — constraint 1) live in `~/.cache/razerfw/`:
 `airoha-symbols-mangled.txt` (all 23,822, = `airoha-symbols-all-mangled.txt`),
@@ -234,10 +265,20 @@ about a fifth of the real operation set, and two of its readings need correcting
   | `startSingleCommit(uint)` | ✅ | — |
   | `startDualCommit(uint)` | — | ✅ |
 
-  So **`Dual` commit is reachable only through the *relay* control class**, while
-  the direct control class commits *single*. That is the sharpest hint yet that
-  the two axes are coupled in practice even though they are distinct in naming —
-  and it is a concrete thing for Task 4 to confirm from the managed call order.
+  So the only `Dual` commit **entry point** is on the *relay* control class,
+  while the direct control class exposes only *single* commit. Indeed
+  `AirohaFotaControl` has no `Dual*` method at all — the only two on any
+  `*FotaControl` class are `startDualCommit` and `startDualFotaExt`, both on
+  `AirohaRelayFotaControl`.
+
+  ⚠ **That is a statement about entry points, not about reachability.**
+  `DualCommitTask` (39 symbols) and `DualRaceCommit` (29) are free-standing
+  classes;
+  a `Dual` commit *packet* is constructible without going near the relay class,
+  and nothing in the symbols shows that only the relay path drives them. Read
+  this as the sharpest hint yet that the two axes are coupled in practice despite
+  being distinct in naming — and as a concrete thing for Task 4 to confirm or
+  refute from the managed call order, not as a proven constraint.
 
 ### Two loose ends worth naming now
 
