@@ -1460,11 +1460,21 @@ instruction:
   function returns `0` if it exceeds 8.
 - **The initial value is hardcoded `0`** (`xorl %ebx,%ebx`) and is the one thing
   in the routine that is *not* configurable.
-- **Input is fed MSB-first** — the routine bit-reverses each byte and then
-  consumes bit 0, which is the original bit 7. So `refin = false`.
-- ⚠ **The returned byte is bit-reversed.** After the message, the routine feeds
-  `degree` zero bits, applies one final conditional reduction, and then
-  **reverses the result byte** before returning it. So `refout = **true**`.
+- **Input is fed MSB-first, so `refin = false`** — ⚠ *despite* the routine
+  bit-reversing every input byte first (block at `0x129–0x189`). The reversal is
+  there so the inner loop can consume bits with `andb $0x1,%dl` / `shrb %r9b`,
+  and bit 0 of the reversed byte **is** bit 7 of the original. Net effect: the
+  original MSB goes in first. Anyone who spots the input reversal and concludes
+  `refin = true` will get a wrong CRC on every page.
+- ⚠ **The returned byte is bit-reversed, so `refout = true`.** After the message
+  the routine feeds `degree` zero bits (`0x1d3–0x1f7`), applies one final
+  conditional reduction (`0x1f9–0x209`), and then runs a second reversal block at
+  **`0x20c–0x258`**. That block is **inline straight-line code on the
+  fall-through path** — no call, no branch into or around it; it sits between the
+  final reduction and the vector deallocation at `0x25a`. It reads the finished
+  CRC from `%dl` and writes `%bl`, and `%bl` is what the epilogue returns via
+  `movzbl %bl,%eax` at `0x29a`. (`%bl`/`%dl` are register names — the low bytes
+  of RBX and RDX. This is x86-64.)
 
 So the parameters are:
 
@@ -1482,11 +1492,61 @@ So the parameters are:
 output reflection, so an implementation that misses the reflection will produce a
 plausible-looking wrong value on every page.
 
-Both bit-shuffle blocks were simulated instruction-for-instruction over all 256
-inputs and are exact bit reversals; the whole routine was then modelled and
-checked against a reference CRC engine. As a control, passing `0x83` (Koopman for
-the CRC-8/SMBUS polynomial `0x07`) yields `0x2F`, which is `reverse(0xF4)` — and
-`0xF4` is CRC-8/SMBUS's published check value. **Gap 18 is closed.**
+### How to implement it, and how this was established
+
+**Simplest correct statement:**
+
+```
+result = reverse8( standard_MSB_first_CRC8(poly = 0x31, init = 0x00, data) )
+```
+
+Verified equivalent in both directions. Implement the CRC the normal way and
+reverse the byte at the end; there is no need to reproduce the routine's internal
+shape. Further behaviour an implementer needs, all **confirmed**:
+
+- **Length is a byte count** (`unsigned int`), and it is **256** at every flash
+  call site. Bytes are consumed in ascending memory order; within each byte,
+  MSB first.
+- **Length 0 returns `0x00`.**
+- The result is masked to 8 bits.
+- Internally the polynomial is reconstructed to 9 bits (`0x131`), the CRC
+  register runs 9 bits wide with top-bit mask `1 << degree` = `0x100`, and the
+  message is **augmented** with `degree` zero bits. That is what makes it
+  equivalent to a standard init-`0` CRC-8 — it is not an extra step to copy.
+- The `degree > 8 → return 0` early-out at `0x3a–0x41` is **dead code**: for any
+  8-bit argument `(k << 1) | 1 ≤ 0x1FF`, so the degree can never exceed 8
+  (checked over all 256 values).
+- The routine heap-copies its input (`operator new` + `memmove`, freed before
+  return). This has no effect on the output; it is noted only so the allocations
+  do not look meaningful to someone tracing the function.
+- **All four call sites agree**: `ProgramDiffFotaStorageTask`,
+  `AgentProgramDiffFotaStorageTask`, `PartnerProgramDiffFotaStorageTask` and
+  `CustomProgramTask` each issue the polynomial argument `0x98` with length
+  `0x100`.
+
+**How this was established.** The two bit-shuffle blocks were simulated
+instruction-for-instruction over all 256 inputs (both are exact reversals) and
+the whole routine was modelled against a reference CRC engine. That was then
+settled independently by **executing the vendor's own machine code**: the 728
+function bytes were extracted from the archive member, mapped executable, its 9
+relocations patched, and called directly — agreeing across 10,240 vectors (all
+256 polynomial values × 40 messages, lengths 0–64) with zero mismatches. Those
+same 728 bytes appear in `AirohaHidCoreDll.dll` at file offset **`0x177f10`** and
+are **byte-identical to the archive member once the 9 relocation fields are
+masked** (verified here: 0 differing bytes), so the executed code is provably the
+shipping code. **Gap 18 is closed.**
+
+⚠ **A methodological warning, because this defect nearly shipped twice.**
+Reproducing a *published* check value is not confirmation. An earlier analysis
+concluded these parameters were `refout = false` on the strength of the control
+case reproducing CRC-8/SMBUS's documented `0xF4` — but this routine **cannot
+produce `0xF4`**; its real output for that polynomial is `0x2F`, and `0xF4` is
+exactly what you get by dropping the final reversal and landing on the textbook
+answer. Likewise `0xA2` and `0x45` are bit-reversals of one another, so a model
+missing the same step looks internally consistent. **Landing on a well-known
+constant is evidence that a step was skipped, not that the model is right.** Two
+careful passes erred in the same direction here; only running the code settled
+it.
 
 **So the plan's CRC question is fully answered: no CRC on the frame, a CRC8 per
 256-byte page inside the write payload, and CRC32 nowhere on this path.**
