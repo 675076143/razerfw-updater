@@ -22,7 +22,8 @@ it succeeded.** This is razerfw's first successful firmware write to real
 hardware: `DFUErase`, `DFUProgram` and `DFUVerify` all went out on the wire
 for the first time and all worked, with zero retries, and the device now
 reads back `2.01.00`. Full account: `docs/hardware-notes.md`, "The first
-flash". **657 tests, all passing with no device attached.**
+flash". **866 tests, all passing with no device attached** (657 at the time of
+the flash; the contributor pipeline below added the rest).
 
 Getting there took three prior runs, briefly (full detail in
 `docs/hardware-notes.md`): a hidraw round-trip (2026-08-07,
@@ -137,6 +138,60 @@ tarball hash, publish to the AUR. ⚠ **And the GitHub repo is still private**,
 which the README, the issue-template link and the README's
 `raw.githubusercontent` `curl` line all assume it is not.
 
+**The contributor pipeline landed 2026-08-09** (plan:
+`docs/superpowers/plans/2026-08-08-contributor-pipeline.md`, 14 tasks; spec:
+`docs/superpowers/specs/2026-08-08-contributor-pipeline-design.md`) — `razerfw
+contribute`, `razerfw index verify`, a PR CI job that runs the latter against
+Razer's CDN, and `CONTRIBUTING.md` with a PR template. Someone who owns a Razer
+device razerfw has never seen can now produce a reviewable index entry without
+reading the codebase, and CI can tell whether that entry still describes the
+vendor's bytes. Detail under "Contributor pipeline" below. Verified end to end
+on 2026-08-09: the full suite green with both oracles *running* rather than
+skipping (7 and 3), and `razerfw index verify --network` reporting **0 findings
+across all 4 entries** against the live CDN from a **cold** cache — 56 MB
+actually downloaded, 3.8 s. Warm, it re-reads the cache and touches no socket,
+so a green `--network` run proves nothing about the CDN unless you emptied the
+cache first. Negative controls confirm the green is not vacuous: flipping one
+hex digit of a pinned updater hash, and of a blob hash, each produced exactly
+one `mismatch` finding and exit 3.
+
+⚠ **This branch changes what an already-shipped command does: `recover` now
+refuses any family whose flash protocol razerfw has not reversed.**
+`supports_bootloader_entry` moved from `core/update.py` to
+`drivers/registry.py` and **both** write commands now ask it, so `standard`
+(the DeathAdder receiver) and `kraken` (the BlackShark) are refused by
+`recover` exactly as they already were by `update`. Only `OrnataDriver`
+overrides `enter_bootloader`, so today only `ornata` passes.
+
+The gap it closes was reachable and *guided*: `update` refused those families,
+`recover` did not, and `check` printed the `recover` command for any device it
+found stranded on a bootloader PID. A DeathAdder receiver stranded in
+`1532:110e` would therefore have been offered, and then given, a full
+erase-and-rewrite driven by the **Ornata's** DFU commands — precisely the
+"guessing at its bootloader" that `update`'s own refusal exists to prevent.
+Gate on the **family**, never on the shape of the release: `kraken` only
+happened to be saved by `select_usb_blob`'s multi-blob refusal, an accident of
+the BlackShark's three images and not a rule.
+
+**The accepted cost, stated plainly:** a stranded `standard` or `kraken` device
+now has **no razerfw recovery path at all** until a driver for its family
+exists — Razer's Windows updater is the only remaining route. That is the
+intended trade (a device sitting in a bootloader is recoverable; a device
+written with another family's DFU protocol may not be), but it is a real cost
+paid by a real user at their worst moment, and `recover`'s refusal says so in
+those words rather than reading as a bug.
+
+⚠ **`check` cannot pre-empt that refusal, and its hint no longer pretends to**
+(2026-08-09). Bootloader PIDs are shared — `1532:110e` is the Ornata's *and*
+the DeathAdder receiver's — and only the bootloader's `identify` reply resolves
+the family, which is device I/O constraint 5 forbids `check`. So the hint now
+reads "It may be recoverable: try `razerfw recover <sel>`" followed by a shared
+`_RECOVER_MAY_REFUSE` tail naming the reason and the cost of trying, at all
+three sites that name `recover` to someone holding a stranded device (`check`,
+`update`'s already-in-bootloader redirect, and `index verify --device`). Do not
+"tidy" that back into a promise; it was one, and it was false for two of the
+three indexed families.
+
 ⚠ **"There is no remaining task that does not require a maintainer decision"
 stood in this spot twice and was wrong both times.** First because the write
 path could not obtain an image for **any** device — every indexed blob is
@@ -207,12 +262,17 @@ see the delay-tier note below.
   ⚠ **`assemble.py` reproduces Razer's writer, it does not improve on it** —
   512-byte block buffering, `0` as a "not started" sentinel, and all. The index
   sha256 pins what Razer's code produces, so a tidier equivalent is a mismatch.
-  ⚠ **`tests/fetch/test_shipped_index_hashes.py` is the project's only
-  oracle.** It rebuilds all 7 indexed blobs from the cached updaters and checks
+  ⚠ **`tests/fetch/test_shipped_index_hashes.py` was the project's only oracle;
+  since 2026-08-09 there are two** — the drafter's,
+  `tests/fetch/test_draft_oracle.py`, is the other (see "Contributor pipeline").
+  It rebuilds all 7 indexed blobs from the cached updaters and checks
   them against the indexed hashes — 7/7 byte-exact, covering all three
-  encodings and all three families. It **skips without `~/.cache/razerfw`**, so
-  a green CI run has *not* run it. Note the scope: it is an oracle for the image
-  bytes, and says nothing about the flash protocol, which still has none.
+  encodings and all three families — and it now runs *through* `index/verify.py`,
+  the same core `razerfw index verify` uses. Both **skip without
+  `~/.cache/razerfw`**, so a green CI run has *not* run them: confirm they
+  actually ran (7 passed and 3 passed) rather than trusting the suite's colour.
+  Note the scope: they are oracles for the image
+  bytes, and say nothing about the flash protocol, which still has none.
 - **Write path — phase 3b stages 1–5 are implemented, and stage 5's flash ran
   successfully against real hardware on 2026-08-08** (see Current state and
   `docs/hardware-notes.md`, "The first flash"). `drivers/ornata.py` speaks all
@@ -243,9 +303,15 @@ see the delay-tier note below.
   - **The image is downloaded and sha256-verified before entry**, so a broken
     download leaves a working keyboard rather than a bootloader waiting for
     bytes we then refuse to send.
-  - **`update` refuses any family whose driver has not overridden
-    `enter_bootloader`** — that is what keeps it off the BlackShark and the
-    DeathAdder, structurally, with no safety flag in index data.
+  - **Both write commands refuse any family whose driver has not overridden
+    `enter_bootloader`** — that is what keeps them off the BlackShark and the
+    DeathAdder, structurally, with no safety flag in index data. The predicate
+    is `drivers/registry.supports_bootloader_entry`, which lives there rather
+    than in `core/update.py` (where it started) because `core/update.py`
+    imports `core/recover.py`, so the two cannot share a helper defined in
+    either. It takes the driver *name*, not an `IndexEntry`, to keep the driver
+    layer free of the index layer. `recover` gained this gate on 2026-08-09 —
+    see the ⚠ note under Current state for what that costs a stranded device.
   - **Every failure path declines to `exit_bootloader`**, leaving the device
     where `recover` can reach it rather than jumping to a half-written image.
   - The flash path uses transaction id `0x00`, *not* the index's
@@ -396,7 +462,7 @@ see the delay-tier note below.
 - **Packaging & distribution** (2026-08-08) — `pyproject.toml`, `MANIFEST.in`,
   `.github/workflows/{ci,publish}.yml`, `packaging/{aur,udev,sysusers}`. What
   the test suite structurally cannot tell you:
-  - ⚠ **The editable install makes all 657 tests blind to packaging
+  - ⚠ **The editable install makes the entire test suite blind to packaging
     regressions.** Proven by negative control: deleting
     `[tool.setuptools.package-data]` leaves the whole suite green, `twine
     check` green and `razerfw --version` working, while the built wheel cannot
@@ -419,6 +485,70 @@ see the delay-tier note below.
   - A GitHub `permissions:` block sets every unlisted scope to none, so
     `publish.yml` needs an explicit `contents: read` for checkout — the repo is
     private.
+- **Contributor pipeline** (2026-08-09) — `fetch/draft.py`,
+  `fetch/inventory.py`, `index/emit.py`, `index/verify.py`,
+  `core/contribute.py`, the `contribute` and `index verify` commands,
+  `.github/workflows/verify-index.yml`, `CONTRIBUTING.md` and a PR template.
+  An entry can land at any of **three tiers**, weakest first: *recognition*
+  (name, driver, transaction id), *provenance* (plus a pinned updater URL and
+  its sha256), *flashable* (plus blob hashes). A weaker tier is a complete,
+  useful contribution, not a failed strong one — which is why refusing to draft
+  blobs does not fail the run. What is expensive to rediscover:
+  - **`contribute` is read-only on hardware, structurally.** It sends exactly
+    one version read, deliberately via `read_version_over_hidraw` and never the
+    layered reader: a D-Bus or sysfs answer comes from OpenRazer and would not
+    exercise the driver/transaction-id pairing the contributor is claiming (and
+    lies besides — `docs/known-issues.md`). That read *is* the verification.
+  - ⚠ **The drafter is exactly one updater family wide.** `fetch/draft.py`
+    drafts blobs only for the **CustomerFWU2Point5** framework, and within it
+    only when `BLVER<N>` is `"2.0"` and `FWType<N>` is `2`. Both gates are
+    load-bearing, not tidiness: `BLVER` is what selects the *vendor's*
+    transport (`1.0`/`1.1`/`3.0` pick vendor-class WinUSB, which razerfw has no
+    path to), and `FWType` is both the Intel-HEX layout marker and the BLE
+    marker — the sibling BLE table declares `MouseFWType=4`. Without them
+    razerfw could draft a **USB write authorization for a device that does not
+    speak USB HID**. Every unmet rule is a named refusal that falls back to the
+    provenance tier, never a fallback guess, and drafting is opt-in
+    (`--draft-blobs`).
+  - ⭐ **The drafter has its own oracle** (`tests/fetch/test_draft_oracle.py`):
+    it must re-derive the hand-RE'd Ornata blob — line key, count key, start
+    address, sha256, encoding — exactly, or the feature does not ship. Like the
+    older oracle it **skips without `~/.cache/razerfw`**; confirm it *ran*.
+  - **`index verify` is a shared core, not a second implementation.**
+    `index/verify.py` holds the logic and
+    `tests/fetch/test_shipped_index_hashes.py` now runs *through* it, so there
+    is exactly one answer to "does the indexed sha256 still describe what the
+    vendor's updater produces". Failures are `Finding`s rather than exceptions,
+    so one bad entry cannot hide the others — a contributor whose PR touches
+    four entries needs all four problems in one run. `FindingKind` decides the
+    exit code; `NOT_CHECKED` alone exits 0, because it means "nothing was
+    examined", not "this is wrong".
+  - ⚠ **The unpack directory is keyed by the updater's *content*, not by
+    (usb_id, version)** — `7z x -y -o<dest>` merges into an existing tree, so a
+    version-keyed name let a re-pinned installer rebuild its blob from the
+    *previous* installer's leftovers and report green. That false green was
+    demonstrated before the fix, not hypothesised, and it is the exact case
+    (a re-uploaded installer) this module exists to catch.
+  - ⚠ **`verify-index.yml` has never actually run.** It is written and
+    reviewed; no PR has been opened against this repo to fire it, and the repo
+    is still private. Treat its first real run as the test, and note that it is
+    the *only* CI path that downloads a vendor updater — `ci.yml` runs the
+    image oracle, which skips on a cold runner.
+  - **Provenance releases (`blobs: []`) are a legal shape.** The schema accepts
+    them, `contribute` emits them, and `core/payload.py`'s `select_usb_blob`
+    refuses them by name ("this release pins provenance only … no flashable
+    image is indexed", pointing at CONTRIBUTING.md) rather than falling through
+    a generic error. **No shipped entry uses the shape yet** — of the four
+    indexed devices, three carry blobs and `1532:0577` carries no release at
+    all — so the refusal is exercised only by tests until an outside
+    contribution lands.
+  - **`assemble.py` was hardened on the way in.** Intel-HEX records must now
+    declare the data length they carry, and type-04 records must declare
+    exactly 2 data bytes. The second is not cosmetic: the validator read the
+    upper address from `record[4:6]` while the writer read `count*2` chars, so
+    any other length let the writer act on an address jump the validator had
+    approved. A four-byte type-04 record assembled a **16,711,684-byte image of
+    padding** that passed every check and had a sha256 drafted onto it.
 - **RE, all static** — `docs/re/blackshark-v3-updater.md` (Airoha headset,
   managed layer), `docs/re/deathadder-v2-x-updater.md` (mouse updater: managed
   layer, both images, the Bluetooth stage),
@@ -462,13 +592,20 @@ flash protocol is still unreversed** — 3a′ deliberately left it where phase 
 stopped, and the mouse protocol doc does not cover it.
 
 Next: **the manual release steps listed under Current state** — maintainer-only,
-including making the repo public. After that there is no queued implementation
+including making the repo public, which the contributor pipeline now depends on
+too: nobody can open the PR that `verify-index.yml` is waiting for while the
+repo is private. After that there is no queued implementation
 work: D1, D2 and D3 have all been taken and executed; the only rows still open
 are R4 (needs a deliberate wrong-tid send, not authorised) and the
 mid-program-failure/self-exit-trigger questions below, none of which is a code
-task. The next real decision is whether to extend flashing to the DeathAdder
-receiver or the BlackShark — unstarted, and constraint 7 governs it exactly as
-it did the Ornata.
+task. Two candidates, both unstarted. Extending flashing to the DeathAdder
+receiver or the BlackShark — constraint 7 governs that exactly as it did the
+Ornata, and note that `recover` now refuses both families outright, so neither
+has a recovery net until its driver exists. And a **first external contribution
+dry-run**: walk `contribute` → PR → `verify-index.yml` end to end on a device
+razerfw does not index. Every piece of that funnel is tested in isolation and
+none of it has been used by anyone who did not build it, which is the only test
+that will say whether it works.
 
 **Stage 5 landed 2026-08-08** (`docs/superpowers/plans/2026-08-07-stage5-flash.md`,
 twelve TDD tasks, all D1-class; spec:
@@ -588,9 +725,13 @@ at first — trust it accordingly, and see the two hardware-corrected
 behaviours under "Write path" above (`DFUExit`'s BUSY reply, `DFUVerify`
 succeeding pre-erase).
 
-Handy: both updaters are already cached under `~/.cache/razerfw/` (BlackShark
-`updater.exe`, sha256 `998f5f91…`; DeathAdder under `deathadder-extracted/`), so
-RE work needs no re-download.
+Handy: all three updaters are already cached under `~/.cache/razerfw/`
+(BlackShark `updater.exe`, sha256 `998f5f91…`; DeathAdder under
+`deathadder-extracted/`; Ornata under `ornata-extracted/`), so RE work needs no
+re-download. ⚠ **`razerfw index verify --network` does not rebuild what the
+oracles need** — it re-fetches the `.exe`s in ~4 s but unpacks into
+`verify-<sha256>/`, not the `*-extracted/` trees the oracles read, so on a cold
+cache all 10 oracle tests still skip after a full `--network` run (checked).
 
 Update this section when that stops being true.
 
