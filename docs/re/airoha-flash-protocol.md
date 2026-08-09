@@ -47,14 +47,41 @@ Two independent name sources agree and are used together:
    objects: one `…Task` per logical step, one `Race…` per packet it emits.
 2. **`RACE_*` / `*_TASK` identifier strings**, from `strings` on the same file.
    These are **confirmed** to be present as literals; they are **inferred** to be
-   the names of the command/message enums, because the library builds
-   `std::map<std::string, MessageID>` from string literals (visible in the mangled
-   `std::pair<std::string const, enum MessageID>` constructors) and carries
-   `EnumUtility::enum_to_string` overloads for `AgentClientEnum`, `SkipType`,
-   `TaskEnum`, `StageEnum`, `FotaStatus`, `LinkTypeEnum`, `DeviceRole`,
-   `StatusCode` and `ErrorDef`.
+   the names of the command/message enums, because the library builds an
+   `std::unordered_map<std::string, MessageID>` — assigned from an
+   `std::initializer_list<std::pair<std::string const, MessageID>>`, both visible
+   in the mangled names, alongside an `std::list` of the same pair type — and
+   carries exactly ten `EnumUtility::enum_to_string` overloads:
+   `AgentClientEnum`, `AirohaApi`, `DeviceRole`, `ErrorDef`, `FotaStatus`,
+   `SingleActionEnum`, `SkipType`, `StageEnum`, `StatusCode`, `TaskEnum`.
+   (`LinkTypeEnum` is a real enum — `CreateBleHandler`, `getLinkType` — but has
+   **no** `enum_to_string`, so its value names are not recoverable this way.)
 
 **No numeric opcode is established here.** Names only. The bytes are Task 5's job.
+
+### Reproducing the extraction
+
+The symbol set was taken **unfiltered** — every `?`-prefixed string in the file,
+then demangled, then searched — rather than grepping the mangled names for
+flash-related keywords first. That matters: the keyword pre-filter the cycle plan
+specified would have missed the entire session/lifecycle layer, the `Agent`/
+`Partner` axis and the transport classes, because those names contain none of its
+terms. **Demangle first, filter second.**
+
+Two gotchas for anyone redoing it:
+
+- `llvm-undname` echoes each input line and appends a blank line, so its raw
+  output is **3×** the input line count. Strip with `grep -v '^?'` before counting
+  or `sort -u`, or the totals are meaningless.
+- Command-name literals like `RACE_FOTA_COMMIT` are **not** recoverable from
+  demangled output — `llvm-undname` truncates decoded string literals at 32
+  characters. They need a separate plain `strings` pass over the `.lib`.
+
+Cache artifacts (never committed — constraint 1) live in `~/.cache/razerfw/`:
+`airoha-symbols-mangled.txt` (all 23,822, = `airoha-symbols-all-mangled.txt`),
+`airoha-symbols-demangled.txt` (the full corpus, not a flash-only subset, which
+is a deliberate widening of the plan's step), `airoha-classnames.txt`,
+`airoha-taskcmd-classes.txt` and `airoha-allcaps.txt`.
 
 ### The two-layer object model
 
@@ -83,15 +110,41 @@ small function.
 The frame carries at least a **type**, an **ID** and a **length**, named by the
 library's own validators — `UNEXPECTED_RESPONSE_RACE_TYPE`,
 `UNEXPECTED_RESPONSE_RACE_ID`, `UNEXPECTED_RESPONSE_RACE_LENGTH`, plus the log
-variables `race_type`, `race_id` / `RespRaceId` and `RACE body_len`. Two bounds
-come from the parser's own reject messages (**confirmed** — literal strings):
-
-- `RACE lenght < 6, wrong format` *(sic)* — a RACE frame shorter than **6 bytes**
-  is malformed, so the header is at most 6 bytes and plausibly exactly 6.
-- `ACL lenght > 2000` — RACE rides inside an ACL-framed carrier capped near
-  **2000 bytes**, which is the ceiling any chunking must respect.
+variables `race_type`, `race_id` / `RespRaceId` and `RACE body_len`.
 
 Field **order, width and offsets remain unknown** at this layer.
+
+#### ⚠ Two numbers that are *not* a frame spec
+
+The parsers emit two reject messages carrying numeric bounds. Both are **confirmed
+as literal strings** and both are `inferred`, weakly, as anything more:
+
+```
+, warning = <<Noise?>> RACE lenght < 6, wrong format      (sic)
+, warning = <<Noise?>> ACL lenght > 2000
+```
+
+The `<<Noise?>>` prefix is the point. This is a family of exactly 8 messages —
+siblings include `ACL body_len == 0`, `RACE body_len == 0`, `parsing_acl`,
+`parsing_hci_event`, `Unknown race_type=` — belonging to
+`parseRace()` / `parseAcl()` / `parseHciEvent()`, which exist as private methods
+on **both** `HidTransport` and `H4Transport` (confirmed). That is a byte-stream
+**resynchroniser** asking "is this even a packet, or line noise?", not a
+specification of a legal frame.
+
+So:
+
+- **`< 6`** is a sanity floor a resync heuristic uses to discard garbage.
+  "Therefore the RACE header is 6 bytes" is a **guess**, not a reading — a
+  discard threshold may sit below the true minimum.
+- **`> 2000`** is a noise ceiling. ⚠ **It must not be treated as a chunk size,
+  an MTU, or a transfer ceiling by Task 5 or by any implementation.** Nothing
+  establishes that a 2000-byte RACE frame is legal, reachable over HID, or ever
+  emitted. The real write granule is the 256-byte page below, which is the
+  number an implementer should reason from.
+
+Both numbers are recorded here only so that a later pass recognises them if the
+disassembly shows them again — they are **not** inputs to a design.
 
 ### The operation set
 
@@ -164,13 +217,27 @@ about a fifth of the real operation set, and two of its readings need correcting
   waits and re-enumerates. The "Reset & re-enumeration" section must be written
   around that, not around a command.
 - **The plan had no session/lifecycle layer at all.** Start-transaction, ping,
-  query-state, commit, cancel and the whole `AirohaFotaControl` surface
+  query-state, commit, cancel and the `AirohaFotaControl` surface
   (`startDataTransfer(FotaSettings)`, `startCommitProcess(uint)`,
-  `startSingleCommit(uint)`, `startDualCommit(uint)`, `requestDFUInfo()`,
-  `cancelFota()`, `isDeviceRhoDone()`, `isDeviceCancelRequest()`, ping and
-  reconnect timers) are the majority of the protocol by class count. **A flash is
-  a supervised session, not a fire-and-forget erase/write/verify triple** — unlike
-  the mouse's `DFUErase`/`DFUProgram`/`DFUVerify`.
+  `startSingleCommit(uint)`, `requestDFUInfo()`, `cancelFota()`,
+  `isDeviceRhoDone()`, `isDeviceCancelRequest()`, ping and reconnect timers) are
+  the majority of the protocol by class count. **A flash is a supervised session,
+  not a fire-and-forget erase/write/verify triple** — unlike the mouse's
+  `DFUErase`/`DFUProgram`/`DFUVerify`.
+
+  The commit methods split by class, and the split is itself evidence
+  (**confirmed** — these are the only four owners in the file):
+
+  | method | `AirohaFotaControl` | `AirohaRelayFotaControl` |
+  |---|:--:|:--:|
+  | `startCommitProcess(uint)` | ✅ | ✅ |
+  | `startSingleCommit(uint)` | ✅ | — |
+  | `startDualCommit(uint)` | — | ✅ |
+
+  So **`Dual` commit is reachable only through the *relay* control class**, while
+  the direct control class commits *single*. That is the sharpest hint yet that
+  the two axes are coupled in practice even though they are distinct in naming —
+  and it is a concrete thing for Task 4 to confirm from the managed call order.
 
 ### Two loose ends worth naming now
 
@@ -182,11 +249,15 @@ about a fifth of the real operation set, and two of its readings need correcting
   image rather than the protocol (**inferred**, weakly).
 - **The library's entry point is `AirohaSDK`, a singleton**:
   `getInstance()`, then `initializeHIDSDK(InitParam)` or
-  `initializeSDK(unsigned short, unsigned short)` — a **VID/PID pair**, matching
-  the mouse library's `OpenDevice` convention — then `CreateHandler` /
+  `initializeSDK(unsigned short, unsigned short)`, then `CreateHandler` /
   `GetHandler(unsigned short, unsigned short)` yielding an `AirohaLocalDevice`,
   and `setConnectedDeviceType(AirohaDeviceType)`. There is no FOTA method on
   `AirohaSDK` itself; flashing is driven through the `Airoha*FotaControl` objects.
+  **All of that is confirmed.** Reading the two `unsigned short`s as a **VID/PID
+  pair** is `inferred` and rests only on the analogy with the mouse library's
+  `OpenDevice(VID, PID, …)` — there is no `vid`/`pid` string, parameter name or
+  other evidence in this file, and `InitParam`'s members are not recoverable from
+  the symbols. Task 5 should treat the argument roles as open.
 
 ### Sizes, from the type signatures
 
@@ -210,8 +281,14 @@ A naive full-image write is **not** what the vendor does.
 `…_AGENT_LOST`, `…_SP_LOST`, `…_PARTNER_LOSS`, `…_UNEXPECTED_RHO_DONE`,
 `…_UNEXPECTED_RHO_ONGOING`, `…_UNKNOWN_REASON`, plus `COMMIT_FAIL`, `PING_FAIL`,
 `RHO_FAIL`, `REBOOT_FAIL`, `FOTA_START_FAIL`, `WRONG_PARTITION_ADDR`,
-`FW_STATE_PACKAGE_NG`, `READ_WRITE_ERROR`, `UNEXPECTED_RHO`. RHO = role handover
-between the paired devices; the device aborts a FOTA that collides with one.
+`FW_STATE_PACKAGE_NG`, `READ_WRITE_ERROR`, `UNEXPECTED_RHO`.
+
+**RHO** is never expanded anywhere in the file; the only prose using it is
+`Get notify for RHO done.` and `unexpected RHO, stop FOTA!`. Reading it as
+**role handover** between the paired devices is `inferred` — from Airoha/TWS
+convention, not from this binary. What *is* confirmed is the behaviour: an
+unexpected RHO, whatever it is, aborts the FOTA, and both "ongoing" and "done"
+are distinct abort reasons.
 
 <!-- Sections appended by later tasks: RACE frame · Bootloader entry ·
      Erase · Write · Verify · Reset & re-enumeration · Version read ·
