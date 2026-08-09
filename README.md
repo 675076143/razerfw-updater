@@ -209,7 +209,8 @@ own hardware, by reading its firmware version with the driver and transaction id
 you name, and emits a ready-to-PR index entry. With `--updater-url` it also pins
 Razer's updater by sha256, writes an inventory report, and can draft the
 firmware image entries automatically. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including what your
+[CONTRIBUTING.md](https://github.com/rashidmya/razerfw-updater/blob/master/CONTRIBUTING.md)
+for the full guide, including what your
 contribution enables and what still needs maintainer work — an index entry buys
 `check` coverage for everyone, while flashing additionally needs a reversed flash
 protocol for that device family, which today exists only for keyboards.

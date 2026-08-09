@@ -17,6 +17,18 @@ recursive-include tests *.py
 # to obtain them.
 recursive-include packaging *.rules *.conf PKGBUILD
 
+# Three code paths tell a stranger to read this file -- `contribute --help`,
+# `contribute`'s driver refusal, and `check`'s hint for an unindexed device --
+# and the people who see them are precisely the ones who installed from PyPI
+# and have no checkout. `README.md` and `LICENSE` come in via pyproject's
+# `readme`/`license-files`; this one needs saying.
+#
+# `CLAUDE.md` deliberately stays out. It is agent guidance whose value is in
+# its cross-references to `docs/`, and `docs/` is not in the sdist -- shipping
+# it alone would be 67 KB of dangling links. CONTRIBUTING.md points at the
+# repository for it.
+include CONTRIBUTING.md
+
 # `tests/transport/test_scrub_capture.py` imports this off `tools/` by path, so
 # without it the sdist's suite fails at collection -- which is the same lie in a
 # louder register. The rest of `tools/` is hardware probes and RE scratch and

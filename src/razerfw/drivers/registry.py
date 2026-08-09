@@ -14,9 +14,18 @@ class UnknownDriverError(Exception):
 
 _DRIVERS: dict[str, type[RazerDriver]] = {
     "kraken": KrakenDriver,
-    # Standard protocol plus the DFU commands. Reads identically to
-    # `standard` -- it subclasses it -- so naming it in the index changes
-    # nothing about `check` and makes the flash path reachable.
+    # Standard protocol plus the DFU commands, so naming it in the index is
+    # what makes the flash path reachable.
+    #
+    # ⚠ It does **not** read identically to `standard`, though it subclasses
+    # it -- an earlier version of this comment said so and was wrong.
+    # `OrnataDriver.read_version` overrides the base `GetFWVersion 0x81` with
+    # `0x87`, which returns three version bytes instead of two, so the same
+    # keyboard reads `2.01.00` here and `2.0` under `standard`. That changes
+    # what `check` reports: a keyboard indexed as `standard` against a
+    # three-part indexed version reads short and compares as outdated forever.
+    # `0x87` has only been observed on this family, which is why the override
+    # is here and not on the base class.
     "ornata": OrnataDriver,
     "standard": StandardDriver,
 }
