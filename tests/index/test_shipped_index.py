@@ -21,9 +21,9 @@ def test_blackshark_v3_pro_present():
 
 
 def test_blackshark_recognised_in_both_usb_and_wireless_modes():
-    """The BlackShark V3 Pro presents 1532:0576 on its USB cable and 1532:0577
-    on the wireless dongle. Both must be recognised so `check` never reports the
-    headset as unknown just because it is on the dongle."""
+    """1532:0576 is the headset on its USB cable; 1532:0577 is the wireless
+    dongle, a separate device. Both must be recognised so `check` never reports
+    either as unknown."""
     by_id = {d.usb_id: d for d in Index.load(shipped_path()).devices}
     assert "1532:0576" in by_id, "USB-cable PID missing"
     assert "1532:0577" in by_id, "wireless-dongle PID missing"
@@ -42,11 +42,18 @@ def test_usb_ids_are_unique():
     assert len(ids) == len(set(ids))
 
 
-def test_blackshark_entries_flash_over_the_usb_pid():
-    """Both the USB (0576) and wireless (0577) entries must flash over 0576."""
+def test_blackshark_entries_each_flash_over_their_own_pid():
+    """Each BlackShark PID is flashed over itself, because they are two devices.
+
+    This previously asserted that 0577 flashes over 0576, on the belief that
+    0577 was the same headset seen through the dongle. The static RE
+    (docs/re/airoha-flash-protocol.md) and Razer's own procedure both refute
+    that: the dongle is a separate device with its own image, plugged into the
+    PC on its own and flashed FIRST, and only then is the headset connected by
+    cable. Redirecting 0577 at 0576 pointed the dongle's flash at the headset."""
     by_id = {d.usb_id: d for d in Index.load(shipped_path()).devices}
     assert by_id["1532:0576"].flash_usb_id == "1532:0576"
-    assert by_id["1532:0577"].flash_usb_id == "1532:0576"
+    assert by_id["1532:0577"].flash_usb_id == "1532:0577"
 
 
 def test_blackshark_usb_entry_has_a_real_release():

@@ -87,10 +87,10 @@ direction" is unchanged, and is still why this is safe to defer.
 
 ## `1532:0577` is the dongle, not a second name for the headset
 
-**Where:** the note on `1532:0577` in `src/razerfw/index/devices.yaml` (and the
-same claim in that file's header comment), and what `check` reports for that PID.
+**Where:** the `1532:0577` entry in `src/razerfw/index/devices.yaml` (and that
+file's header comment), and what `check` reports for that PID.
 
-**What:** the note reads "Same headset as 1532:0576, enumerated on the 2.4 GHz
+**What:** the note read "Same headset as 1532:0576, enumerated on the 2.4 GHz
 wireless dongle". The vendor's updater treats it as a **distinct device**: its
 own image (`donglefw.bin`), its own `LOCAL` flash session, and its own version
 check against its own resource target. Meanwhile `razerfw check`
@@ -103,26 +103,50 @@ firmware `0x0030` actually describes on either PID. See
 `docs/re/airoha-flash-protocol.md`, *What the device reported today* and
 *Per-PID image selection*.
 
-⚠ **A second field on that entry looks wrong for the same reason, and it is the
-one that would matter to a flasher:** `1532:0577` carries
-`flash_usb_id: "1532:0576"` — "flash over the USB-cable PID, not this one" —
-which is right if `0577` is the headset seen through a dongle and wrong if it is
-the dongle. The RE stages the dongle's flash **on `1532:0577` itself**, over its
-own USB connection, with `donglefw.bin`; only the headset's two images go over
-`0576`. Nothing acts on this today (no release, and the whole family is refused
-by both write commands), so it is a latent defect, not a live one.
+### FIXED 2026-08-09 — the naming and `flash_usb_id`
 
-**Why deferred / safe:** `0577` carries no release in the index, so `check`
-prints "no firmware known" and nothing is gated on the value; and no razerfw
-write path can reach this family at all — `KrakenDriver` has no
-`enter_bootloader`, and the `0576` release is refused as multi-image. Both are
-pinned by tests. The wording misleads a reader, not the code.
+`1532:0577` carried `flash_usb_id: "1532:0576"` ("flash over the USB-cable PID,
+not this one"), which is right only if `0577` is the headset seen through a
+dongle. It is not, so that field pointed **the dongle's flash at the headset**.
+Corrected: each PID now flashes over itself. The entry is renamed to "Razer
+BlackShark V3 Pro Wireless Dongle", and the note and the file header comment
+now describe two devices flashed in two passes rather than one headset in two
+connection modes.
 
-**What forces a fix:** a BlackShark flasher — at which point `flash_usb_id` and
-the notes become load-bearing rather than descriptive. The naming half needs no
-experiment at all; the "which firmware does `0x0030` report on each PID" half is
-the same read-only experiment as the entry above. The RE cycle that found this
-changed nothing under `src/` by design.
+Confirmed from two independent directions before changing anything: the static
+RE stages the dongle's flash on `1532:0577` itself with `donglefw.bin` (Stage A)
+and only the headset's two images over `0576` (Stage B); and Razer's own
+procedure (`mysupport.razer.com` answer 20270) says to plug the dongle into the
+PC on its own and update it **first**, then connect the headset by cable and
+update it second. `1532:0576` was also re-observed on hardware as the headset's
+own direct-cable PID.
+
+The corrected fact is now pinned by
+`tests/index/test_shipped_index.py::test_blackshark_entries_each_flash_over_their_own_pid`,
+which previously asserted the wrong model.
+
+*Note this was a **permitting** change:* `usb_cable_block` passes when the
+device PID equals `flash_usb_id`, so a device on `0577` is no longer blocked by
+that gate. It changes nothing reachable, because `supports_bootloader_entry`
+answers `False` for `kraken` and **both** write commands consult it before any
+index field is read — the family is refused upstream of this gate entirely.
+
+**Still open — which firmware `0x0030` reports on each PID.** `razerfw check`
+reads **`1.0`** from `0577` (observed once, read-only, 2026-08-09) through the
+same EEPROM path that reports `1.0` for `0576`, so the same value is shown for
+two devices the vendor versions separately. Nothing here claims which
+component's firmware `0x0030` describes on either PID.
+
+**Why safe:** `0577` still carries no release, so `check` prints "no firmware
+known" and nothing is gated on the value. No razerfw write path can reach this
+family — `KrakenDriver` has no `enter_bootloader`, and the `0576` release is
+refused as multi-image. Both pinned by tests.
+
+**What forces a fix on the remainder:** the same read-only `0x1C07` experiment
+as the entry above, which needs the RACE transport from the next spec — not a
+flash. Separately, the release's `dongle` image is still indexed under `0576`
+because all three ship in one `.exe` and razerfw has no multi-image path;
+splitting it onto this entry belongs with the multi-image spec.
 
 ## The mouse updater and OpenRazer read the version with *different commands*
 
