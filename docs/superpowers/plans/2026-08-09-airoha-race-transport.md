@@ -169,14 +169,15 @@ RACE frame, and it constructs only `0x1C07`.
 
 ### Task 4: Close Gaps 19, 28, 29 (and 34) in the RE
 
-> ⚠ **Status update (2026-08-09, maintainer scope change): Gaps 19, 28 and 29 are
-> DEFERRED and remain OPEN.** They were not done in this cycle. Gap 34 was already
-> **narrowed** during the transport build (interface `:1.5`/hidraw2, one interrupt
-> IN endpoint, no interrupt OUT — settled read-only; the report-ID-`0x06`-as-Output
-> declaration is root-only and unread), and Gaps 24/25 were recorded as **unmoved**
-> (the probe exists but the live read is unrun). Those three ledger edits are
-> committed. The 19/28/29 desk work below is the plan for the implementation cycle
-> that picks this up.
+> ✅ **Status (2026-08-09, done): Gaps 19 and 28 resolved, Gap 29 narrowed,
+> Gap 34 narrowed.** Gap 19 corrected a wrong premise (the wire carries `StageEnum`
+> `0x200→0x201→0x210→0x211`, success `0x211`; the `STATUS_*` names are a host-side
+> UI enum, never sent). Gap 28 gave the `0x0403` read-back layout. Gap 29 stays
+> narrowed — the inquiry header is confirmed but the block-list construction in
+> `AirohaFotaControl` was not traced. Gap 34: interface/endpoints settled
+> read-only, the report-ID-`0x06`-as-Output descriptor read still pending
+> (root-only). Ledger now 14 resolved / 5 narrowed / 13 open / 2 blocked. All
+> committed. The remaining Gap 29 residue is the only open item from this task.
 
 Desk work, static, per the RE's own maintenance contract: **gap numbers 1–34 are
 frozen** — mark resolved rows resolved *in place*, append any genuinely new
