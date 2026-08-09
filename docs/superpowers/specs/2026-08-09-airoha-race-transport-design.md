@@ -1,13 +1,41 @@
 # Airoha RACE transport + rung-1 version read — design
 
 **Date:** 2026-08-09
-**Status:** approved by maintainer (this conversation)
+**Status:** approved by maintainer (this conversation); **adversarially reviewed
+and patched 2026-08-09** before implementation — see *Part A review outcome*.
 **Depends on:** `docs/re/airoha-flash-protocol.md` — the completed static RE and
 its **not yet** feasibility verdict. Read that document's *Feasibility verdict*,
 *Version read*, *Transport* and *Gaps* sections before implementing this spec.
 **Governed by:** CLAUDE.md **constraint 7**. Nothing in this spec sends a
 bootloader-entry, erase, write, or reset command. Constraint 7 is untouched and
 this spec may not relax it.
+
+## Part A review outcome (2026-08-09)
+
+The spec was reviewed as an adversary before implementation. It **survives**, with
+fixes applied in place (each marked ⚠ where it changed prior text):
+
+- ✅ **Framing is correct.** The rung-1 report `06 07 00 05 5A 03 00 07 1C 00` +
+  zero-padding to 62 was rebuilt from the RE's frame rules from first principles
+  (`packet_len = payload_len + 2`; report byte 1 = frame-bytes-from-offset-1 = 7;
+  byte 2 = channel `0x00`; `packet_type = 0x05` because the version read is not on
+  the flash plane) and matches **byte for byte**.
+- ⚠ **Transport reasoning was wrong and is corrected.** `HIDIOCSOUTPUT` is *not* a
+  guaranteed `SET_REPORT`; it is the same kernel path as `write()` and falls back
+  to `SET_REPORT` only when there is no interrupt OUT endpoint. The approach still
+  works because the live headset interface `:1.5` has **only** interrupt IN
+  (`0x84`), no interrupt OUT — verified on the device — so the kernel issues the
+  vendor's control `SET_REPORT`. An **endpoint gate** was added to make this
+  structural rather than incidental.
+- ⚠ **Allowlist hardened to two boundaries** (builder + transport send), closing
+  the "hand the transport raw bytes" path.
+- ⚠ **Under-specifications pinned:** partner role byte = `0x01` (established in the
+  RE, not a guess); concrete read poll loop + 2.0 s timeout; the `0x5D` reply
+  layout and its inferred parts; descriptor read via `HIDIOCGRDESC`.
+- ✅ **Safety architecture respected.** No change to
+  `registry.supports_bootloader_entry`, `core/payload.py`'s multi-image refusal,
+  or either Task-1 test; `KrakenDriver` gains no method (the probe is a separate
+  module). Only `0x1C07` can be emitted.
 
 ## Why this cycle, and why only this
 
@@ -75,14 +103,44 @@ and GET_REPORT control transfers with Output/Input report types**, report ID
 `0x06`, 62-byte reports. Not WinUSB, and *not* a hidraw `write()`, which would
 use the interrupt OUT endpoint when one exists — a different transfer.
 
-Linux exposes exactly these as hidraw ioctls, present on this machine's kernel:
+Linux exposes these as hidraw ioctls, present on this machine's kernel:
 
-- `HIDIOCSOUTPUT` — SET_REPORT, Output type
-- `HIDIOCGINPUT` — GET_REPORT, Input type
+- `HIDIOCSOUTPUT` — send an Output report
+- `HIDIOCGINPUT` — GET_REPORT, Input type (**always** a control transfer)
 
 The headset already has a hidraw node (`hidraw2`, interface `:1.5`, the HID
 control channel). So the correct transfer is reachable **without** unbinding the
 kernel HID driver and without usbfs.
+
+⚠ **Corrected 2026-08-09 after reading the kernel and the live device (Part A
+review). The original text here claimed `HIDIOCSOUTPUT` is "SET_REPORT, Output
+type" and `write()` is interrupt OUT, a guaranteed distinction. That is false.**
+In `drivers/hid/hidraw.c`, the `HIDIOCSOUTPUT` ioctl and `write()` call the
+**identical** function, `hidraw_send_report(..., HID_OUTPUT_REPORT)`, which tries
+the interrupt OUT endpoint first (`__hid_hw_output_report`) and falls back to a
+control `SET_REPORT` **only when the interface has no interrupt OUT endpoint**
+(the call returns `-ENOSYS`). So `HIDIOCSOUTPUT` does **not** force a control
+transfer in general.
+
+**Why the approach is nonetheless correct on this hardware, verified on the live
+device:** BlackShark interface `:1.5` (hidraw2) declares exactly **one**
+endpoint — `0x84`, interrupt **IN**. It has **no interrupt OUT endpoint**.
+`__hid_hw_output_report` therefore returns `-ENOSYS` and the kernel issues a
+control `SET_REPORT(Output)` — the vendor's exact transfer. `HIDIOCGINPUT` maps
+to `GET_REPORT(Input)`, which is always a control transfer and matches the
+vendor's `HidD_GetInputReport` poll regardless of endpoints.
+
+⚠ **This property is device-specific, so the transport must make it structural,
+not assumed.** Before the first send, `RaceTransport` verifies that the interface
+it is about to use has **no interrupt OUT endpoint** (read-only, from sysfs). If
+one is present, the kernel would send the frame over interrupt OUT — *not* the
+vendor's `SET_REPORT` — and the transport **refuses rather than sends**. This
+also correctly covers the dongle (`1532:0577`): if its HID interface turns out to
+carry an interrupt OUT endpoint, the hidraw path cannot reproduce the vendor's
+transfer and the probe reports a clean, documented refusal instead of putting a
+possibly-wrong transfer on the wire. (Forcing `SET_REPORT` against an interrupt-OUT
+interface needs a usbfs control transfer, i.e. approach B — out of scope here and
+deferred to spec 2.)
 
 Three approaches were considered:
 
@@ -97,12 +155,20 @@ endpoints* — its `send_output_report` raises "this device has no endpoints".
 Using it here means claiming interface 5 via usbfs, which requires detaching the
 kernel HID driver and tears down the `hidraw2` node that `check` and OpenRazer
 use. (The Fable review recommended B before the hidraw ioctls were known to be
-available.)
+available.) ⚠ **B remains the only faithful path for any Airoha HID interface
+that *does* carry an interrupt OUT endpoint** — see the corrected transport note
+above. It is not needed for the headset (`:1.5` has none) and is deferred to
+spec 2.
 
-**C was rejected** because `HidrawTransport.send_output_report` already means
-"interrupt OUT" — precisely the transfer the RE warns is wrong for RACE. Two
-near-identical output paths with different semantics on a class three drivers
-share is a trap.
+**C was rejected** for isolation, not because `write()` takes the wrong transfer.
+⚠ **Correction (Part A):** on an interface with no interrupt OUT endpoint —
+which `:1.5` is — `HidrawTransport.send_output_report`'s `os.write()` would *also*
+fall back to `SET_REPORT`, so C is not unsafe on this device. C is still rejected
+because `HidrawTransport.send_output_report` is entangled with the Kraken/standard
+output-report semantics and carries no opcode allowlist; adding a fourth,
+allowlisted, self-descriptor-verifying output path to a class three drivers share
+is a trap. A dedicated module keeps the allowlist and the endpoint/descriptor
+gate in one focused place.
 
 **A** keeps the existing `Transport` Protocol, both existing drivers, and both
 safety pins provably unaffected, and gives RACE its own focused test surface.
@@ -144,19 +210,47 @@ by accident, and not if a later session imports the module and passes a
 different constant. This is the same instinct as `supports_bootloader_entry`,
 applied where it actually holds.
 
+⚠ **The allowlist holds at two boundaries, not one.** The frame builder rejects
+any race ID other than `0x1C07`, *and* `RaceTransport`'s send re-parses the report
+it is handed and rejects anything whose embedded race ID is not `0x1C07`. So even
+a caller that bypasses the builder and hands the transport raw bytes cannot put
+another opcode on the wire through shipped code. There is no code path in this
+spec's modules that emits a non-`0x1C07` frame.
+
 ### `transport/race.py` — `RaceTransport`
 
 Opens the hidraw node and issues the two ioctls via `fcntl.ioctl`.
 
 - **No fallback to `write()`.** If an ioctl fails, it raises. It must never
-  silently degrade to a hidraw `write()` — that is the interrupt-OUT transfer
-  the RE warns against.
-- Reads take a timeout. No unbounded wait.
-- Verifies the report descriptor declares a 62-byte Output report with ID `0x06`
-  on the interface it is about to use, **before the first send**. This closes
-  Gap 34 read-only and honours the project's existing `control_verified`
-  principle: a guessed interface is never a write target. razerfw already has
-  `read_report_descriptor` and a descriptor parser to reuse.
+  silently degrade to a hidraw `write()`. On this interface `write()` would in
+  fact also fall back to `SET_REPORT` (there is no interrupt OUT endpoint), but
+  the explicit ioctl states the intent and keeps the property from depending on
+  an accident of endpoint layout that a future device could break.
+- **Send re-checks the opcode.** The transport's send accepts only bytes carrying
+  race ID `0x1C07` — it re-parses the report and raises otherwise. The allowlist
+  thus holds at *both* the frame-builder boundary and the transport boundary, so
+  importing the transport and handing it arbitrary bytes still cannot put another
+  opcode on the wire. (Defense in depth; see *Opcode allowlist*.)
+- Reads take a timeout. No unbounded wait. Because `GET_REPORT` is synchronous
+  and returns whatever the device currently holds, the read is a **poll loop**:
+  issue `HIDIOCGINPUT` and, until a well-formed `0x5D` reply for `0x1C07` arrives,
+  re-poll every `_POLL_INTERVAL_S` (**50 ms**) up to a `_READ_TIMEOUT_S`
+  (**2.0 s**) deadline, then raise. 2 s matches the RE's non-long-command timeout
+  (Task 5: 2,000 ms for ordinary commands, 9,000 ms only for the long FOTA ones);
+  the version read is an ordinary command.
+- **Endpoint gate (new, Part A).** Before the first send, verifies from sysfs
+  that the interface backing the node has **no interrupt OUT endpoint**. If one
+  exists, the kernel's `HIDIOCSOUTPUT` would take the interrupt-OUT path rather
+  than the vendor's `SET_REPORT`, so the transport refuses. Read-only.
+- **Descriptor gate (Gap 34).** Verifies the report descriptor declares report ID
+  `0x06` as an Output report on the interface it is about to use, **before the
+  first send**. This honours the project's existing `control_verified` principle:
+  a guessed interface is never a write target. The descriptor is read via the
+  `HIDIOCGRDESCSIZE`/`HIDIOCGRDESC` ioctls on the already-open fd (robust, no
+  sysfs-path dependency). The existing `report_descriptor.py` parser is specific
+  to the 90-byte *Feature* report, so this needs a small focused walk over the
+  descriptor's Report ID / report-size / Output main-item items — the same
+  short-item parsing shape, a different predicate.
 
 ### The probe
 
@@ -165,13 +259,35 @@ Builds `0x1C07` with a role byte, sends, reads, parses the `0x5D` reply
 confirmed the device emits ASCII: `respParser` copies `data_len` bytes verbatim
 and formats nothing.
 
-**Which roles to probe.** `0x1C07` is per role, not per device. The RE's worked
-example uses role `0x00`, and `RACE_FW_VERSION_AGENT` / `_PARTNER` are distinct
-command names. Probe **role `0x00` first on both devices**; on the headset, then
-probe the partner role as well, because the vendor gates the headset flash on
-the *partner* version and `check` today returns a single role-less value. If the
-partner role's byte value is not established from the RE at implementation time,
-that is a finding to record, not a value to guess — probe `0x00` only and say so.
+**Reply layout to parse.** The reply is a RACE frame wrapped in a HID **input**
+report. Unwrap and parse in this order (from the RE's *Version read* and the
+response validator, `packet_type/race_type/race_id` checked in that order):
+
+```
+input report:  06 <nbytes> <channel> | <frame bytes from offset 1...> | padding
+frame(off1..): <packet_type> 5D <packet_len LE> 07 1C <status> <role> <data_len> <ASCII…>
+```
+
+- Require report ID `0x06`, `race_type == 0x5D`, `race_id == 0x1C07`. Any
+  mismatch, or `status != 0` (⚠ the exact "ok" value is **inferred `0x00`**, not
+  confirmed — the RE never read the version status byte), is a **clean failure**,
+  reported verbatim, never retried into a session.
+- `data_len` is **one byte** (confirmed from the XML `ResponseFormat`), then
+  `data_len` ASCII bytes follow. Return them decoded as ASCII.
+- ⚠ The exact input-report wrapper the device emits (that it re-uses the same
+  3-byte `06/nbytes/channel` header on the reply) is **inferred** from the shared
+  `HidTransport` framing, not observed. Parse defensively: if the bytes do not
+  fit this shape, that too is a clean failure with the raw bytes recorded.
+
+**Which roles to probe.** `0x1C07` is per role, not per device. Both role byte
+values **are** established from the RE (*Version read*): `RACE_FW_VERSION_AGENT`
+sends **role `0x00`**, `RACE_FW_VERSION_PARTNER` sends **role `0x01`** — the XML
+command book names both on race ID `0x1C07`, and `RaceGetAgentClientVersion`'s
+`+0xe8` role field defaults to `0x00`. So no value need be guessed. Probe **role
+`0x00` first on both devices**; on the headset, then probe **role `0x01`
+(partner)** as well, because the vendor gates the headset flash on the partner
+version and `check` today returns a single role-less value. Each role is an
+independent read; a failure on one is reported and does not suppress the other.
 
 ### Data flow — rung 1 end to end
 
@@ -207,11 +323,20 @@ testable with no device present.
 - Golden vector: building rung 1 produces exactly those 62 bytes.
 - Round-trip: build → parse → identity.
 - A frame body over 59 bytes raises rather than truncates.
-- The allowlist rejects `0x0402`, `0x0404`, `0x1C02`, `0x1C08`.
+- The allowlist rejects `0x0402`, `0x0404`, `0x1C02`, `0x1C08` at the builder,
+  **and** the transport send rejects a hand-crafted report carrying any of them.
 - `RaceTransport` with an injected fake ioctl: assert the exact ioctl request
   number and buffer contents, and assert an ioctl failure raises rather than
   falling back.
-- The probe against a canned `0x5D` reply, including a non-zero status path.
+- The endpoint gate: an interface presenting an interrupt OUT endpoint is
+  refused; one with only interrupt IN (the headset's shape) is accepted.
+- The descriptor gate (Gap 34): a descriptor declaring report ID `0x06` as an
+  Output report passes; one without it is refused.
+- The read poll loop: a fake that returns an empty/059 reply first and the real
+  `0x5D` reply second succeeds within the deadline; one that never answers raises
+  at the deadline.
+- The probe against a canned `0x5D` reply for role `0x00` **and** role `0x01`,
+  including a non-zero status path and a malformed-wrapper path.
 - Both Task-1 safety pins still pass, unmodified.
 
 ## Success criteria
