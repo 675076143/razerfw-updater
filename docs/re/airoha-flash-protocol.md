@@ -16,8 +16,8 @@ called*. It was produced by Task 3 of the Airoha RE cycle.
 
 | section | state |
 |---|---|
-| Targets · Command taxonomy · operation set · object model · sizes · failure taxonomy | **written** (this pass) |
-| Handoff · Gaps | **stubs**, accumulating |
+| Targets · Where the names come from · The two-layer object model · The operation set · **How the protocol is actually shaped** · Secure boot, and the library's entry point · Sizes · Failure taxonomy · Reproducing the extraction | **written** (this pass) |
+| Handoff to Tasks 4–5 · Gaps | **stubs**, accumulating |
 | RACE frame · Bootloader entry · Erase · Write · Verify · Reset & re-enumeration · Version read · Reconstruction | **not written** — Task 5 (Ghidra on the DLL) |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7 |
 
@@ -35,7 +35,9 @@ proven.**
 
 ## Confidence labels
 
-Every section below carries its own label. They mean exactly this:
+Every **findings** section below carries its own label (Handoff and Gaps carry
+none — they contain no claims of their own, only pointers). They mean exactly
+this:
 
 - **confirmed** — read directly out of the disassembly/decompilation of a file on
   this machine; reproducible by anyone with the same file.
@@ -324,7 +326,7 @@ are distinct abort reasons.
 
 ## Handoff to Tasks 4–5
 
-### ⚠ Read this before searching the DLL
+### 🚧 Read this before searching the DLL
 
 Every string and symbol in this document is confirmed in **`AirohaHidCoreLib.lib`**.
 `AirohaHidCoreDll.dll` is a **separate binary, 43× smaller, and has not been
@@ -398,9 +400,13 @@ Three questions this document cannot answer and the managed layer can:
 
 ## Gaps (in progress)
 
-⚠ **This is a stub.** Task 7 owns the final Gaps section and the feasibility
+🚧 **This is a stub.** Task 7 owns the final Gaps section and the feasibility
 verdict. What follows is only the `unknown`s raised so far, collected so they are
 not lost between tasks.
+
+**Gaps 1–9 are referenced by number from ten places in the prose above. Keep
+those numbers stable — append new gaps as 10+, and mark a resolved gap resolved
+in place rather than renumbering around it.**
 
 | # | Gap | What would settle it |
 |---|---|---|
@@ -487,5 +493,16 @@ and `airoha-allcaps.txt`.
 <!-- Later tasks: insert findings sections (RACE frame · Bootloader entry ·
      Erase · Write · Verify · Reset & re-enumeration · Version read ·
      Reconstruction) BEFORE "Handoff to Tasks 4-5", fold their unknowns into
-     Gaps, and update the status table at the top. Task 7 replaces the Gaps
-     stub and appends the Feasibility verdict. -->
+     Gaps, and update the status table at the top. Handoff / Gaps /
+     Reproducing stay the tail, in that order.
+
+     Gap numbering: 1-9 are cited by number from ten places in the prose.
+     Keep them stable. Append new gaps as 10+; mark a resolved gap resolved
+     in place rather than renumbering. Task 7 replaces the Gaps stub and
+     appends the Feasibility verdict.
+
+     Once Task 5 lands, "Handoff to Tasks 4-5" is historical: retitle it
+     "Handoff to Tasks 4-5 (completed)", leave it in place as the record of
+     what was searched and why, and do NOT extend it with new work items --
+     those belong in Gaps or in the verdict. -->
+
