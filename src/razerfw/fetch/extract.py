@@ -74,11 +74,24 @@ def _materialise_resource(dest_dir: Path, blob: Blob) -> Path:
     which is also what the vendor does -- `ParseFWFile` opens its output
     `FileMode.Create` before every flash.
     """
-    from razerfw.fetch.assemble import AssembleError, assemble_from_file, find_resources_file
+    from razerfw.fetch.assemble import (
+        AssembleError,
+        ambiguous_resources_message,
+        assemble_from_file,
+        find_resources_files,
+        required_keys,
+    )
 
     try:
-        source = find_resources_file(dest_dir, blob)
-        image = assemble_from_file(source, blob)
+        matches = find_resources_files(dest_dir, blob)
+        if not matches:
+            raise ExtractError(
+                f"blob {blob.role!r}: no .resources file under {dest_dir} "
+                f"carries {', '.join(sorted(required_keys(blob)))}"
+            )
+        if len(matches) > 1:
+            raise ExtractError(ambiguous_resources_message(blob, matches))
+        image = assemble_from_file(matches[0], blob)
     except AssembleError as exc:
         raise ExtractError(str(exc)) from exc
 
@@ -123,6 +136,32 @@ def verify_blob(dest_dir: Path, blob: Blob) -> Path:
     return path
 
 
+def unpack_updater(
+    exe_path: Path,
+    dest_dir: Path,
+    runner: Runner = _default_runner,
+) -> None:
+    """Unpack the updater with no blob expectations.
+
+    `extract_firmware` verifies declared blobs as it goes; `contribute` has no
+    blobs yet -- it unpacks to inventory what is there.
+    """
+    check_owner(dest_dir)
+    try:
+        runner(exe_path, dest_dir)
+    finally:
+        # The unpack creates a whole tree; hand it back before anything is
+        # written into it, so a later unprivileged run is not locked out of its
+        # own cache. In a `finally` because the *failed* unpack needs this more
+        # than the successful one does: 7z writes as it goes, so a run that
+        # dies partway has already created root-owned files inside the invoking
+        # user's cache, and leaving them there strands the next unprivileged
+        # `razerfw extract` behind a manual `chown`. `restore_owner` swallows
+        # its own failures by design, so it cannot mask the error propagating
+        # out of the runner.
+        restore_owner(dest_dir)
+
+
 def extract_firmware(
     exe_path: Path,
     dest_dir: Path,
@@ -130,9 +169,5 @@ def extract_firmware(
     runner: Runner = _default_runner,
 ) -> list[tuple[Blob, Path]]:
     """Unpack exe_path into dest_dir and return each (blob, verified path)."""
-    check_owner(dest_dir)
-    runner(exe_path, dest_dir)
-    # The unpack creates a whole tree; hand it back before anything is written
-    # into it, so a later unprivileged run is not locked out of its own cache.
-    restore_owner(dest_dir)
+    unpack_updater(exe_path, dest_dir, runner)
     return [(blob, verify_blob(dest_dir, blob)) for blob in blobs]

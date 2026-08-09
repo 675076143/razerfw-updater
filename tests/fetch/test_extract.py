@@ -4,8 +4,9 @@ import subprocess
 
 import pytest
 
+from razerfw.fetch import extract
 from razerfw.fetch.errors import ChecksumMismatch, ExtractError
-from razerfw.fetch.extract import extract_firmware, verify_blob
+from razerfw.fetch.extract import extract_firmware, unpack_updater, verify_blob
 from razerfw.index.schema import Blob, BlobEncoding, BlobSource
 
 BLOB_BYTES = b"headset firmware image"
@@ -123,6 +124,63 @@ def test_present_unpacker_that_fails_does_not_blame_a_missing_package(tmp_path, 
     message = str(excinfo.value)
     assert "7z is installed but failed to open it" in message
     assert "pacman" not in message
+
+
+def test_unpack_updater_runs_runner_without_blob_claims(tmp_path):
+    calls = []
+
+    def runner(exe_path, dest_dir):
+        calls.append((exe_path, dest_dir))
+        (dest_dir / "some.file").write_bytes(b"x")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    unpack_updater(tmp_path / "u.exe", dest, runner=runner)
+    assert calls == [(tmp_path / "u.exe", dest)]
+    assert (dest / "some.file").exists()
+
+
+def test_verify_blob_refuses_to_guess_between_two_matching_resources_files(tmp_path):
+    """The flash path's half of the same refusal `index/verify.py` reports.
+
+    `find_resources_files` returns every candidate and leaves the judgement to
+    the caller; here the judgement must be to stop. Picking either file would
+    be choosing at random which bytes to write to a device, and constraint 3
+    does not permit a guess -- an ExtractError is the only correct answer.
+    """
+    from tests.fetch.test_assemble import write_resources
+
+    write_resources(tmp_path / "a.resources", {"FWPKTData": b"one image"})
+    write_resources(tmp_path / "b.resources", {"FWPKTData": b"another image"})
+    blob = Blob(role="main", sha256="cc" * 32, source=BlobSource.RESOURCE,
+                encoding=BlobEncoding.RAW, key="FWPKTData")
+    with pytest.raises(ExtractError, match="refusing to guess"):
+        verify_blob(tmp_path, blob)
+
+
+def test_unpack_updater_restores_ownership_even_when_the_runner_raises(tmp_path, monkeypatch):
+    """A failed unpack under `sudo` still leaves root-owned litter behind.
+
+    7z writes as it goes, so a run that dies partway has already created files
+    -- as root, owned by root, inside the invoking user's cache. Without the
+    handback the next *unprivileged* `razerfw extract` cannot overwrite them
+    and the operator is stuck behind a manual `chown` at the worst moment,
+    which is precisely the failure `restore_owner` exists to prevent. The
+    error path needs it more than the success path does. `restore_owner` is
+    documented as failure-swallowing, so it is always safe to call here.
+    """
+    restored = []
+    monkeypatch.setattr(extract, "restore_owner", restored.append)
+
+    def die(exe_path, dest_dir):
+        (dest_dir / "half-written.bin").write_bytes(b"partial")
+        raise ExtractError("7z fell over halfway")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ExtractError):
+        unpack_updater(tmp_path / "u.exe", dest, runner=die)
+    assert restored == [dest]
 
 
 @pytest.mark.skipif(not shutil.which("7z"), reason="7z not installed")

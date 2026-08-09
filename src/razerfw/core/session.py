@@ -53,7 +53,16 @@ def read_version_over_hidraw(device: DetectedDevice, entry: IndexEntry) -> Versi
     consumes the response input report (see docs/known-issues.md). The layered
     reader's OpenRazer-first order is fixed independently by CLAUDE.md
     constraint 6, and happens to sidestep that — see read_version_layered.
+
+    Raises TransportError if the device has no hidraw node at all (e.g. it is
+    reachable only over its raw control endpoint — see `_detect_endpointless`
+    in core/detect.py); core/access.py's open_transport reports the same
+    "nothing to open" condition for other call sites. run_check catches
+    TransportError and turns this into an UNREADABLE row (the CLI prefixes
+    the message with the device's usb_id itself) rather than crashing.
     """
+    if device.hidraw_path is None:
+        raise TransportError("no hidraw node to read from directly.")
     driver_class = driver_for(entry.driver)
     with HidrawTransport(device.hidraw_path) as transport:
         return driver_class(transport, transaction_id=entry.transaction_id).read_version()

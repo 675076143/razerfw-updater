@@ -15,7 +15,13 @@ import struct
 
 import pytest
 
-from razerfw.fetch.assemble import AssembleError, assemble, find_resources_file
+from razerfw.fetch.assemble import (
+    AssembleError,
+    _assemble_intel_hex,
+    assemble,
+    find_resources_files,
+    intel_hex_image_and_span,
+)
 from razerfw.fetch.dotnet_resources import ResourceError, read_resources
 from razerfw.index.schema import Blob, BlobEncoding, BlobSource
 
@@ -190,6 +196,96 @@ def test_rejects_an_image_that_does_not_load_where_the_index_says(tmp_path):
         assemble(values, hex_blob(start_address=0x8000))
 
 
+def test_intel_hex_image_and_span_returns_start_and_end():
+    """The contribute drafter derives a blob's start_address from the records
+    themselves, so it needs (image, start, end), not just the image. This must
+    agree exactly with `_assemble_intel_hex`, which wraps it and adds only the
+    blob.start_address cross-check."""
+    payload = bytes(range(64))
+    lines = [EXT_RECORD,
+             hex_record(0x2000, payload[:32]),
+             hex_record(0x2020, payload[32:]),
+             EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    blob = hex_blob()
+    image, start, end = intel_hex_image_and_span(values, blob)
+    assert image == _assemble_intel_hex(values, blob)
+    assert end - start == len(image)
+    assert start == 0x2000
+    assert end == 0x2000 + len(payload)
+
+
+def test_intel_hex_image_and_span_rejects_a_gap_between_records():
+    """The drafter (Task 6) calls intel_hex_image_and_span directly, not
+    assemble()/_assemble_intel_hex, so its rejections need to be exercised
+    through the public function itself -- not only through the wrapper."""
+    lines = [EXT_RECORD, hex_record(0x2000, b"\x01\x02"),
+             hex_record(0x3000, b"\x03\x04"), EOF_RECORD]
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    with pytest.raises(AssembleError, match="gap"):
+        intel_hex_image_and_span(values, hex_blob())
+
+
+def _hex_lines(lines):
+    values = {f"FWLine{i}": line for i, line in enumerate(lines)}
+    values["FWLineNum"] = len(lines)
+    return values
+
+
+def test_rejects_a_record_that_lies_about_its_data_length():
+    """`LL` must match the bytes actually present (`len(record) == LL + 5`).
+
+    A record claiming more data than it carries used to pass validation and
+    reach `_write_padded_image`, whose `int(line[...], 16)` then walked off the
+    end of the string and raised ValueError out of a "validated" assembler.
+    """
+    body = bytes([8, 0x20, 0x00, 0x00]) + b"\x01\x02"  # says 8, carries 2
+    bad = ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+    with pytest.raises(AssembleError, match="declares 8 data bytes but carries 2"):
+        intel_hex_image_and_span(_hex_lines([bad, EOF_RECORD]), hex_blob())
+
+
+def test_rejects_a_zero_length_extended_address_record():
+    """`:00000004FC` is self-consistent and checksums correctly, so only the
+    type-04 length rule catches it -- and the validator used to read record[5]
+    on a 5-byte record, raising IndexError rather than AssembleError."""
+    with pytest.raises(AssembleError, match="exactly 2"):
+        intel_hex_image_and_span(
+            _hex_lines([":00000004FC", hex_record(0x2000, b"\x01\x02"), EOF_RECORD]),
+            hex_blob(),
+        )
+
+
+def test_rejects_an_extended_address_record_with_a_non_standard_length():
+    """The validator and the writer disagree on where this field ends.
+
+    `_validate_hex_records` reads the upper address from fixed offsets
+    record[4:6]; `_write_padded_image` reads `count * 2` hex chars. A type-04
+    record declaring 4 data bytes made them disagree, so the writer acted on an
+    address jump the validator had approved -- assembling a ~16 MB image of
+    padding that passed every check, with a sha256 computed over it. Unbounded
+    at larger LL.
+    """
+    body = bytes([4, 0x00, 0x00, 0x04]) + bytes.fromhex("00000001")
+    bad = ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+    with pytest.raises(AssembleError, match="exactly 2"):
+        intel_hex_image_and_span(
+            _hex_lines([bad, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]), hex_blob()
+        )
+
+
+def test_still_accepts_the_standard_two_byte_extended_address_record():
+    """The guard above must not reject well-formed images: EXT_RECORD is one."""
+    image, start, _end = intel_hex_image_and_span(
+        _hex_lines([EXT_RECORD, hex_record(0x2000, b"\x01\x02"), EOF_RECORD]),
+        hex_blob(),
+    )
+    assert image == b"\x01\x02"
+    assert start == 0x2000
+
+
 # --- concat_sectors ---
 
 
@@ -256,11 +352,37 @@ def test_finds_the_resources_file_by_the_keys_it_carries(tmp_path):
     write_resources(tmp_path / "unrelated.resources", {"Icon": b"\x00"})
     wanted = write_resources(tmp_path / "sub" / "DeviceUpdater.resources",
                              {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    assert find_resources_file(tmp_path, hex_blob()) == wanted
+    assert find_resources_files(tmp_path, hex_blob()) == [wanted]
 
 
-def test_refuses_when_two_files_carry_the_same_keys(tmp_path):
-    write_resources(tmp_path / "a.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    write_resources(tmp_path / "b.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
-    with pytest.raises(AssembleError, match="refusing to guess"):
-        find_resources_file(tmp_path, hex_blob())
+def test_reports_every_file_that_carries_the_same_keys(tmp_path):
+    """Returned rather than refused here: "none" and "several" are unrelated
+    situations and only the caller knows what each means to it. `extract.py`
+    refuses; `index/verify.py` needs to tell a refusal apart from an absence,
+    because an absence is what makes the oracle skip."""
+    a = write_resources(tmp_path / "a.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    b = write_resources(tmp_path / "b.resources", {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    assert find_resources_files(tmp_path, hex_blob()) == [a, b]
+
+
+def test_finds_nothing_rather_than_raising_when_no_file_carries_the_keys(tmp_path):
+    write_resources(tmp_path / "unrelated.resources", {"Icon": b"\x00"})
+    assert find_resources_files(tmp_path, hex_blob()) == []
+
+
+def test_a_malformed_resources_file_is_skipped_not_fatal(tmp_path):
+    """`read_resources` parses offsets straight out of the file, so a corrupt
+    header used to answer with `struct.error` -- neither a `ResourceError` nor
+    an `OSError`, and so caught by nobody. One stray bad file anywhere under a
+    root aborted the whole verification run."""
+    (tmp_path / "stray.resources").write_bytes(struct.pack("<Iii", 0xBEEFCACE, 1, 0x7FFFFFF0))
+    wanted = write_resources(tmp_path / "good.resources",
+                             {"FWLine0": ":00000001FF", "FWLineNum": 1})
+    assert find_resources_files(tmp_path, hex_blob()) == [wanted]
+
+
+def test_read_resources_reports_a_corrupt_header_as_a_resource_error(tmp_path):
+    path = tmp_path / "x.resources"
+    path.write_bytes(struct.pack("<Iii", 0xBEEFCACE, 1, 0x7FFFFFF0))
+    with pytest.raises(ResourceError, match="malformed .resources file"):
+        read_resources(path)

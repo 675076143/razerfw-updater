@@ -34,6 +34,7 @@ malformed.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from razerfw.fetch.dotnet_resources import ResourceError, read_resources
@@ -47,38 +48,49 @@ class AssembleError(Exception):
     """Raised when an image cannot be rebuilt from the updater's resources."""
 
 
-def find_resources_file(root: Path, blob: Blob) -> Path:
-    """Locate the `.resources` file in an extracted SFX that carries this blob.
+def find_resources_files(root: Path, blob: Blob) -> list[Path]:
+    """Every `.resources` file under `root` that carries this blob's keys.
 
     Chosen by *content* rather than by a name in the index: the three updaters
     name theirs differently (`BSUpdater.resources`, `DeviceUpdater.resources`)
     and the file that matters is simply the one holding the keys this blob
     names. That is self-validating, and it means a new device needs no extra
     index field.
+
+    Returns the matches and judges none of them, because "no file carries these
+    keys" and "several do" are unrelated situations and only the caller knows
+    what each means to it. Searching a second cache tree after finding nothing
+    is right; searching on after *declining to guess between two candidates* is
+    not -- the bytes were there. Callers that conflate them report a refusal as
+    an absence, and an absence is what makes the oracle skip.
+
+    Raises `AssembleError` only when the blob's own index metadata is unusable
+    (no encoding, or an encoding whose key names are missing), which is a
+    property of the blob and so is true of every root.
     """
-    required = _required_keys(blob)
+    required = required_keys(blob)
     matches = []
     for candidate in sorted(root.rglob("*.resources")):
         try:
             resources = read_resources(candidate)
         except (ResourceError, OSError):
+            # An updater tree holds unrelated `.resources` files, and a
+            # malformed one is not this blob's problem.
             continue
         if required <= resources.keys():
             matches.append(candidate)
-    if not matches:
-        raise AssembleError(
-            f"blob {blob.role!r}: no .resources file under {root} carries "
-            f"{', '.join(sorted(required))}"
-        )
-    if len(matches) > 1:
-        raise AssembleError(
-            f"blob {blob.role!r}: {len(matches)} .resources files carry the same "
-            f"keys ({', '.join(str(m) for m in matches)}); refusing to guess"
-        )
-    return matches[0]
+    return matches
 
 
-def _required_keys(blob: Blob) -> set[str]:
+def ambiguous_resources_message(blob: Blob, matches: Sequence[Path]) -> str:
+    """The shared wording for "several files carry the same keys"."""
+    return (
+        f"blob {blob.role!r}: {len(matches)} .resources files carry the same "
+        f"keys ({', '.join(str(m) for m in matches)}); refusing to guess"
+    )
+
+
+def required_keys(blob: Blob) -> set[str]:
     if blob.encoding is BlobEncoding.INTEL_HEX_LINES:
         _require(blob, line_key=blob.line_key, count_key=blob.count_key)
         return {blob.count_key, f"{blob.line_key}0"}
@@ -187,7 +199,17 @@ def _assemble_concat_sectors(resources: dict[str, object], blob: Blob) -> bytes:
 # --- intel_hex_lines -------------------------------------------------------
 
 
-def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
+def intel_hex_image_and_span(
+    resources: dict[str, object], blob: Blob
+) -> tuple[bytes, int, int]:
+    """Assemble an INTEL_HEX_LINES blob and return (image, start, end).
+
+    Public because the contribute drafter needs the span: a drafted blob's
+    `start_address` is *derived* from the records, not declared by anyone.
+    All validation (`count`, per-record checksums, contiguity, span == length)
+    happens here; the `blob.start_address` cross-check stays in
+    `_assemble_intel_hex`, which is the index-driven path.
+    """
     _require(blob, line_key=blob.line_key, count_key=blob.count_key)
     count = resources.get(blob.count_key)
     if not isinstance(count, int):
@@ -218,14 +240,25 @@ def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
     _validate_hex_records(lines, blob)
     image, start, end = _write_padded_image(lines)
 
-    # With contiguous records the padded image is exactly the address span. If
-    # it is not, the writer and the records disagree and the bytes are not what
-    # the vendor would flash.
+    # Should be unreachable: _validate_hex_records already enforces contiguity,
+    # and contiguous records make the padded length equal the address span by
+    # construction. Kept as a tripwire on _write_padded_image's own block
+    # arithmetic -- that writer is a deliberately unimproved port of vendor
+    # logic (see the module docstring), so this is what would catch it if a
+    # future edit ever let its bookkeeping drift out of sync with itself.
     if len(image) != end - start:
         raise AssembleError(
             f"blob {blob.role!r}: assembled {len(image)} bytes but the records "
             f"span {end - start} ({start:#010x}..{end:#010x})"
         )
+    return image, start, end
+
+
+def _assemble_intel_hex(resources: dict[str, object], blob: Blob) -> bytes:
+    """Adds the `blob.start_address` cross-check on top of
+    `intel_hex_image_and_span`; this is the entry point for index-driven
+    blobs, which declare a load address to check the records against."""
+    image, start, end = intel_hex_image_and_span(resources, blob)
     if blob.start_address is not None and start != blob.start_address:
         raise AssembleError(
             f"blob {blob.role!r}: records start at {start:#010x} but the index "
@@ -250,12 +283,39 @@ def _validate_hex_records(lines: list[str], blob: Blob) -> None:
             raise AssembleError(
                 f"blob {blob.role!r}: {blob.line_key}{index} is not hex ({exc})"
             ) from exc
+        # The declared data length must match the bytes actually present
+        # (`LL` + address + type + checksum = LL + 5). Without this a record
+        # claiming more data than it carries reaches `_write_padded_image`,
+        # whose `int(line[...], 16)` walks off the end of the string and
+        # raises ValueError from inside what is supposed to be a validated
+        # assembler.
+        if len(record) != record[0] + 5:
+            raise AssembleError(
+                f"blob {blob.role!r}: {blob.line_key}{index} declares "
+                f"{record[0]} data bytes but carries {len(record) - 5} "
+                f"({line!r})"
+            )
         if sum(record) & 0xFF:
             raise AssembleError(
                 f"blob {blob.role!r}: {blob.line_key}{index} fails its own "
                 "Intel-HEX checksum"
             )
         if record[3] == 0x04:  # extended linear address
+            # Must be exactly 2 data bytes, per the Intel-HEX spec -- and this
+            # is load-bearing twice over, not pedantry. This validator reads
+            # the upper address from fixed offsets record[4:6] while
+            # `_write_padded_image` reads it as `int(line[9:9 + count * 2])`,
+            # so any other length makes the two disagree: the writer would act
+            # on an address jump this function had approved, producing a
+            # megabytes-long image of padding that passes every check and gets
+            # a sha256 drafted onto it. A zero-length type-04 record would
+            # also index past the end of `record` here.
+            if record[0] != 2:
+                raise AssembleError(
+                    f"blob {blob.role!r}: {blob.line_key}{index} is an "
+                    f"extended-linear-address record declaring {record[0]} "
+                    f"data bytes, but Intel-HEX requires exactly 2 ({line!r})"
+                )
             upper = (record[4] << 8) | record[5]
         elif record[3] == 0x00:  # data
             address = upper * 0x10000 + ((record[1] << 8) | record[2])

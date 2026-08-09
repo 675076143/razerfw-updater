@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -63,6 +63,64 @@ def _optional_str(
             f"{path}: {context}: field {key!r} must be a scalar, got {type(value).__name__}"
         )
     return str(value)
+
+
+#: A pinned digest, exactly. Not a prefix match: the whole string must be it.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _require_sha256(raw: dict, key: str, path: Path, context: str) -> str:
+    """A pinned sha256, gated to 64 hex characters and normalised to lowercase.
+
+    Typing this as a plain string was load-bearing in the wrong direction.
+    These digests are **contributor-supplied data that becomes a path
+    component**: `download.py` writes `cache_dir / f"{sha}.exe"`,
+    `core/payload.py` extracts into `cache_dir / f"{sha}.extracted"`, and
+    `index/verify.py` unpacks into `cache_dir / f"verify-{sha}"`. A PR whose
+    `sha256:` held `../../..` therefore steered writes out of the cache, and
+    each of those three sites would have had to defend itself separately.
+    Gating at the parse boundary is the one place that covers all of them, and
+    it is where the rest of the index's "quote your hex" rules already live.
+
+    Lowercasing here is a second guarantee rather than a replacement for the
+    `.lower()` the comparison sites do: constraint 3 says the index is the
+    authorization to write, and `Index.load` is not the only way to build a
+    `FirmwareRelease` -- the drafter and the tests construct them directly.
+    """
+    value = _require_str(raw, key, path, context)
+    digest = value.lower()
+    if not _SHA256.fullmatch(digest):
+        raise IndexError_(
+            f"{path}: {context}: {key} {value!r} is not a sha256 digest "
+            "(64 hexadecimal characters, no whitespace)"
+        )
+    return digest
+
+
+def _require_blob_path(raw: dict, key: str, path: Path, context: str) -> str:
+    """An SFX blob's location inside the extracted updater, confined to it.
+
+    Same property as `_require_sha256` and the same reason: this is
+    contributor-supplied text that becomes a path component. `verify_blob` does
+    `dest_dir / blob.path`, so `../../outside.bin` resolves outside the
+    extracted tree entirely, and `fetch_verified_image` will then read and
+    flash whatever is there if the declared sha256 matches it -- which the
+    author of the entry also chose. The digest check is not a defence here,
+    because both halves come from the same person.
+
+    Unreachable in the shipped index today (no entry is `source: sfx`), which
+    is exactly why it is worth closing now: this is the branch that opened the
+    index to strangers, and the first SFX entry will arrive as a pull request.
+    """
+    value = _require_str(raw, key, path, context)
+    parts = PurePosixPath(value).parts
+    if not value or PurePosixPath(value).is_absolute() or ".." in parts:
+        raise IndexError_(
+            f"{path}: {context}: {key} {value!r} must be a relative location "
+            "inside the extracted updater, with no '..' components -- it is "
+            "resolved against the extraction directory and must not escape it"
+        )
+    return value
 
 
 def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
@@ -410,7 +468,7 @@ class Index:
         return FirmwareRelease(
             version=parsed,
             url=_require_str(entry, "url", path, where),
-            sha256=_require_str(entry, "sha256", path, where),
+            sha256=_require_sha256(entry, "sha256", path, where),
             blobs=blobs,
         )
 
@@ -438,14 +496,14 @@ class Index:
                 f"expected one of: {valid}"
             ) from exc
         role = _require_str(b, "role", path, where)
-        sha256 = _require_str(b, "sha256", path, where)
+        sha256 = _require_sha256(b, "sha256", path, where)
         if source is BlobSource.SFX:
             return Blob(
                 role=role,
                 sha256=sha256,
                 source=source,
                 transport=transport,
-                path=_require_str(b, "path", path, where),
+                path=_require_blob_path(b, "path", path, where),
             )
         # Deliberately no default: an unstated encoding is an omission, not an
         # implied concat_sectors. _require_str gives the "missing required field"

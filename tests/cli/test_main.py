@@ -110,6 +110,27 @@ def test_bootloader_hint_names_the_usbfs_node_not_the_shared_id(monkeypatch, cap
     assert "recover 1532:110e" not in err
 
 
+def test_bootloader_hint_does_not_promise_a_recovery_that_may_refuse(monkeypatch, capsys):
+    """`recover` refuses families with no reversed flash protocol, and `check`
+    cannot know which family a stranded device belongs to.
+
+    Bootloader PIDs are shared -- `1532:110e` is the Ornata's *and* the
+    DeathAdder receiver's -- and only the bootloader's `identify` reply tells
+    them apart, which is device I/O `check` is forbidden to do (constraint 5).
+    The hint used to end "to re-drive it", i.e. a flat promise; on a `standard`
+    or `kraken` device that promise is false, and the reader is someone whose
+    device has stopped working.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.IN_BOOTLOADER).device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [result(Status.IN_BOOTLOADER, current=None)])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert "may be recoverable" in err
+    assert "may refuse" in err
+    assert "writes nothing" in err
+    assert "to re-drive it" not in err
+
+
 def test_outdated_outranks_unreadable_in_exit_code(monkeypatch):
     monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [result(Status.OUTDATED).device])
     monkeypatch.setattr(
@@ -807,7 +828,9 @@ def test_allow_untested_help_says_what_it_signs_you_up_for(command, capsys):
 
 
 @pytest.mark.parametrize(
-    "argv", [[], ["update"], ["recover"], ["roundtrip"], ["check"], ["extract"]]
+    "argv",
+    [[], ["update"], ["recover"], ["roundtrip"], ["check"], ["extract"],
+     ["index"], ["index", "verify"]],
 )
 def test_help_output_fits_a_standard_terminal(argv, capsys, monkeypatch):
     """Descriptions are printed verbatim (RawDescriptionHelpFormatter), so
@@ -823,3 +846,695 @@ def test_help_output_fits_a_standard_terminal(argv, capsys, monkeypatch):
     # columns on a terminal, so measure what is actually rendered.
     for line in capsys.readouterr().out.splitlines():
         assert len(re.sub(r"\x1b\[[0-9;]*m", "", line)) <= 79, line
+
+
+# --- `index verify` -----------------------------------------------------
+#
+# The seam every test below reaches for is `_network_findings`: it is the one
+# function in this module that touches Razer's CDN, and nothing in the suite
+# is allowed to. The clean-index test runs for real precisely because it does
+# *not* pass `--network` -- schema validity is a pure parse of the shipped
+# YAML.
+
+
+def _finding(usb_id, message, kind):
+    from razerfw.index.verify import Finding
+
+    return Finding(usb_id, message, kind)
+
+
+def test_index_verify_reports_clean_index(capsys):
+    assert main(["index", "verify"]) == EXIT_OK
+    assert "0 finding" in capsys.readouterr().out
+
+
+def test_index_verify_network_prints_findings(monkeypatch, capsys):
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.MISMATCH)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "1532:aaaa" in out and "boom" in out
+
+
+def test_index_verify_prints_each_findings_kind(monkeypatch, capsys):
+    """The kind travels to the reader, not just to the exit code.
+
+    Task 12's CI job has to tell "the contributor pinned a hash that is wrong"
+    apart from "Razer's CDN had a bad minute" -- and a job that decides that by
+    matching message substrings starts lying the moment the wording drifts.
+    """
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.UNAVAILABLE)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    assert "unavailable" in capsys.readouterr().out
+
+
+def test_index_verify_summary_counts_by_kind(monkeypatch, capsys):
+    """"4 finding(s)" is not actionable in a CI comment; the breakdown is."""
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [
+            _finding("1532:aaaa", "a", FindingKind.MISMATCH),
+            _finding("1532:bbbb", "b", FindingKind.MISMATCH),
+            _finding("1532:cccc", "c", FindingKind.UNAVAILABLE),
+            _finding("1532:dddd", "d", FindingKind.NOT_CHECKED),
+        ],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "4 finding(s)" in out
+    assert "2 mismatch" in out
+    assert "1 unavailable" in out
+    assert "1 not_checked" in out
+
+
+def test_index_verify_not_checked_alone_does_not_fail_the_run(monkeypatch, capsys):
+    """NOT_CHECKED means nothing was examined, which is not a failed check.
+
+    Exiting non-zero on it would make CI red for a blob no cached updater
+    covers -- the oracle's own skip -- and teach contributors to ignore the
+    job. The finding is still printed; it just is not a verdict.
+    """
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "nothing to compare", FindingKind.NOT_CHECKED)],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "nothing to compare" in out
+    assert "1 not_checked" in out
+
+
+def test_index_verify_fails_when_a_mismatch_joins_the_not_checked(monkeypatch):
+    """One real mismatch is a failure however many skips it arrives with."""
+    from razerfw.index.verify import FindingKind
+
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [
+            _finding("1532:aaaa", "nothing to compare", FindingKind.NOT_CHECKED),
+            _finding("1532:bbbb", "hash differs", FindingKind.MISMATCH),
+        ],
+    )
+    assert main(["index", "verify", "--network"]) == EXIT_ERROR
+
+
+def _ornata():
+    return DetectedDevice(
+        vendor_id=0x1532, product_id=0x02A2, name="Razer Ornata V3 X",
+        hidraw_path=Path("/dev/hidraw9"),
+    )
+
+
+def test_index_verify_device_reads_the_selected_device(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+    monkeypatch.setattr(
+        "razerfw.cli.main.read_version_over_hidraw",
+        lambda device, entry: Version.parse("2.01.00"),
+    )
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_OK
+    assert "2.01.00" in capsys.readouterr().out
+
+
+def test_index_verify_device_read_failure_is_a_finding(monkeypatch, capsys):
+    from razerfw.drivers.base import DriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise DriverError("no reply")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "no reply" in capsys.readouterr().out
+
+
+def test_index_verify_device_read_failure_is_unavailable_not_a_mismatch(monkeypatch, capsys):
+    """A device that did not answer is not evidence that a hash is wrong.
+
+    MISMATCH means "the index disagrees with reality"; a silent device means
+    we obtained no reading at all -- unplugged mid-run, asleep, or a node we
+    may not open. Filing it as a mismatch would point the finger at the entry.
+    """
+    from razerfw.drivers.base import DriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise DriverError("no reply")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    main(["index", "verify", "--device", "1532:02a2"])
+    assert "1 unavailable" in capsys.readouterr().out
+
+
+def test_index_verify_device_names_an_unknown_driver_as_a_mismatch(monkeypatch, capsys):
+    """The entry names a driver that does not exist: deterministic, and the
+    index's fault. Unlike a silent device, re-running will never help."""
+    from razerfw.drivers.registry import UnknownDriverError
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def read_fail(device, entry):
+        raise UnknownDriverError("no driver 'nope'")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", read_fail)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "1 mismatch" in capsys.readouterr().out
+
+
+def test_index_verify_device_without_a_hidraw_node_is_a_finding(monkeypatch, capsys):
+    """A bootloader-mode device has no hidraw node, and `os.open(None)` raises
+    TypeError -- which the top-level guard would render as a baffling
+    `error: ...`. Say what is actually going on instead."""
+    stranded = DetectedDevice(0x1532, 0x02A2, "Razer Ornata V3 X", None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+
+    def never(device, entry):
+        raise AssertionError("must not attempt a read without a node")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", never)
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "hidraw" in capsys.readouterr().out
+
+
+def test_index_verify_device_selection_failure_is_an_exit_code(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_ERROR
+    assert "error" in capsys.readouterr().err
+
+
+def test_index_verify_device_not_in_the_index_is_an_exit_code(monkeypatch, capsys):
+    unknown = DetectedDevice(0x1532, 0x0999, "Unknown Razer", Path("/dev/hidraw6"))
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [unknown])
+    assert main(["index", "verify", "--device", "1532:0999"]) == EXIT_ERROR
+    assert "not in the index" in capsys.readouterr().err
+
+
+def _git_repo_with_index(tmp_path, yaml_text):
+    """A throwaway repo whose HEAD carries `yaml_text` as devices.yaml.
+
+    `--changed-since` reads the *old* index out of git while the new one comes
+    from the installed package, so a real commit is the only honest fixture.
+    """
+    import subprocess
+
+    index_path = tmp_path / "src" / "razerfw" / "index"
+    index_path.mkdir(parents=True)
+    (index_path / "devices.yaml").write_text(yaml_text)
+    for command in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "t@example.invalid"],
+        ["git", "config", "user.name", "T"],
+        ["git", "add", "-A"],
+        ["git", "commit", "-qm", "old index"],
+    ):
+        subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
+    return tmp_path
+
+
+def test_index_verify_changed_since_reports_what_differs(tmp_path, monkeypatch, capsys):
+    from razerfw.cli.main import load_shipped_index
+
+    shipped = load_shipped_index()
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, "schema_version: 1\ndevices: []\n"))
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_OK
+    out = capsys.readouterr().out
+    # Every shipped entry is new relative to an empty index.
+    assert f"{len(shipped.devices)} entries changed since HEAD" in out
+
+
+def test_index_verify_changed_since_narrows_what_network_checks(tmp_path, monkeypatch):
+    """The point of the flag: an unrelated PR must not touch Razer's CDN.
+
+    HEAD here carries a byte-identical copy of the shipped index, so nothing
+    changed and `_network_findings` must be handed nothing to download.
+    """
+    from importlib.resources import files
+
+    from razerfw.cli.main import load_shipped_index
+
+    shipped = files("razerfw.index").joinpath("devices.yaml").read_text()
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, shipped))
+    checked = []
+
+    def record(entries):
+        checked.extend(entries)
+        return []
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", record)
+    assert main(["index", "verify", "--network", "--changed-since", "HEAD"]) == EXIT_OK
+    assert checked == []
+    # ...and not because the index is empty.
+    assert load_shipped_index().devices
+
+
+def test_index_verify_changed_since_outside_a_git_repo_is_an_exit_code(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_ERROR
+    assert "error" in capsys.readouterr().err
+
+
+def test_index_verify_changed_since_an_unparseable_old_index_is_an_exit_code(
+    tmp_path, monkeypatch, capsys
+):
+    """`Index.load` raises on the old YAML too, and a crash there would be a
+    traceback thrown at a contributor whose *previous* commit was fine."""
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, "devices: [oh, dear\n"))
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_ERROR
+    assert "HEAD" in capsys.readouterr().err
+
+
+def test_index_verify_empty_device_selector_is_not_silence(monkeypatch, capsys):
+    """`--device ""` must not be read as "no --device at all".
+
+    Under a truthiness test it was: the command reported `0 finding(s)` and
+    exited 0 having read nothing, telling a user who explicitly asked for a
+    device check that their device was fine.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+
+    def never(device, entry):
+        raise AssertionError("an empty selector must not select anything")
+
+    monkeypatch.setattr("razerfw.cli.main.read_version_over_hidraw", never)
+    assert main(["index", "verify", "--device", ""]) == EXIT_ERROR
+    assert "no connected device matches ''" in capsys.readouterr().err
+
+
+def test_index_verify_empty_changed_since_never_reaches_the_network(monkeypatch, capsys):
+    """`--changed-since ""` must not widen to the whole index.
+
+    Task 12 interpolates `origin/${{ github.base_ref }}`, and `base_ref` is
+    empty outside a pull_request trigger. Under a truthiness test the flag
+    that exists to keep CI off Razer's CDN became a full-index sweep that
+    passes green. Nor may it be left for git to reject: `git show :path` is
+    git's syntax for the *staging area* and exits 0, so an empty ref would
+    quietly diff against whatever is staged.
+    """
+    def never(entries):
+        raise AssertionError("an empty ref must not reach the CDN")
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", never)
+    assert main(["index", "verify", "--network", "--changed-since", ""]) == EXIT_ERROR
+    assert "empty string" in capsys.readouterr().err
+
+
+def test_index_verify_changed_since_hands_the_network_only_what_changed(
+    tmp_path, monkeypatch
+):
+    """The narrowing must be exact, not merely non-empty.
+
+    Asserting only that an unchanged index checks nothing leaves the
+    over-broad direction -- the one that hammers Razer's CDN on every
+    unrelated PR -- passing. HEAD here differs from the shipped index in one
+    entry's pinned sha256, so exactly that entry may be downloaded.
+    """
+    from importlib.resources import files
+
+    import yaml
+
+    data = yaml.safe_load(files("razerfw.index").joinpath("devices.yaml").read_text())
+    for entry in data["devices"]:
+        if entry["usb_id"] == "1532:02a2":
+            entry["firmware"][0]["sha256"] = "0" * 64
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, yaml.safe_dump(data)))
+
+    checked = []
+
+    def record(entries):
+        checked.extend(entries)
+        return []
+
+    monkeypatch.setattr("razerfw.cli.main._network_findings", record)
+    assert main(["index", "verify", "--network", "--changed-since", "HEAD"]) == EXIT_OK
+    assert [entry.usb_id for entry in checked] == ["1532:02a2"]
+
+
+def test_index_verify_changed_since_says_entry_in_the_singular(tmp_path, monkeypatch, capsys):
+    from importlib.resources import files
+
+    import yaml
+
+    data = yaml.safe_load(files("razerfw.index").joinpath("devices.yaml").read_text())
+    for entry in data["devices"]:
+        if entry["usb_id"] == "1532:02a2":
+            entry["firmware"][0]["sha256"] = "0" * 64
+    monkeypatch.chdir(_git_repo_with_index(tmp_path, yaml.safe_dump(data)))
+
+    assert main(["index", "verify", "--changed-since", "HEAD"]) == EXIT_OK
+    assert "1 entry changed since HEAD" in capsys.readouterr().out
+
+
+def test_index_verify_device_in_bootloader_mode_is_not_absent_from_the_index(
+    monkeypatch, capsys
+):
+    """A stranded Ornata presents 1532:110e, which `resolve` never matches.
+
+    Reporting that as "not in the index" is false -- the entry is right
+    there, carrying that very id as its `bootloader_usb_id` -- and it is the
+    least useful thing to say to someone whose keyboard has stopped being a
+    keyboard. `check` already prints the way out; so must this.
+    """
+    class _Usbfs:
+        node = Path("/dev/bus/usb/001/013")
+
+    stranded = DetectedDevice(0x1532, 0x110E, "Razer Device", None, usbfs=_Usbfs())
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+    assert main(["index", "verify", "--device", "1532:110e"]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert "not in the index" not in captured.err
+    assert "razerfw recover /dev/bus/usb/001/013" in captured.err
+    # The same hint as `check`'s, so it carries the same caveat: `recover`
+    # refuses families with no reversed flash protocol, and this call site
+    # cannot tell which family a shared bootloader PID belongs to either.
+    assert "may refuse" in captured.err
+    assert "bootloader mode" in captured.out
+    assert "1 unavailable" in captured.out
+
+
+def test_index_verify_bootloader_device_still_runs_the_network_half(monkeypatch, capsys):
+    """A fact about the device must not cancel the checks that do not need it."""
+    from razerfw.index.verify import FindingKind
+
+    stranded = DetectedDevice(0x1532, 0x110E, "Razer Device", None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [stranded])
+    monkeypatch.setattr(
+        "razerfw.cli.main._network_findings",
+        lambda entries: [_finding("1532:aaaa", "boom", FindingKind.MISMATCH)],
+    )
+    assert main(["index", "verify", "--device", "1532:110e", "--network"]) == EXIT_ERROR
+    out = capsys.readouterr().out
+    assert "boom" in out
+    assert "1 mismatch" in out and "1 unavailable" in out
+
+
+def test_index_verify_does_not_claim_an_entry_count_it_did_not_check(monkeypatch, capsys):
+    """Without --network no pass ran over the entries, so no count is claimed.
+
+    `--device --changed-since HEAD` on an unchanged index used to print
+    `0 finding(s) in 0 entries checked` directly under a successful live
+    read -- a summary contradicting the line above it.
+    """
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [_ornata()])
+    monkeypatch.setattr(
+        "razerfw.cli.main.read_version_over_hidraw",
+        lambda device, entry: Version.parse("2.01.00"),
+    )
+    assert main(["index", "verify", "--device", "1532:02a2"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "0 finding(s)" in out
+    assert "entries checked" not in out
+
+
+def test_contribute_requires_device_flag(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["contribute", "--driver", "standard", "--transaction-id", "0x1f"])
+    assert excinfo.value.code == 2  # argparse: --device is required
+
+
+def test_contribute_prints_entry_yaml(monkeypatch, capsys):
+    from razerfw.core.contribute import ContributeResult
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=None,
+            messages=["verified: fake"],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "- name: Fake" in out
+    assert "verified: fake" in out
+
+
+def test_contribute_reports_no_devices_without_calling_the_core(monkeypatch, capsys):
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: pytest.fail("must not run with no devices"),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_NO_DEVICES
+
+
+def test_contribute_refusal_is_a_message_not_a_traceback(monkeypatch, capsys):
+    from razerfw.core.contribute import ContributeError
+
+    def boom(args, devices):
+        raise ContributeError("version read failed -- try another driver")
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr("razerfw.cli.main._run_contribute", boom)
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_ERROR
+    assert "try another driver" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["1f", "0x", "0xzz", "0x1ff", "31"])
+def test_contribute_rejects_a_transaction_id_that_is_not_a_hex_byte(
+    monkeypatch, capsys, bad
+):
+    """The 0x is required so the base is unambiguous -- the same rule
+    `devices.yaml` enforces, and for the same reason: a bare '80' reads as
+    0x80 or as decimal 80, and the wrong byte means the device never answers.
+    The message has to teach that, since a first-time contributor is the only
+    person who will ever see it."""
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", bad,
+    ]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "--transaction-id" in err
+    assert "0x1f" in err  # shows the shape it wants
+
+
+def test_contribute_writes_the_entry_to_a_file_when_asked(monkeypatch, capsys, tmp_path):
+    from razerfw.core.contribute import ContributeResult
+
+    out_path = tmp_path / "entry.yaml"
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=None, messages=[],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0x1f", "-o", str(out_path),
+    ]) == EXIT_OK
+    assert out_path.read_text() == "  - name: Fake\n"
+    assert "  - name: Fake" not in capsys.readouterr().out
+
+
+def test_contribute_points_at_the_report_and_the_next_step(monkeypatch, capsys, tmp_path):
+    from razerfw.core.contribute import ContributeResult
+
+    report = tmp_path / "report.md"
+    report.write_text("# report")
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(
+            entry_yaml="  - name: Fake\n", report_path=report, messages=[],
+        ),
+    )
+    assert main([
+        "contribute", "--device", "1532:aaaa",
+        "--driver", "standard", "--transaction-id", "0x1f",
+    ]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert str(report) in out
+    assert "razerfw index verify" in out
+    assert "trust: untested" in out
+
+
+def test_contribute_passes_the_parsed_transaction_id_through(monkeypatch):
+    """`--transaction-id 0x1f` must reach the core as the int 31, not '0x1f'."""
+    from razerfw.core import contribute as contribute_module
+
+    seen = {}
+
+    def fake_run_contribute(**kwargs):
+        seen.update(kwargs)
+        return contribute_module.ContributeResult(
+            entry_yaml="", report_path=None, messages=[],
+        )
+
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: ["dev"])
+    monkeypatch.setattr(contribute_module, "run_contribute", fake_run_contribute)
+    assert main([
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0xFF", "--updater-url", "https://example.invalid/u.exe",
+        "--updater-version", "1.02.00", "--draft-blobs", "--name", "Thing",
+    ]) == EXIT_OK
+    assert seen["transaction_id"] == 0xFF
+    assert seen["selector"] == "1532:aaaa"
+    assert seen["driver"] == "standard"
+    assert seen["name"] == "Thing"
+    assert seen["updater_url"] == "https://example.invalid/u.exe"
+    assert seen["updater_version"] == "1.02.00"
+    assert seen["draft"] is True
+    assert seen["devices"] == ["dev"]
+
+
+def _fake_contribute(monkeypatch, **overrides):
+    """Stub `_run_contribute` with a real, loadable entry."""
+    from razerfw.core.contribute import ContributeResult
+    from razerfw.index.emit import entry_to_yaml
+    from razerfw.index.schema import IndexEntry, Trust
+
+    entry_yaml = entry_to_yaml(IndexEntry(
+        name="Razer Test Thing", usb_id="1532:aaaa", driver="standard",
+        trust=Trust.UNTESTED, bootloader_usb_id=None, notes="contributed",
+        firmware=(), transaction_id=0x1F,
+    ))
+    fields = dict(entry_yaml=entry_yaml, report_path=None, messages=["verified: fake"])
+    fields.update(overrides)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [object()])
+    monkeypatch.setattr(
+        "razerfw.cli.main._run_contribute",
+        lambda args, devices: ContributeResult(**fields),
+    )
+    return fields["entry_yaml"]
+
+
+def _contribute_argv(*extra):
+    return [
+        "contribute", "--device", "1532:aaaa", "--driver", "standard",
+        "--transaction-id", "0x1f", *extra,
+    ]
+
+
+def test_contribute_stdout_appends_straight_into_devices_yaml(monkeypatch, capsys, tmp_path):
+    """Everything on stdout is either the entry or a `# ` comment, so the whole
+    stream concatenates onto devices.yaml and still loads. The prefixes are
+    load-bearing -- one bare print() would break the affordance silently."""
+    from razerfw.index.schema import Index
+
+    _fake_contribute(monkeypatch, report_path=tmp_path / "report.md")
+    assert main(_contribute_argv()) == EXIT_OK
+    target = tmp_path / "devices.yaml"
+    target.write_text("schema_version: 1\ndevices:\n" + capsys.readouterr().out)
+    loaded = Index.load(target)
+    assert [entry.usb_id for entry in loaded.devices] == ["1532:aaaa"]
+
+
+def test_contribute_warnings_go_to_stderr_and_keep_the_exit_code(monkeypatch, capsys):
+    """A report that could not be written did not stop the contribution, and
+    it must not pollute the pipeable stdout either."""
+    _fake_contribute(monkeypatch, warnings=["the inventory report could not be written"])
+    assert main(_contribute_argv()) == EXIT_OK
+    captured = capsys.readouterr()
+    assert "contribute: the inventory report could not be written" in captured.err
+    assert "inventory report" not in captured.out
+
+
+def test_contribute_falls_back_to_stdout_when_the_output_path_is_unwritable(
+    monkeypatch, capsys, tmp_path
+):
+    """`-o ~/entries/new.yaml` with no `entries/` is an ordinary typo, and it
+    used to surface as `error: [Errno 2] ...` -- which reads as a razerfw bug
+    -- while destroying the entry the run had just earned."""
+    entry_yaml = _fake_contribute(monkeypatch)
+    missing = tmp_path / "nope" / "entry.yaml"
+    assert main(_contribute_argv("-o", str(missing))) == EXIT_OK
+    captured = capsys.readouterr()
+    assert "contribute: could not write the entry to" in captured.err
+    assert "nothing has been lost" in captured.err
+    assert entry_yaml in captured.out
+    assert "razerfw index verify" in captured.out  # the next steps still print
+
+
+def test_contribute_says_when_the_output_file_was_overwritten(monkeypatch, capsys, tmp_path):
+    entry_yaml = _fake_contribute(monkeypatch)
+    out_path = tmp_path / "entry.yaml"
+    out_path.write_text("an earlier run's entry\n")
+    assert main(_contribute_argv("-o", str(out_path))) == EXIT_OK
+    assert "overwrote the existing file" in capsys.readouterr().out
+    assert out_path.read_text() == entry_yaml
+
+
+def test_contribute_does_not_claim_an_overwrite_for_a_new_file(monkeypatch, capsys, tmp_path):
+    _fake_contribute(monkeypatch)
+    out_path = tmp_path / "fresh.yaml"
+    assert main(_contribute_argv("-o", str(out_path))) == EXIT_OK
+    out = capsys.readouterr().out
+    assert f"# entry written to {out_path}\n" in out
+    assert "overwrote" not in out
+
+
+def test_check_hints_contribute_for_unknown_devices(monkeypatch, capsys):
+    unknown = result(Status.UNKNOWN_DEVICE, current=None, latest=None)
+    monkeypatch.setattr("razerfw.cli.main.detect_devices", lambda: [unknown.device])
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [unknown])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert "razerfw contribute" in err
+    assert unknown.device.usb_id in err
+
+
+def test_check_hints_contribute_for_every_unknown_device(monkeypatch, capsys):
+    """Unlike the bootloader hint (first-only, because a shared bootloader PID
+    makes a `recover` selector genuinely ambiguous across devices), each
+    `contribute --device ... --driver ... --transaction-id ...` command is
+    fully self-contained per device -- nothing makes naming more than one of
+    them ambiguous, so the hint must not silently drop the second device."""
+    first = result(Status.UNKNOWN_DEVICE, current=None, latest=None)
+    second = CheckResult(
+        device=DetectedDevice(0x1532, 0x0578, "Razer Test Mouse", Path("/dev/hidraw7")),
+        entry=None, current=None, latest=None, status=Status.UNKNOWN_DEVICE,
+    )
+    monkeypatch.setattr(
+        "razerfw.cli.main.detect_devices", lambda: [first.device, second.device]
+    )
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: [first, second])
+    main(["check"])
+    err = capsys.readouterr().err
+    assert first.device.usb_id in err
+    assert second.device.usb_id in err
+    assert err.count("razerfw contribute --device") == 2
+
+
+def test_check_caps_unknown_device_hints_and_says_how_many_more(monkeypatch, capsys):
+    """A machine with many unindexed devices should not get a wall of
+    near-identical command lines -- cap the individual hints and summarize
+    the rest."""
+    results = [
+        CheckResult(
+            device=DetectedDevice(0x1532, 0x0570 + i, f"Razer Test Device {i}", Path(f"/dev/hidraw{i}")),
+            entry=None, current=None, latest=None, status=Status.UNKNOWN_DEVICE,
+        )
+        for i in range(7)
+    ]
+    monkeypatch.setattr(
+        "razerfw.cli.main.detect_devices", lambda: [r.device for r in results]
+    )
+    monkeypatch.setattr("razerfw.cli.main.run_check", lambda **_: results)
+    main(["check"])
+    err = capsys.readouterr().err
+    assert err.count("razerfw contribute --device") == 5
+    assert "and 2 more" in err

@@ -3,7 +3,12 @@ import pytest
 from importlib.resources import files
 
 from razerfw.drivers.kraken import KrakenDriver
-from razerfw.drivers.registry import _DRIVERS, UnknownDriverError, driver_for
+from razerfw.drivers.registry import (
+    _DRIVERS,
+    UnknownDriverError,
+    driver_for,
+    supports_bootloader_entry,
+)
 from razerfw.drivers.standard import StandardDriver
 from razerfw.index.schema import _TRANSACTION_ID_REQUIRED, Index
 
@@ -59,3 +64,35 @@ def test_the_shipped_ornata_entry_uses_the_ornata_driver():
 
     entry = [e for e in load_shipped_index().devices if e.usb_id == "1532:02a2"][0]
     assert entry.driver == "ornata"
+
+
+# --- supports_bootloader_entry: the gate both write commands share ---
+
+
+def test_only_ornata_has_a_flash_path():
+    """The whole safety claim in one line. If a future driver overrides
+    `enter_bootloader` this test fails, which is correct: adding a write path
+    for a family is a maintainer decision (CLAUDE.md constraint 7), not
+    something that should land quietly on the back of a refactor."""
+    flashable = {name for name in _DRIVERS if supports_bootloader_entry(name)}
+    assert flashable == {"ornata"}
+
+
+def test_an_unknown_driver_name_has_no_flash_path():
+    """Fails closed. A name the registry cannot resolve is not a family with a
+    reversed protocol, and both write paths must treat it as refused rather
+    than propagate UnknownDriverError from a safety check."""
+    assert supports_bootloader_entry("nosuchdriver") is False
+
+
+def test_the_shipped_standard_and_kraken_entries_have_no_flash_path():
+    """Read against the real shipped index rather than a fixture: this is the
+    property that keeps `update` *and* `recover` off the DeathAdder receiver
+    (`standard`) and the BlackShark (`kraken`), which share bootloader PID
+    1532:110e with the one keyboard that does flash."""
+    index = Index.load(files("razerfw.index").joinpath("devices.yaml"))
+    unflashable = {
+        entry.usb_id for entry in index.devices
+        if not supports_bootloader_entry(entry.driver)
+    }
+    assert unflashable == {"1532:0576", "1532:0577", "1532:009c"}

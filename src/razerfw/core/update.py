@@ -45,8 +45,8 @@ from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_
 from razerfw.core.preflight import gather_blocks
 from razerfw.core.recover import run_recover
 from razerfw.core.version import Version
-from razerfw.drivers.base import DriverError, RazerDriver
-from razerfw.drivers.registry import UnknownDriverError, driver_for
+from razerfw.drivers.base import DriverError
+from razerfw.drivers.registry import UnknownDriverError, supports_bootloader_entry
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id, resolve_bootloader
@@ -97,22 +97,6 @@ def _enter_bootloader(device: DetectedDevice, entry: IndexEntry) -> None:
         driver.enter_bootloader()
     finally:
         driver.transport.close()
-
-
-def _supports_bootloader_entry(entry: IndexEntry) -> bool:
-    """Has this family's flash protocol actually been reversed?
-
-    `RazerDriver.enter_bootloader` raises `NotImplementedError`; a family that
-    has not overridden it has no flash path, and this is what keeps `update`
-    away from the BlackShark (Airoha protocol unreversed, daily driver) and the
-    DeathAdder (its mouse bootloader is BLE Nordic DFU, a transport razerfw does
-    not have) without putting a safety flag in index data.
-    """
-    try:
-        driver_class = driver_for(entry.driver)
-    except UnknownDriverError:
-        return False
-    return driver_class.enter_bootloader is not RazerDriver.enter_bootloader
 
 
 def run_update(
@@ -192,9 +176,10 @@ def _update_locked(
     if is_bootloader_id(device.usb_id) or resolve_bootloader(index, device) is not None:
         raise UpdateError(
             f"{device.usb_id}: this device is already in bootloader mode. "
-            "`update` cannot enter a bootloader from a bootloader -- run "
+            "`update` cannot enter a bootloader from a bootloader -- try "
             f"`razerfw recover {device.usb_id}` instead, which re-drives a "
-            "flash from there."
+            "flash from there for families whose flash protocol razerfw has "
+            "reversed, and refuses without writing for the rest."
         )
 
     # 2. Invariant 3. A guessed interface is never a write target.
@@ -206,7 +191,7 @@ def _update_locked(
 
     # 3. No reversed protocol, no flash. This is what keeps `update` off the
     #    BlackShark and the DeathAdder without an index flag deciding safety.
-    if not _supports_bootloader_entry(entry):
+    if not supports_bootloader_entry(entry.driver):
         raise UpdateError(
             f"{entry.usb_id}: razerfw has no flash protocol for the {entry.driver!r} "
             "device family -- only the version read is implemented. Flashing this "

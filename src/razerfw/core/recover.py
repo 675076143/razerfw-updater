@@ -10,6 +10,13 @@ Every collaborator is injected, so the whole decision sequence -- which device,
 which entry, which blob, whether to write at all -- is testable without
 hardware, a network, or a daemon.
 
+⚠ **`recover` refuses any device family whose driver has no flash protocol**,
+exactly as `update` does, and for the same structural reason -- see the gate in
+`_recover_locked`. It cannot ask that question until `identify_bootloader` has
+answered, because bootloader PIDs are shared across families. The accepted cost
+is stated plainly in the refusal: a stranded `standard` or `kraken` device has
+**no** recovery path through razerfw until a driver for its family exists.
+
 ⚠ **This has run against real hardware, on exactly one device.** Both of its
 paths were exercised on the Ornata V3 X on 2026-08-08: through `update`'s
 delegation during the first successful flash, and standalone as
@@ -37,6 +44,7 @@ from razerfw.core.payload import PayloadError, fetch_verified_image, select_usb_
 from razerfw.core.record import Recorder
 from razerfw.core.select import SelectionError, select_device
 from razerfw.core.version import Version
+from razerfw.drivers.registry import supports_bootloader_entry
 from razerfw.fetch.download import DEFAULT_CACHE, download_firmware
 from razerfw.fetch.extract import extract_firmware
 from razerfw.index.resolver import is_bootloader_id
@@ -203,6 +211,43 @@ def _recover_locked(
         raise RecoverError(
             f"the bootloader reports application id {reported_usb_id}, which is "
             "not in the index; refusing to write firmware we cannot identify"
+        )
+    # The family gate, before the trust gate and before any write -- and it
+    # has to be *here*, not up with the other refusals, because until
+    # `identify_bootloader` answered we did not know which device this is: the
+    # Ornata and the DeathAdder receiver share bootloader PID 1532:110e, so the
+    # PID on the bus cannot tell them apart (`_recover_selector`'s docstring in
+    # cli/main.py says the same thing about selecting one).
+    #
+    # Without this, `recover` was the hole in a rule `update` enforces:
+    # `_bootloader_entry_stub` hands `open_driver` the *ornata* entry to solve
+    # the chicken-and-egg above, and nothing afterwards checked that the
+    # device the bootloader named actually belongs to that family. A stranded
+    # DeathAdder receiver (driver `standard`, no `enter_bootloader`, no
+    # reversed flash protocol) therefore got a full erase-and-rewrite driven
+    # by the Ornata's DFU commands -- precisely the "guessing at its
+    # bootloader" that `update`'s own refusal promises razerfw will not do.
+    # And it was a *guided* path: `check` prints the `recover` command for any
+    # device it finds stranded.
+    #
+    # Gate on the family, never on the shape of the release: `kraken` happened
+    # to be saved by `select_usb_blob`'s multi-blob refusal, which is an
+    # accident of the BlackShark's three images and not a rule.
+    if not supports_bootloader_entry(entry.driver):
+        raise RecoverError(
+            f"{entry.usb_id}: razerfw has no flash protocol for the "
+            f"{entry.driver!r} device family, so it cannot drive this "
+            "bootloader -- the only way to write would be to guess at it with "
+            "another family's protocol, which is how a stranded device "
+            "becomes a dead one. Nothing has been written and no flag "
+            "changes this.\n"
+            "You have not done anything wrong and there is nothing to retry: "
+            "razerfw has no recovery path for this device until a driver for "
+            "its family exists. The device is still in bootloader mode and is "
+            "not damaged. Razer's own Windows firmware updater is the "
+            "remaining route. Please open an issue with the output of "
+            "`razerfw check` -- a stranded device of an unsupported family is "
+            "exactly the evidence that this work needs doing."
         )
     if entry.trust is Trust.UNTESTED and not allow_untested:
         raise RecoverError(

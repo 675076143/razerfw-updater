@@ -22,18 +22,18 @@ devices:
     firmware:
       - version: "1.02.00"
         url: "https://example.invalid/a.exe"
-        sha256: "aa"
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         blobs:
           - role: main
             path: "Resources/fw.bin"
-            sha256: "bb"
+            sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       - version: "1.04.00"
         url: "https://example.invalid/b.exe"
-        sha256: "cc"
+        sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
         blobs:
           - role: main
             path: "Resources/fw.bin"
-            sha256: "dd"
+            sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 """
 
 
@@ -87,7 +87,7 @@ def test_rejects_unparseable_firmware_version(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         '      - version: "not-a-version"\n        url: "https://example.invalid/a.exe"\n'
-        '        sha256: "aa"\n        blobs: []\n'
+        '        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs: []\n'
     )
     with pytest.raises(IndexError_, match="unparseable firmware version"):
         Index.load(path)
@@ -159,8 +159,8 @@ def test_rejects_non_list_blobs(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
-        '        sha256: "aa"\n        blobs:\n'
-        '          role: main\n          path: "x"\n          sha256: "bb"\n'
+        '        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs:\n'
+        '          role: main\n          path: "x"\n          sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
     )
     with pytest.raises(IndexError_, match="'blobs' must be a list"):
         Index.load(path)
@@ -172,7 +172,7 @@ def test_rejects_non_mapping_blob(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
-        '        sha256: "aa"\n        blobs:\n          - "path role sha256"\n'
+        '        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs:\n          - "path role sha256"\n'
     )
     with pytest.raises(IndexError_, match="each blob must be a mapping"):
         Index.load(path)
@@ -203,7 +203,7 @@ def test_rejects_empty_mapping_blobs(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
-        '        sha256: "aa"\n        blobs: {}\n'
+        '        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs: {}\n'
     )
     with pytest.raises(IndexError_, match="'blobs' must be a list"):
         Index.load(path)
@@ -216,8 +216,8 @@ def test_rejects_non_scalar_field_value(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
-        '        sha256: "aa"\n        blobs:\n'
-        '          - role: [a, b]\n            path: "x"\n            sha256: "bb"\n'
+        '        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs:\n'
+        '          - role: [a, b]\n            path: "x"\n            sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
     )
     with pytest.raises(IndexError_, match="must be a scalar"):
         Index.load(path)
@@ -230,7 +230,7 @@ def test_rejects_non_string_version(tmp_path):
         'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
         "    driver: mouse\n    trust: untested\n    firmware:\n"
         "      - version: 1.0\n"  # deliberately unquoted
-        '        url: "https://example.invalid/a.exe"\n        sha256: "aa"\n        blobs: []\n'
+        '        url: "https://example.invalid/a.exe"\n        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n        blobs: []\n'
     )
     with pytest.raises(IndexError_, match="unparseable firmware version"):
         Index.load(path)
@@ -287,6 +287,85 @@ def test_flash_usb_id_absent_is_none(tmp_path):
         "    driver: kraken\n    trust: untested\n    firmware: []\n"
     )
     assert Index.load(path).devices[0].flash_usb_id is None
+
+
+@pytest.mark.parametrize("pin", [
+    "../../../../../../tmp/pwned",   # the one that matters: escapes the cache
+    "/etc/passwd",
+    "ab/cd" + "e" * 59,
+    "aa" * 31,                        # 62 -- too short
+    "aa" * 33,                        # 66 -- too long
+    "zz" * 32,                        # right length, not hex
+    "aa" * 32 + "\n",                 # trailing newline: fullmatch must refuse
+    "",
+])
+def test_rejects_a_release_sha256_that_is_not_a_digest(tmp_path, pin):
+    """`sha256` is contributor-supplied data that becomes a **path component**
+    -- `download.py` writes `{sha}.exe`, `core/payload.py` extracts into
+    `{sha}.extracted`, `index/verify.py` unpacks into `verify-{sha}`. A PR
+    pinning `../../..` steered all three out of the cache. Gated here so no
+    later caller has to remember to."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        f'        sha256: "{pin}"\n        blobs: []\n'
+    )
+    with pytest.raises(IndexError_, match="is not a sha256 digest"):
+        Index.load(path)
+
+
+def test_rejects_a_blob_sha256_that_is_not_a_digest(tmp_path):
+    """The blob digest is the write authorization itself (constraint 3), so it
+    is gated by the same rule as the updater's."""
+    with pytest.raises(IndexError_, match="is not a sha256 digest"):
+        _index_with_blob(tmp_path, '          - role: main\n            path: "x"\n'
+                                   '            sha256: "../../etc/shadow"\n')
+
+
+@pytest.mark.parametrize("blob_path", [
+    "../../outside.bin",
+    "Resources/../../../etc/shadow",
+    "..",
+    "/etc/shadow",
+    "",
+])
+def test_rejects_an_sfx_blob_path_that_escapes_the_extraction_directory(tmp_path, blob_path):
+    """`verify_blob` does `dest_dir / blob.path`, so this string decides which
+    file gets read and flashed. The declared sha256 is no defence: the same
+    contributor chose both, so a hash of whatever is at `../../outside.bin`
+    matches it perfectly."""
+    with pytest.raises(IndexError_, match="must be a relative location"):
+        _index_with_blob(tmp_path, '          - role: main\n'
+                                   f'            path: "{blob_path}"\n'
+                                   '            sha256: "' + "bb" * 32 + '"\n')
+
+
+@pytest.mark.parametrize("blob_path", [
+    "Resources/fw.bin",
+    "fw.bin",
+    "FW/sub dir/image.bin",
+    "./Resources/fw.bin",
+])
+def test_accepts_a_legitimate_relative_blob_path(tmp_path, blob_path):
+    index = _index_with_blob(tmp_path, '          - role: main\n'
+                                       f'            path: "{blob_path}"\n'
+                                       '            sha256: "' + "bb" * 32 + '"\n')
+    assert index.devices[0].firmware[0].blobs[0].path == blob_path
+
+
+def test_an_uppercase_pin_is_accepted_and_normalised(tmp_path):
+    """Hex is hex. Rejecting `AA...` would be pedantry, but storing it
+    unchanged leaves every comparison site needing its own `.lower()`."""
+    path = tmp_path / "devices.yaml"
+    path.write_text(
+        'schema_version: 1\ndevices:\n  - name: X\n    usb_id: "1532:0001"\n'
+        "    driver: mouse\n    trust: untested\n    firmware:\n"
+        '      - version: "1.0"\n        url: "https://example.invalid/a.exe"\n'
+        '        sha256: "' + "AB" * 32 + '"\n        blobs: []\n'
+    )
+    assert Index.load(path).devices[0].firmware[0].sha256 == "ab" * 32
 
 
 def _index_with_blob(tmp_path, blob_yaml: str):

@@ -30,6 +30,12 @@ def select_usb_blob(entry: IndexEntry, blobs: tuple[Blob, ...]) -> Blob:
     BLE firmware to a receiver over HID. Safety invariant 2 -- a `ble` blob
     reaching the USB path is a hard error, never a skip.
     """
+    if not blobs:
+        raise PayloadError(
+            f"{entry.usb_id}: this release pins provenance only (the updater "
+            "URL and its hash); no flashable image is indexed. Filling in the "
+            "blobs is reverse-engineering work -- see CONTRIBUTING.md."
+        )
     usb = [b for b in blobs if b.transport is BlobTransport.USB]
     if not usb:
         raise PayloadError(

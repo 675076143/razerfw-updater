@@ -116,7 +116,25 @@ def read_resources(path: Path) -> dict[str, object]:
     Values that cannot be decoded are omitted rather than fatal, mirroring the
     C# extractor: an updater carries plenty of unrelated UI resources, and one
     undecodable icon must not stop us reading a firmware image.
+
+    Every malformed-file failure leaves here as a `ResourceError`. The parse
+    below reads offsets straight out of the file, so a corrupt header answers
+    with `struct.error` (unpacking past the end), `UnicodeDecodeError` (an
+    odd-length UTF-16 name) or `IndexError` -- none of which is a
+    `ResourceError` or an `OSError`, and so none of which was caught by any
+    caller between here and `razerfw index verify`. Callers must not have to
+    know the parser's internals to guard against a bad file, and it matters
+    beyond this file's own blob: `find_resources_files` rglobs **every**
+    `*.resources` under a root, so one stray corrupt file anywhere in an
+    unpacked vendor tree used to abort the whole verification run.
     """
+    try:
+        return _read_resources(path)
+    except (struct.error, UnicodeDecodeError, IndexError) as exc:
+        raise ResourceError(f"{path}: malformed .resources file: {exc}") from exc
+
+
+def _read_resources(path: Path) -> dict[str, object]:
     data = path.read_bytes()
     if len(data) < 12:
         raise ResourceError(f"{path}: too short to be a .resources file")
