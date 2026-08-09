@@ -97,6 +97,14 @@ Unknown. Requires observing the device in bootloader mode (`lsusb -v`) to
 determine its PID and whether it presents a standard USB DFU interface
 (class 0xFE, subclass 0x01). See CLAUDE.md open questions.
 
+> **Superseded 2026-08-09 — there is no bootloader mode to observe.** Static RE
+> of the vendor's flash path found **no bootloader-entry command and no second
+> PID**: the device is flashed over its normal VID/PID in its normal mode, and
+> the master spec's guessed `1532:110D` is unsupported by anything in the
+> vendor's binaries. `bootloader_usb_id` stays `null` — not "until we see it",
+> but because there is nothing to see. Confirmed as an absence; see "BlackShark
+> V3 Pro — flash protocol (static RE)" below.
+
 ## Phase 2 findings (2026-07-24)
 
 All confirmed on the BlackShark V3 Pro, daemon **active**, device on the wireless
@@ -133,7 +141,57 @@ reporting looks unreliable while on the dongle (possibly stale during a flap).
 Razer's official BlackShark V3 Pro updater (**v1.3.3_r1**, an Airoha-chipset .NET
 app) was located, downloaded, and decompiled. Latest firmware is **v1.3.3**; the
 device reads `1.0` → outdated. Full findings, hashes, and the flash-architecture
-notes are in `docs/re/blackshark-v3-updater.md`.
+notes are in `docs/re/blackshark-v3-updater.md`. That document covers the .NET
+orchestration; the **on-wire protocol underneath it is now reversed too** — see
+the section immediately below.
+
+## Razer BlackShark V3 Pro — flash protocol (static RE, 2026-08-09)
+
+⚠ **Do not attempt a capture-less flash of this headset today.** That is the
+feasibility verdict of `docs/re/airoha-flash-protocol.md`, *Feasibility verdict
+— not yet* (the section immediately after that document's status table). It is
+**not** a "no": nothing found says a Linux flash of this device is impossible,
+or even far away, and the protocol is specified end to end. It rests on two
+facts that no further reading removes — **verification is device-side only**
+(`0x1C01` is a self-check whose entire verdict is one status byte; no hash or
+CRC crosses the wire after the write, so a device reporting pass on a bad flash
+is indistinguishable from one reporting pass on a good one) and **an interrupted
+flash is terminal** on the only unit there is. ⚠ Everything below is **specified
+and validated against nothing**: no capture, no hardware, no device I/O.
+
+The shape of it. The wire protocol is Airoha **RACE** carried over HID with
+**report id `0x06`** in 62-byte reports, driven by `SET_REPORT`/`GET_REPORT` on
+**EP0** — ⚠ *not* a hidraw `write()`, which takes the interrupt path instead and
+is not the same transfer. There is **no bootloader-entry command, no reset
+command and no PID transition**: the session is opened inside the running
+firmware, and — *inferred*, not confirmed — the device reboots itself after
+commit and re-enumerates on the same VID/PID, the host only waiting. ⚠ **"No
+reset command" is a statement about the RACE opcode book, and the host does
+issue one reset:** after a *successful headset commit only*, the updater calls
+`AirohaCommandLib.dll!ResetDevice(VID, PID)` once. What that does on the wire has
+never been read, and it is **not** a bootloader escape and **not** a recovery
+path — it cannot rescue a device stranded mid-flash and must not be ported as
+though it could. How long the reboot takes is unknown and unknowable without
+hardware (Gap 9); the vendor's 40 s is a UI prompt, not a protocol bound. The
+2.4 GHz relay premise is **refuted**, not merely unresolved — the three images do
+not flow over one connection: the dongle (`1532:0577`) is flashed as its own USB
+device with `donglefw.bin`, and the headset (`1532:0576`) over **its own USB
+connection** with two images (master as *agent*, then slave as *partner*, never
+interleaved); the vendor's own wizard tells the user to connect each in turn.
+Erase is `0x0404` with a **4096-byte** granule at absolute addresses, one command
+per block. Write is `0x0402` in **256-byte pages**, each page carrying a
+**CRC8** — poly `0x31`, init `0x00`, refin false, ⚠ **refout true**, xorout
+`0x00`; check("123456789") = `0x45`. ⚠ **`0x1C08` opens the FOTA session *before*
+the inquiry**, not after: the vendor never inquires without opening first, and
+that ordering is the one an implementer is most likely to get backwards.
+
+The full document carries the byte-for-byte frame, all 23 opcodes, both session
+orders task-for-task, an end-to-end reconstruction, a 34-row gap ledger (12
+resolved, 3 narrowed, 17 open, 2 blocked), and a **read-only ladder** of four
+commands that could confirm the frame, the geometry and the image reproduction on
+real silicon without writing anything. razerfw cannot run even that today: it has
+no RACE framing, and `transport/usbfs.py` is hardcoded to Feature type, report id
+`0x00` and 90-byte reports (see the Ornata section below).
 
 ## Razer DeathAdder V2 X HyperSpeed (2026-08-06)
 
@@ -409,8 +467,28 @@ Linux as written. `bootloader_usb_id` is now `"1532:110e"` in the index.
 **specified** — Razer's updater probes the bootloader PID before the
 application PID and re-flashes whatever it finds, over stock HID
 (`docs/re/ornata-v3-x-updater.md`). Post-run rider: on Linux that path needs a
-**usbfs/EP0 transport razerfw does not yet have**; over hidraw it is
-impossible for this device.
+**usbfs/EP0 transport**; over hidraw it is impossible for this device.
+
+⚠ **Corrected 2026-08-09.** The rider above used to end "a usbfs/EP0 transport
+razerfw **does not yet have**", and that has been false since
+`src/razerfw/transport/usbfs.py` landed: it implements `SET_REPORT`/`GET_REPORT`
+over `USBDEVFS_CONTROL`, was wire-confirmed 2026-08-07 ("The EP0 probe" below,
+5/5 identical bytes against hidraw) and carried the 2026-08-08 flash. What *is*
+true is narrower: every parameter is fixed — `wValue 0x0300` is report **type 3
+(Feature), report id `0x00`**, and both directions assert `len == REPORT_SIZE`,
+which is **90**. That is exactly right for this keyboard and for this
+bootloader. It is also why the transport cannot carry a **report-id-`0x06`,
+62-byte Airoha RACE frame** without being parameterised on report type, id and
+size — a port that simply points it at the BlackShark's Airoha interface would
+send a 90-byte Feature report with the wrong id, not a RACE frame.
+
+⚠ **And it is slightly worse than "parameterise three constants", which is worth
+knowing before anyone scopes that work.** `UsbfsTransport.send_output_report` and
+`read_input_report` **raise unconditionally** — the class implements the Feature
+control path and nothing else. A RACE Output-type frame still travels as a
+*control* transfer (`wValue` type 2, id `0x06`), so the work is a new
+control-transfer path beside the existing one, not a matter of calling the
+output-report method that is already there. It is not there.
 
 ### Version-command probe (2026-08-07, read-only, maintainer-authorised)
 
