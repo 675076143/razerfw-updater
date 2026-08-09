@@ -324,6 +324,37 @@ def test_rejects_a_blob_sha256_that_is_not_a_digest(tmp_path):
                                    '            sha256: "../../etc/shadow"\n')
 
 
+@pytest.mark.parametrize("blob_path", [
+    "../../outside.bin",
+    "Resources/../../../etc/shadow",
+    "..",
+    "/etc/shadow",
+    "",
+])
+def test_rejects_an_sfx_blob_path_that_escapes_the_extraction_directory(tmp_path, blob_path):
+    """`verify_blob` does `dest_dir / blob.path`, so this string decides which
+    file gets read and flashed. The declared sha256 is no defence: the same
+    contributor chose both, so a hash of whatever is at `../../outside.bin`
+    matches it perfectly."""
+    with pytest.raises(IndexError_, match="must be a relative location"):
+        _index_with_blob(tmp_path, '          - role: main\n'
+                                   f'            path: "{blob_path}"\n'
+                                   '            sha256: "' + "bb" * 32 + '"\n')
+
+
+@pytest.mark.parametrize("blob_path", [
+    "Resources/fw.bin",
+    "fw.bin",
+    "FW/sub dir/image.bin",
+    "./Resources/fw.bin",
+])
+def test_accepts_a_legitimate_relative_blob_path(tmp_path, blob_path):
+    index = _index_with_blob(tmp_path, '          - role: main\n'
+                                       f'            path: "{blob_path}"\n'
+                                       '            sha256: "' + "bb" * 32 + '"\n')
+    assert index.devices[0].firmware[0].blobs[0].path == blob_path
+
+
 def test_an_uppercase_pin_is_accepted_and_normalised(tmp_path):
     """Hex is hex. Rejecting `AA...` would be pedantry, but storing it
     unchanged leaves every comparison site needing its own `.lower()`."""

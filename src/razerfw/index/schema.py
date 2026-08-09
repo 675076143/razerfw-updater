@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -95,6 +95,32 @@ def _require_sha256(raw: dict, key: str, path: Path, context: str) -> str:
             "(64 hexadecimal characters, no whitespace)"
         )
     return digest
+
+
+def _require_blob_path(raw: dict, key: str, path: Path, context: str) -> str:
+    """An SFX blob's location inside the extracted updater, confined to it.
+
+    Same property as `_require_sha256` and the same reason: this is
+    contributor-supplied text that becomes a path component. `verify_blob` does
+    `dest_dir / blob.path`, so `../../outside.bin` resolves outside the
+    extracted tree entirely, and `fetch_verified_image` will then read and
+    flash whatever is there if the declared sha256 matches it -- which the
+    author of the entry also chose. The digest check is not a defence here,
+    because both halves come from the same person.
+
+    Unreachable in the shipped index today (no entry is `source: sfx`), which
+    is exactly why it is worth closing now: this is the branch that opened the
+    index to strangers, and the first SFX entry will arrive as a pull request.
+    """
+    value = _require_str(raw, key, path, context)
+    parts = PurePosixPath(value).parts
+    if not value or PurePosixPath(value).is_absolute() or ".." in parts:
+        raise IndexError_(
+            f"{path}: {context}: {key} {value!r} must be a relative location "
+            "inside the extracted updater, with no '..' components -- it is "
+            "resolved against the extraction directory and must not escape it"
+        )
+    return value
 
 
 def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
@@ -477,7 +503,7 @@ class Index:
                 sha256=sha256,
                 source=source,
                 transport=transport,
-                path=_require_str(b, "path", path, where),
+                path=_require_blob_path(b, "path", path, where),
             )
         # Deliberately no default: an unstated encoding is an omission, not an
         # implied concat_sectors. _require_str gives the "missing required field"
