@@ -21,9 +21,9 @@ on the wire, byte for byte*).
 | Targets · Where the names come from · The two-layer object model · The operation set · How the protocol is actually shaped · Secure boot, and the library's entry point · Sizes · Failure taxonomy | **written** (Task 3) — four of these **corrected** by Task 5 |
 | Flash orchestration (.NET) · A resumable write may exist · The embedded RACE command book | **written** (Task 4) |
 | Two Task 3 findings were Windows SDK debris · **The RACE frame, byte for byte** · **The opcode book** · Version read · Bootloader entry · Reset & re-enumeration · ⚠ **Erase** · Secure boot, revisited · The session · ⚠ **Write** · Verify · ⚠ **Commit** · The remaining session commands · Resumability, answered | **written** (Task 5) |
-| Gaps | **stub**, accumulating (23: 8 resolved, 3 narrowed, 10 open, 2 blocked) |
+| The version field, and whether it is OpenRazer's | **written** (Task 6) — Gap 13 closed; the EEPROM question is **undetermined**, and now one experiment wide (Gap 25) |
+| Gaps | **stub**, accumulating (26: 9 resolved, 3 narrowed, 12 open, 2 blocked) |
 | How Task 5 was actually done · Reproducing the extraction · Handoff to Tasks 4–5 (completed) | **written**, and deliberately **last** — method and history, not findings |
-| Version-read payload semantics (Gap 13) | **not written** — Task 6, extending *Version read* in place |
 | Reconstruction | **not written** — Task 7 |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7; the slot is reserved **immediately below** |
 
@@ -107,6 +107,10 @@ Version read · Bootloader / update-mode entry · Reset & re-enumeration ·
 ⚠ **Erase** · Secure boot, revisited · The session, in the order the library
 builds it · ⚠ **Write — page program** · Verify — integrity check · ⚠ **Commit** ·
 The remaining session commands · Resumability, answered
+
+**What the version actually is (Task 6)** — The version field, and whether it is
+OpenRazer's. It sits directly after *Version read* rather than at the end of the
+document, so that the frame and its meaning stay together.
 
 **What is still unknown** — Gaps
 
@@ -1162,11 +1166,226 @@ data_len:uint8, payload:uint8[]`. The `data_len` here is **one byte**, unlike th
 consistent with the code's response validator, which checks `packet_type`,
 `race_type` against the class's expected value, and `race_id`, in that order.
 
-*Caveat:* **what the payload bytes *mean* is not established here.** Task 4 showed the
-managed layer receives an **ASCII** version string in `Result.extra3` with at
-least two space-separated fields for the `DUAL` PIDs (Gap 13). Whether the device
-emits ASCII on the wire or the DLL formats it is **unknown** and belongs to
-Task 6.
+**What the payload bytes *mean* is not established in this section.** It is
+established in the next one, which is where Task 6 discharged the question: the
+device emits **ASCII**, the DLL formats nothing, and `extra3` for the `DUAL` PIDs
+is two space-separated versions (Gap 13, closed).
+
+## The version field, and whether it is OpenRazer's (confidence: mixed — labelled per item)
+
+Task 6. *Version read* above has the request and the frame; this section has the
+payload's meaning, and the question the master spec asked: **is the version the
+Airoha updater reads the same field OpenRazer reads from EEPROM `0x0030`?**
+
+**Short answer: undetermined** — and the rest of this section exists to make that
+a one-experiment gap rather than a shrug. Two things around it *are* settled:
+what the Airoha payload is, and that the two readings would not be
+interchangeable even if they shared a source.
+
+### The payload is text, and the device is what emits it (confidence: confirmed)
+
+`RaceGetAgentClientVersion::respParser` calls its base validator, then reads the
+byte at **+2** past the start of the response body — `status`, `role`,
+`data_len`, exactly the XML's layout — and if it is zero logs `version length = 0`
+and returns false. Otherwise it copies **`data_len` bytes, verbatim**, from **+3**
+into a `vector<uint8>` wrapped in a plain `RaceBaseResult`. It formats nothing.
+
+Neither does the task above it:
+
+- `QueryFwVersionTask::getResults` (`msgID` **10003** = `QUERY_SINGLE_FOTA_INFO`)
+  walks the payload byte range and appends **each byte as a `char`**.
+- `DualQueryFwVersionTask::getResults` (`msgID` **10004** = `QUERY_DUAL_FOTA_INFO`)
+  constructs a `std::string` **directly from the payload's iterator pair**.
+
+Both then `snprintf(<message> + 0x18, 1024, "%s", …)` into the message's
+1,024-byte character buffer — the field the managed layer reads as
+`Result.extra3`.
+
+**So the dots and digits in `extra3` came off the wire.** There is no numeric
+decode, no BCD conversion, no dot-joining and no hex rendering anywhere on this
+path. The `ByteUtility::BytesToHexString` and `IntegerToHexString<uint16>` calls
+that *do* appear in these two functions render the **device handle** into the
+results-map key (`READ_FW_VERSION(<handle>)`) — they never touch the version.
+
+### `extra3` for `QUERY_DUAL_FOTA_INFO`, exactly — Gap 13 closed (confidence: confirmed)
+
+`DualQueryFwVersionTask::getResults` pulls two results out of the map, keyed
+`READ_FW_VERSION(<handle>)` and `READ_FW_VERSION_CLIENT(<handle>)` — the role
+`0x00` and role `0x01` replies to the two `0x1C07` requests *Version read*
+describes — turns each into a string, and joins them with a **single space
+literal**, agent first:
+
+```
+extra3 = "<agent version> <partner version>"
+```
+
+Two fields, one separator, no labels, nothing after them but the buffer's zero
+fill. That is the whole layout, and **Gap 13 is closed**. The relocation order
+inside the function fixes which is which: both `READ_FW_VERSION(` keys and their
+map lookups precede both `READ_FW_VERSION_CLIENT(` ones, and the space is
+prepended to the *client* string before it is appended to the *agent* string.
+
+⚠ **The order is not cosmetic.** `OnCompareDeviceVersion` splits on the **first**
+space and keeps the **tail** (Task 4) — so for the seven headset PIDs listed in
+that branch (`0567 0576 0A4E 101C 0579 0A51 101F`) the vendor gates the headset
+flash on the **partner** version, the one belonging to `headsetslavefw.bin`. The
+agent's value is never compared against anything; it survives only inside the
+`Console.WriteLine` that logs the raw string. An implementation that reads one
+version and calls it "the headset's" is not reproducing the vendor's decision.
+
+### How many components, and how the host normalises them (confidence: mixed)
+
+**confirmed**, from `OnCompareDeviceVersion` in the decompiled updater, in the
+order it applies them:
+
+1. `DUAL` PIDs only: split on the first space, keep the tail, trim.
+2. If the string starts with `v`, **drop the `v`**. The device is therefore
+   expected to be *able* to prefix its version; this was not recorded before.
+3. The literal remap `"0.2.0"` → `"1.1.1.0"`.
+4. If the string is **longer than 6 characters**, cut at the **last** `.` —
+   `"1.1.1.0"` → `"1.1.1"`, and `"1.10.10"` → `"1.10"`.
+5. `new System.Version(string)`, compared `>=` against the resource target
+   (`1.3.3` for both BlackShark V3 Pro images).
+
+`System.Version` accepts **two to four** dot-separated non-negative integers and
+throws on anything else, so step 5 pins the vocabulary from the host side:
+**2–4 numeric components, optionally `v`-prefixed**, normalised to at most three
+before the comparison.
+
+**inferred:** the device emits **four** on at least some firmware. Steps 3 and 4
+exist to turn a 7-character 4-component string into a 3-component one, and step
+3's own target `"1.1.1.0"` is 4 components — code written for a shape that never
+arrives is unusual. *Caveat:* step 4 also fires on a 3-component string of seven
+or more characters, so this is a reading of intent, not proof. **What this device
+actually reports is unknown (Gap 24).**
+
+### Where it is stored, and how many version fields there are (confidence: mixed)
+
+**confirmed:** what `0x1C07` returns is **per role**, not per device. Agent and
+partner answer separately, and the dongle — flashed as its own `LOCAL` session —
+answers as an agent of its own. A BlackShark V3 Pro therefore exposes **three**
+FOTA versions across its two USB devices: dongle, headset master (agent), headset
+slave (partner), matching its three images exactly.
+
+**confirmed:** `0x1C07` is a **FOTA-plane** command, sitting in the opcode block
+with erase, program and commit. Nothing in the request names an address, a
+partition or a key — one role byte, and the device resolves the rest internally.
+**Where the bytes physically live on the device is not established by anything in
+these binaries**, and no request field would reveal it.
+
+**confirmed:** it is not the only version the device will hand out.
+`RACE_READ_NVDM_VERSION` is a different command on a different plane — the XML
+command book gives it `race_id` **`0x0A0C`** (`RACE_NVKEY_READFULLKEY_RETURN_NVID`,
+the generic NV-key read) with `nv_id` **`0x1001`** and a `uint16` `data_len` of
+1000 — and `GetNvdmVersionTask::getResults` publishes it as `msgID` **9001**,
+which is `CHIP_SETTING`: the very notification the managed layer waits for before
+calling `RequestDFUInfoEx` (Task 4, step 3). **The updater uses 9001 purely as a
+readiness signal and never reads its payload.** So the Airoha side alone carries
+at least two version-shaped fields in two different storage domains — an NVDM key
+and whatever `0x1C07` reads (Gap 26).
+
+### The verdict on EEPROM `0x0030` (confidence: unknown)
+
+**Undetermined.** Not "probably different", not "probably the same": what would
+decide it is in neither binary.
+
+What razerfw reads today, from `src/razerfw/transport/kraken_report.py` and
+`KrakenDriver.read_version`: a 37-byte output report — report id `0x04`,
+destination `0x20`, length `0x02`, address `0x0030` — then a 25 ms wait, then an
+input report whose bytes `[1]` and `[2]` are rendered `%x.%x`. That is **Razer's**
+vendor protocol, reproduced from OpenRazer's `razer_kraken_request_report`. It is
+not RACE, not the Airoha report ID, and not the Airoha interface.
+
+Five differences are **confirmed**, and not one of them decides the question:
+
+| | OpenRazer / razerfw | Airoha updater |
+|---|---|---|
+| protocol | Razer EEPROM read, report id `0x04` | RACE `0x1C07`, HID report id `0x06` |
+| addressing | an explicit address, `0x0030` | a role byte; no address on the wire |
+| encoding | 2 bytes, printed `%x.%x` | ASCII text, `data_len` bytes |
+| components | exactly 2 | 2–4, host-normalised to ≤3 |
+| scope | one value, no role concept | one value **per role** — agent, partner |
+
+Different encodings do not imply different sources. The mouse case settled the
+other way: OpenRazer's 2-byte `0x81` read turned out to be the updater's 3-byte
+`0x93` version with the patch byte dropped — the same field read two ways
+(`docs/known-issues.md`). EEPROM `0x0030` holding the major and minor of the same
+version that `0x1C07` renders as text is entirely consistent with everything
+above — and so is its opposite.
+
+**What is missing is any mapping between the two, and it is missing because
+neither file contains one.** *Since an absence is only as good as its search*
+(the rule set under *Confidence labels*), here is the search:
+
+1. Case-insensitive `eeprom` over `AirohaHidCoreDll.dll`, `AirohaHidCoreLib.lib`
+   and `AirohaCommandLib.dll`: **zero hits in each**. These are Airoha's files;
+   nothing in them knows Razer's vendor protocol exists.
+2. Case-insensitive `eeprom` and the literal `0030` over the full decompiled
+   `RazerHeadsetFirmwareUpdater.exe`: **zero hits**. For the BlackShark PIDs the
+   managed layer's only device-version source is `extra3`.
+3. `FWUpdaterDLL.dll` — the one Razer-generic DFU library present, with its own
+   `GetFWVersion` — is not on this path: the BlackShark updater imports **two**
+   of its 41 exports, `DoStopSvc` and `HaveBT` (*Corrections to
+   `blackshark-v3-updater.md`*).
+
+That is a substantive absence rather than a shrug: **the vendor's own updater
+never reads EEPROM `0x0030` at all.** No static artefact can relate the two
+because no static artefact touches both. The question is not answerable from
+binaries; it is answerable from the device.
+
+**Even "same field" would not make the two readings interchangeable**, and that
+part is **confirmed**: the updater compares the **partner** version for `0576`,
+while `read_version` returns a single role-less value. Whatever `1.0` is, it is
+not the quantity `OnCompareDeviceVersion` gates on.
+
+### What would settle it, exactly — Gap 25
+
+One read-only round trip, on the Airoha HID interface of `1532:0576`, in
+USB-cable mode:
+
+1. Send the `0x1C07` frame worked out in *Version read* with `role = 0x00`, then
+   again with `role = 0x01`.
+2. Take `data_len` from the reply and print the payload as ASCII.
+3. Compare against what `razerfw check` prints for the same device.
+
+If the agent string begins `1.0`, the two agree on major and minor and the mouse
+answer repeats here. If it reads anything else — `1.2.5`, a `v` prefix, four
+components — they are different fields, and `check`'s `1.0` is not a firmware
+version in the sense the updater means. Either way the step is a **read**: no
+session is opened, no erase, no write, nothing is modified.
+
+🚧 **razerfw cannot do this today, deliberately.** `KrakenDriver` overrides
+`read_version` and nothing else, and razerfw has no RACE transport at all: no
+report-ID `0x06` 62-byte path, no `SET_REPORT`/`GET_REPORT` control-transfer path
+(Gap 23), no frame builder. Adding one is a driver, and the driver belongs to the
+next spec — this cycle writes nothing to hardware and adds no transport. The gap
+is one experiment wide, and the experiment is safe; it is simply not this
+cycle's.
+
+### What the device reported today
+
+**Observed on hardware, not read from a binary** — the one read-only device round
+trip this cycle permits. `.venv/bin/razerfw check`, run once, 2026-08-09:
+
+| device | USB ID | current | latest | status |
+|---|---|---|---|---|
+| Razer Inc BlackShark V3 Pro | `1532:0577` | `1.0` | — | no firmware known |
+
+⚠ **That is the dongle, not the headset.** `1532:0576` — the USB-cable PID the
+version-scheme question is about — was **not connected**, so the paper comparison
+above stands unchanged and nothing here decides it.
+
+The reading is recorded for one reason. `0577` is the PID the vendor's
+`UpdateInfo` calls **Dongle**: it gets its own `donglefw.bin`, its own `LOCAL`
+session, and its own version check against its own resource target (also
+`1.3.3`). It is a **separate physical device**, not a second name for the
+headset. Yet `check` reads `1.0` from it through the same EEPROM `0x0030` path —
+the same value `docs/known-issues.md` records for `0576`. Taking the two readings
+together (that one is prior, this one is today's), `src/razerfw/index/devices.yaml`'s
+note that `0577` is "the same headset as 1532:0576, enumerated on the 2.4 GHz
+wireless dongle" is at least imprecise about whose firmware is being reported.
+*Caveat:* one reading, one device, and no claim here about which component's
+firmware `0x0030` describes on either PID.
 
 ## Bootloader / update-mode entry (confidence: confirmed as an absence)
 
@@ -1790,7 +2009,7 @@ authoritative and the row is a pointer.
 | 10 | open | What `setDfuMode` / `SetDfuModeEx` does, and why the updater never calls it | Task 5 confirmed there is **no** bootloader-entry command in the opcode book, so whatever these do is off the flash path. Reading them is still unfinished |
 | 11 | **resolved** | Whether the agent and partner images go out interleaved or sequentially | **Strictly sequential, agent first.** Two separate partition lists, two tasks, two consecutive `addTask` calls, tasks run one at a time. *Agent and partner are strictly sequential* |
 | 12 | **resolved** | Whether `ApplyNewFirmwareEx`'s `battery_level` (hardcoded `20`) is a device gate or host-side advice | **Host-side advice.** The level never reaches the wire; `startCommitProcess` compares it locally and raises `BATTERY_LEVEL_LOW` itself. ⚠ An implementation that drops the check loses a safety margin the vendor kept. *Commit* |
-| 13 | open | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space, so there are ≥2 fields | Task 6. Task 5 established the request side (`0x1C07`, one role byte) and the reply's *frame* shape, but not what the version payload bytes mean |
+| 13 | **resolved** | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space, so there are ≥2 fields | **Exactly two fields**, `"<agent> <partner>"`, joined by one space literal, each the `0x1C07` payload bytes verbatim — the device emits ASCII and the DLL formats nothing. *The version field, and whether it is OpenRazer's* |
 | 14 | **resolved** | Whether the protocol supports **resuming** an interrupted write | **No byte-offset resume exists.** The marker brackets the ordinary session builder; "resumable" means stage-skipping plus 4 KB partition skipping, both re-derived by hashing at session start. *Resumability, answered*. ⚠ This does not make an interrupted flash recoverable — see Gap 9 |
 | 15 | open | The `SkipType` enum's value names | Only `SkipNone` appears in `.rdata`; `EnumUtility::enum_to_string<SkipType>` is declared but not defined in the objects inspected. One branch returns a bare `2` |
 | 16 | open | `DualRaceDiffFlashPartitionErase`'s response layout | Its `respParser` was not traced. The single-erase reply (`0x0404`) is documented; the `Dual` reply is not |
@@ -1801,6 +2020,9 @@ authoritative and the row is a pointer.
 | 21 | open | The meaning of the `packet_type` `0x10` bit, of the storage-type byte echoed from the inquiry reply, and of the relay wrapper's two address bytes | Three small semantic unknowns that do not block an implementation — the values are all either constant or echoed — but that nothing in the library names |
 | 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | *Caveat:* only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
 | 23 | open | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | ⚠ The vendor demonstrably uses the control-transfer path (`HidD_SetOutputReport` / `HidD_GetInputReport`). A Linux `write()` to hidraw takes the interrupt path when one exists, which is **not** the same transfer. Needs hardware |
+| 24 | open | How many components this device's `0x1C07` version string actually has, and whether it carries the `v` prefix the host strips | The host accepts 2–4 dot-separated integers and normalises to ≤3, so the *vocabulary* is pinned but the *instance* is not. Settled by the read-only `0x1C07` probe in *What would settle it, exactly* |
+| 25 | open | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same underlying field | **Undetermined and unanswerable statically** — the vendor's updater never reads `0x0030`, so nothing relates them. Settled only by a live Airoha version read, which needs the RACE transport from the next spec. *The verdict on EEPROM `0x0030`* |
+| 26 | open | What `RACE_READ_NVDM_VERSION` (`0x0A0C`, `nv_id 0x1001`) actually returns | The updater raises it as `CHIP_SETTING` (9001) and uses it only as a readiness signal, never reading the payload. A second version-shaped field whose content and relation to `0x1C07` are both unread |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 
