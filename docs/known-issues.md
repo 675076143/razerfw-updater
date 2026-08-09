@@ -32,12 +32,97 @@ Pro target is `1.3.3`), with a hardcoded quirk (`"0.2.0"` → `"1.1.1.0"`). It i
 never hides one. The device is very likely genuinely pre-1.3.3. No flash happens,
 so a mis-labelled "outdated" has no dangerous consequence.
 
-**What forces a fix:** a real flash + re-read. The dynamic USB capture that was
-supposed to settle this is **blocked permanently** (no bare-metal Windows — see
-`docs/re/blackshark-v3-usb-capture.md`), so nothing short of flashing the device
-will compare the two readings. If they turn out to disagree, the Kraken driver may
-need to read the updater's version field instead. See
-`docs/re/blackshark-v3-updater.md`.
+**What forces a fix:** wanting `check` to compare like with like on this family.
+⚠ **A flash is no longer what settles it, and this paragraph used to say it was.**
+It read "a real flash + re-read … nothing short of flashing the device will
+compare the two readings", on the premise that the blocked USB capture was the
+binding constraint. Static RE has since replaced both halves of that: what
+settles it is **one read-only round trip**, and the capture is not what is
+missing. See below. If the two readings turn out to disagree, the Kraken driver
+may need to read the updater's version field instead —
+`docs/re/blackshark-v3-updater.md`, and now
+`docs/re/airoha-flash-protocol.md`.
+
+### SHARPENED 2026-08-09 — undetermined, and unanswerable from binaries
+
+Static RE of the Airoha flash protocol did not resolve this, and established why
+it cannot be resolved that way: **the vendor's updater never reads EEPROM
+`0x0030` at all.** That is a *confirmed absence* with a stated search —
+case-insensitive `eeprom` over `AirohaHidCoreDll.dll`, `AirohaHidCoreLib.lib`
+and `AirohaCommandLib.dll` (zero hits in each), and `eeprom` plus the literal
+`0030` over the fully decompiled `RazerHeadsetFirmwareUpdater.exe` (zero hits).
+For the BlackShark PIDs the managed layer's only device-version source is the
+Airoha read. **No static artefact can relate the two fields, because no static
+artefact touches both.** Full reasoning:
+`docs/re/airoha-flash-protocol.md`, *The verdict on EEPROM `0x0030`*.
+
+**So the permanently-blocked USB capture is no longer the binding constraint.**
+The remaining gap is **one read-only round trip wide**: send the RACE `0x1C07`
+version frame on the Airoha HID interface of `1532:0576` with `role = 0x00` and
+again with `role = 0x01`, take `data_len` from the reply, print the payload as
+ASCII, and compare against what `razerfw check` prints for the same device. If
+the agent string begins `1.0` the two agree on major and minor and the mouse
+answer repeats here; anything else (`1.2.5`, a `v` prefix, four components) and
+they are different fields. Either way it is a **read**: no session opened,
+nothing erased, nothing written.
+
+**razerfw cannot run it today**, and what is missing is smaller than it sounds.
+There is no RACE framing anywhere — no frame builder, no opcode table, no `0x06`
+report path — and `src/razerfw/transport/usbfs.py`, which already does exactly
+the `SET_REPORT`/`GET_REPORT` path this needs and is hardware-validated, is
+hardcoded to **Feature type, report id `0x00`, 90-byte reports**, where a RACE
+frame is report id **`0x06`** at **62** bytes. So it is framing plus
+parameterisation, not a transport from scratch — and it belongs to a reviewed
+driver spec, not to an ad-hoc probe. Tracked as **Gap 25**, with **24** (how
+many components this device's version string actually has) and **26** (a second
+version-shaped field, `RACE_READ_NVDM_VERSION`, that nothing reads).
+
+⚠ **And "same field" would still not make the two readings interchangeable.**
+That part is *confirmed* and is independent of the question above: for
+`1532:0576` the vendor reads `0x1C07` **twice**, `role 0x00` then `role 0x01`,
+and gates the flash on the **partner** version — the second field — while
+`KrakenDriver.read_version` returns a single role-less value. Whatever `1.0` is,
+it is not the quantity `OnCompareDeviceVersion` compares. "Outdated is the safe
+direction" is unchanged, and is still why this is safe to defer.
+
+## `1532:0577` is the dongle, not a second name for the headset
+
+**Where:** the note on `1532:0577` in `src/razerfw/index/devices.yaml` (and the
+same claim in that file's header comment), and what `check` reports for that PID.
+
+**What:** the note reads "Same headset as 1532:0576, enumerated on the 2.4 GHz
+wireless dongle". The vendor's updater treats it as a **distinct device**: its
+own image (`donglefw.bin`), its own `LOCAL` flash session, and its own version
+check against its own resource target. Meanwhile `razerfw check`
+reads **`1.0`** from `0577` — observed once, read-only, 2026-08-09 — through the
+same EEPROM `0x0030` path that reports `1.0` for `0576`. So the same value is
+shown for two devices the vendor versions separately, and the note is at least
+imprecise about whose firmware is being reported.
+*Caveat:* one reading, one device, and no claim here about which component's
+firmware `0x0030` actually describes on either PID. See
+`docs/re/airoha-flash-protocol.md`, *What the device reported today* and
+*Per-PID image selection*.
+
+⚠ **A second field on that entry looks wrong for the same reason, and it is the
+one that would matter to a flasher:** `1532:0577` carries
+`flash_usb_id: "1532:0576"` — "flash over the USB-cable PID, not this one" —
+which is right if `0577` is the headset seen through a dongle and wrong if it is
+the dongle. The RE stages the dongle's flash **on `1532:0577` itself**, over its
+own USB connection, with `donglefw.bin`; only the headset's two images go over
+`0576`. Nothing acts on this today (no release, and the whole family is refused
+by both write commands), so it is a latent defect, not a live one.
+
+**Why deferred / safe:** `0577` carries no release in the index, so `check`
+prints "no firmware known" and nothing is gated on the value; and no razerfw
+write path can reach this family at all — `KrakenDriver` has no
+`enter_bootloader`, and the `0576` release is refused as multi-image. Both are
+pinned by tests. The wording misleads a reader, not the code.
+
+**What forces a fix:** a BlackShark flasher — at which point `flash_usb_id` and
+the notes become load-bearing rather than descriptive. The naming half needs no
+experiment at all; the "which firmware does `0x0030` report on each PID" half is
+the same read-only experiment as the entry above. The RE cycle that found this
+changed nothing under `src/` by design.
 
 ## The mouse updater and OpenRazer read the version with *different commands*
 

@@ -22,8 +22,9 @@ it succeeded.** This is razerfw's first successful firmware write to real
 hardware: `DFUErase`, `DFUProgram` and `DFUVerify` all went out on the wire
 for the first time and all worked, with zero retries, and the device now
 reads back `2.01.00`. Full account: `docs/hardware-notes.md`, "The first
-flash". **866 tests, all passing with no device attached** (657 at the time of
-the flash; the contributor pipeline below added the rest).
+flash". **884 tests, all passing with no device attached** (657 at the time of
+the flash; the contributor pipeline below added most of the rest, and the
+Airoha RE cycle's two safety pins the last two).
 
 Getting there took three prior runs, briefly (full detail in
 `docs/hardware-notes.md`): a hidraw round-trip (2026-08-07,
@@ -549,7 +550,9 @@ see the delay-tier note below.
     any other length let the writer act on an address jump the validator had
     approved. A four-byte type-04 record assembled a **16,711,684-byte image of
     padding** that passed every check and had a sha256 drafted onto it.
-- **RE, all static** — `docs/re/blackshark-v3-updater.md` (Airoha headset,
+- **RE, all static** — `docs/re/airoha-flash-protocol.md` (the BlackShark's
+  on-wire Airoha RACE flash protocol, 2026-08-09 — see "The Airoha
+  flash-protocol RE" below), `docs/re/blackshark-v3-updater.md` (Airoha headset,
   managed layer), `docs/re/deathadder-v2-x-updater.md` (mouse updater: managed
   layer, both images, the Bluetooth stage),
   `docs/re/razer-mouse-flash-protocol.md` (the on-wire bytes, from
@@ -587,9 +590,49 @@ exist (`packaging/udev/99-razerfw.rules`, installed by the AUR package, copied
 by hand otherwise) — read its own security header before recommending it: it
 matches every Razer hidraw node, keystroke interface included. The write path
 has now been *run*, once, on one device (the Ornata); on the DeathAdder
-receiver and the BlackShark nothing has been run. The **BlackShark's Airoha
-flash protocol is still unreversed** — 3a′ deliberately left it where phase 3a
-stopped, and the mouse protocol doc does not cover it.
+receiver and the BlackShark nothing has been run.
+
+**The Airoha flash-protocol RE landed 2026-08-09** (spec:
+`docs/superpowers/specs/2026-08-09-airoha-flash-protocol-re-design.md`; plan:
+`docs/superpowers/plans/2026-08-09-airoha-flash-protocol-re.md`; 8 tasks).
+`docs/re/airoha-flash-protocol.md` is the BlackShark's on-wire protocol, read out
+of the vendor's own binaries: the RACE frame byte for byte, all 23 opcodes, erase,
+write with its per-page CRC8, verify, commit, both session orders task-for-task,
+an end-to-end reconstruction and a 34-row gap ledger. So "the BlackShark's Airoha
+flash protocol is still unreversed", which stood in this spot, is no longer true.
+⚠ **But it is specified, not proven** — nothing in it has been validated against
+a capture, hardware, or any device I/O, and there will never be a capture. **This
+cycle wrote nothing to hardware** beyond the one read-only `razerfw check` it was
+permitted, and shipped no `src/` change at all: only docs, plus two safety-pin
+tests (Task 1) that assert `KrakenDriver` still inherits `RazerDriver`'s
+`NotImplementedError` flash stubs and that the shipped three-image `1532:0576`
+release stays refused by `select_usb_blob` as multi-image. Either could otherwise
+have regressed silently while the RE proceeded.
+
+⚠ **Its verdict is "not yet", and it is not "no".** Nothing found says a Linux
+flash of this device is impossible or even far away. The verdict is anchored on
+two facts no further reading removes: **verification is device-side only**
+(`0x1C01` is a self-check whose entire verdict is one status byte — no hash
+crosses the wire, so a pass on a bad flash is indistinguishable from a pass on a
+good one), and **an interrupted flash is terminal** on the only unit there is.
+Remaining static reading is "hours, not weeks" and is explicitly *not* what the
+decision turns on. **Constraint 7 stands and this cycle does not touch it** — the
+verdict is an *input* to that maintainer decision, not the decision.
+
+Two downstream specs, neither started, in order:
+
+1. **Transport parameterisation + RACE framing.** `transport/usbfs.py` already
+   does `SET_REPORT`/`GET_REPORT` and is hardware-validated, but on fixed values
+   (Feature type, report id `0x00`, 90 bytes); RACE needs Output type, report id
+   `0x06`, 62 bytes. Plus the frame builder, the 59-byte chunker, the
+   `GET_REPORT` poll loop and a sliding window of 4. That alone makes the
+   document's **read-only ladder** runnable, which would settle the version-scheme
+   question (`docs/known-issues.md`) and confirm the frame and geometry on real
+   silicon without writing anything. ⚠ **Gated on the verdict**, and on the
+   maintainer's decision that it is worth building at all.
+2. **Multi-image support in `core/payload.py` and the flasher, then the Airoha
+   driver's flash methods, then the constraint-7 flash decision.** This is the
+   flasher, and it is what constraint 7 is about.
 
 Next: **the manual release steps listed under Current state** — maintainer-only,
 including making the repo public, which the contributor pipeline now depends on
@@ -827,6 +870,19 @@ without the maintainer explicitly saying so in the conversation.
    `update --confirm-flash` or `recover --confirm-flash` against either of
    those without a fresh maintainer decision.
 
+   ⚠ **The BlackShark's flash protocol was reversed on 2026-08-09 and this
+   constraint is untouched by it.** `docs/re/airoha-flash-protocol.md` specifies
+   erase, write and commit for that headset end to end — and reaches its own
+   feasibility verdict of **not yet**, on the grounds that verification is
+   device-side only and an interrupted flash is terminal on the maintainer's
+   daily driver. That verdict is an **input** to a constraint-7 decision, not a
+   decision, and it points the same way this constraint does. There is still no
+   Airoha driver, no RACE transport, and no multi-image write path — and a test
+   pins the first and the third of those three in place (`KrakenDriver`'s
+   `NotImplementedError` flash stubs; `select_usb_blob`'s multi-image refusal of
+   the shipped `1532:0576` release). **An agent may not read "the protocol is now
+   known" as authorisation for anything.**
+
 ## Hardware context
 
 Three Razer devices are available. Empirical detail for all three is in
@@ -922,6 +978,12 @@ currently connected — do not hardcode `0576`; read the live PID (e.g. `lsusb -
   re-enumeration).
 - The OpenRazer daemon polls it. A poll landing mid-flash could corrupt the write.
 - It carries **three** firmware images (dongle + headset-master + headset-slave).
+  ⚠ **They are not relayed over 2.4 GHz** — the two USB devices are flashed over
+  their own connections in turn, `0577` taking one image and `0576` taking two.
+  The relay premise is refuted, not merely unresolved.
+- **Its flash protocol is statically reversed** as of 2026-08-09
+  (`docs/re/airoha-flash-protocol.md`) — **specified, never proven**, with a
+  feasibility verdict of **not yet**. See Current state and constraint 7.
 - **It is the maintainer's daily-driver audio device.** Assume any write to it is
   high-stakes.
 
@@ -952,13 +1014,18 @@ per-instance confirmation (and see constraint 7).
 
 Keep this list current. Answering these changes the design.
 
-- What USB PID does the **BlackShark V3 Pro** present in bootloader mode?
-  (`bootloader_usb_id` is `null` in the index. The master spec guessed `1532:110D`;
-  still unverified.)
 - **Is OpenRazer's 2-byte EEPROM (`0x0030`) read the same version the BlackShark
-  updater compares against?** The headset reads `1.0`; the updater targets `1.3.3`
-  (3-part). `check` reports outdated — the safe direction — but the schemes may
-  not be identical, and the capture that would have settled it is gone.
+  updater compares against?** ⚠ **Sharpened 2026-08-09, and the old "the capture
+  that would have settled it is gone" is no longer why it is open.** Static RE
+  found that the vendor's updater **never reads `0x0030` at all** (a confirmed
+  absence, with the search stated), so no binary can relate the two fields. What
+  settles it is **one read-only RACE `0x1C07` round trip**, which needs the
+  transport parameterisation + framing of downstream spec 1 above and nothing
+  else — no flash, no capture. ⚠ Separately and already confirmed: even a "same
+  field" answer leaves `check` comparing the wrong quantity, because the vendor
+  gates on the **partner** version while `read_version` returns one role-less
+  value. `docs/known-issues.md`; `docs/re/airoha-flash-protocol.md`, *The verdict
+  on EEPROM `0x0030`*.
 - **Can the DeathAdder *mouse* (not the receiver) be flashed from Linux over
   BlueZ/GATT?** Its vendor path is stock **Nordic Secure DFU**, a published
   protocol with existing Linux tooling — so this is plausible, but it is a
@@ -1123,7 +1190,17 @@ Keep this list current. Answering these changes the design.
   evidence and does *not* settle Gap 12, but it means the margin in constraint 7
   may be the **mode byte alone**. See `docs/known-issues.md`.
 - Razer's BlackShark updater is **managed .NET** orchestrating **native Airoha**
-  flash libraries — see `docs/re/blackshark-v3-updater.md`.
+  flash libraries — see `docs/re/blackshark-v3-updater.md`. The native side is
+  now reversed too: `docs/re/airoha-flash-protocol.md`.
+- **What USB PID does the BlackShark present in bootloader mode? None — there is
+  no bootloader mode.** Settled 2026-08-09 as a *confirmed absence*: no
+  bootloader-entry command, no second PID, no PID transition at any point. The
+  FOTA session is opened inside the running firmware (`0x1C08`) and the device
+  reboots itself after commit on the same VID/PID. The master spec's guessed
+  `1532:110D` is unsupported by anything in the vendor's binaries, and
+  `bootloader_usb_id` stays `null` — not pending an observation, but because
+  there is nothing to observe. `docs/re/airoha-flash-protocol.md`, *Bootloader /
+  update-mode entry* and *Reset & re-enumeration*.
 
 ## Conventions
 
