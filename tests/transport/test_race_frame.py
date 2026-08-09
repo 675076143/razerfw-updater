@@ -1,0 +1,103 @@
+import pytest
+
+from razerfw.transport import race_frame as rf
+
+
+def test_rung1_golden_vector_role_agent():
+    """The RE supplies a byte-exact oracle for the 0x1C07 version read."""
+    report = rf.build_version_read_report(rf.ROLE_AGENT)
+    expected = bytes.fromhex("0607000 5 5A 03 00 07 1C 00".replace(" ", "")) + bytes(52)
+    assert report == expected
+    assert len(report) == rf.REPORT_SIZE == 62
+
+
+def test_partner_differs_only_in_final_payload_byte():
+    agent = rf.build_version_read_report(rf.ROLE_AGENT)
+    partner = rf.build_version_read_report(rf.ROLE_PARTNER)
+    # Same header/frame; the only difference is the role payload byte at offset 9.
+    assert agent[:9] == partner[:9]
+    assert agent[9] == 0x00
+    assert partner[9] == 0x01
+    assert agent[10:] == partner[10:] == bytes(52)
+
+
+def test_frame_race_id_reads_1c07_back():
+    report = rf.build_version_read_report(rf.ROLE_AGENT)
+    assert rf.frame_race_id(report) == 0x1C07
+
+
+def test_allowlist_rejects_flash_opcodes_at_builder():
+    for race_id in (0x0402, 0x0404, 0x1C02, 0x1C08, 0x1C00, 0x0431):
+        with pytest.raises(rf.RaceFrameError, match="0x1C07"):
+            rf.build_race_report(race_id, b"\x00")
+
+
+def test_allowlist_builds_only_1c07():
+    # The allowlisted id builds; nothing else does.
+    assert rf.build_race_report(0x1C07, b"\x00") == rf.build_version_read_report(0x00)
+
+
+def test_assert_allowed_rejects_handcrafted_other_opcode():
+    # A report carrying 0x1C08 in its frame must be rejected by the guard, so the
+    # transport boundary is protected even if the builder is bypassed.
+    good = bytearray(rf.build_version_read_report(rf.ROLE_AGENT))
+    # race_id LE lives at report offset 7..8 (03 -> frame off 5..6): flip to 0x1C08.
+    good[7] = 0x08
+    with pytest.raises(rf.RaceFrameError):
+        rf.assert_allowed(bytes(good))
+
+
+def test_single_report_only_payload_over_mtu_raises():
+    # A frame body over 59 bytes cannot fit one report; must raise, not truncate.
+    with pytest.raises(rf.RaceFrameError, match="single report"):
+        rf.build_race_report(0x1C07, b"\x00" * 60)
+
+
+def test_parse_version_reply_round_trip():
+    reply = rf.build_reply(status=0x00, role=0x00, data=b"1.3.3")
+    parsed = rf.parse_version_reply(reply)
+    assert parsed.status == 0x00
+    assert parsed.role == 0x00
+    assert parsed.text == "1.3.3"
+    assert parsed.data == b"1.3.3"
+
+
+def test_parse_version_reply_nonzero_status_is_surfaced_not_raised():
+    reply = rf.build_reply(status=0x05, role=0x00, data=b"")
+    parsed = rf.parse_version_reply(reply)
+    assert parsed.status == 0x05
+    assert parsed.ok is False
+
+
+def test_parse_version_reply_rejects_wrong_report_id():
+    reply = bytearray(rf.build_reply(status=0x00, role=0x00, data=b"x"))
+    reply[0] = 0x04
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_version_reply(bytes(reply))
+
+
+def test_parse_version_reply_rejects_wrong_race_type():
+    # Response must be an event/notification 0x5D, not an ordinary 0x5B.
+    reply = bytearray(rf.build_reply(status=0x00, role=0x00, data=b"x"))
+    # race_type sits at frame offset 1 -> report offset 4.
+    reply[4] = 0x5B
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_version_reply(bytes(reply))
+
+
+def test_parse_version_reply_rejects_wrong_race_id():
+    reply = bytearray(rf.build_reply(status=0x00, role=0x00, data=b"x"))
+    reply[7] = 0x08  # race_id low byte -> 0x1C08
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_version_reply(bytes(reply))
+
+
+def test_parse_version_reply_rejects_truncated_wrapper():
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_version_reply(b"\x06\x02\x00")
+
+
+def test_looks_like_version_reply_predicate():
+    good = rf.build_reply(status=0x00, role=0x00, data=b"1.0")
+    assert rf.looks_like_version_reply(good) is True
+    assert rf.looks_like_version_reply(bytes(62)) is False
