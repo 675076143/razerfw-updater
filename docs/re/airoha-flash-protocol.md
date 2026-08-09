@@ -22,7 +22,7 @@ on the wire, byte for byte*).
 | **Flash orchestration (.NET)** · **A resumable write may exist** · **The embedded RACE command book** | **written** (Task 4) |
 | **How Task 5 was actually done** · **Two Task 3 findings were Windows SDK debris** · **The RACE frame, byte for byte** · **The opcode book** · **Version read** · **Bootloader entry** · **Reset & re-enumeration** · **Erase** · **Secure boot, revisited** · **The session** · **Write** · **Verify** · **Commit** · **Resumability, answered** | **written** (Task 5) |
 | Handoff to Tasks 4–5 (completed) | **historical** — the record of what was searched and why; superseded by the Task 5 sections |
-| Gaps | **stub**, accumulating (22: 7 resolved, 3 narrowed, 10 open, 2 blocked) |
+| Gaps | **stub**, accumulating (23: 8 resolved, 3 narrowed, 10 open, 2 blocked) |
 | Reconstruction | **not written** — Task 7 |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7 |
 
@@ -49,6 +49,20 @@ this:
 - **inferred** — deduced from surrounding code, the import table, the managed
   caller, or platform/protocol semantics. Reasonable, not proven by the bytes.
 - **unknown** — not established; collected in **Gaps**.
+
+Three compound labels are also used, and mean exactly this:
+
+- **mixed** — a section whose items carry different labels; each item is labelled
+  individually and the section header is only a warning not to read one label
+  across the whole thing.
+- **confirmed — names only** / **confirmed — method** — the *names* or the
+  *procedure* are read out of a file; no claim is made about values or behaviour.
+- ⚠ **confirmed as an absence** — a search was run and found nothing. This is
+  **weaker than `confirmed`** and must be read as such: it is only ever as strong
+  as the search behind it, and it fails silently when the search was aimed at the
+  wrong vocabulary. Any section using it should state **what was searched for**,
+  not just what was not found. Task 5 shipped one such claim that was wrong for
+  exactly this reason — see the correction in *Secure boot, revisited*.
 
 ⚠ is reserved for **hazards** — irreversible operations on hardware with no
 recovery route, and readings that would be dangerous if inherited by an
@@ -259,11 +273,17 @@ The commit methods split by class — these are the only four owners in the file
 `*FotaControl` class are `startDualCommit` and `startDualFotaExt`, both on
 `AirohaRelayFotaControl`.
 
+🚧 **Task 5 note (Gap 2 resolved, Gap 7 narrowed):** `Dual` operation turns out
+to be carried by **distinct race IDs**, not by relay wrapping, so the two axes are
+not coupled on the wire the way this section's closing sentence anticipates. Which
+control class serves a `LOCAL`/`DUAL` HID session is still open (Gap 7).
+
 *Caveat: that is about entry points, not reachability.* `DualCommitTask` (39
 symbols) and `DualRaceCommit` (29) are free-standing classes, so a `Dual` commit
 *packet* is constructible without the relay class. Treat this as the sharpest hint
 yet that the two axes are coupled in practice — and as something for Task 4 to
 confirm or refute from the managed call order (Gap 7), not as a proven constraint.
+Gaps 2 and 7 no longer "stay open, sharpened" — see the note above.
 
 ### `CommandFactory` is not the RACE command factory
 
@@ -276,6 +296,10 @@ reached from `RaceXmlCommand::GetCommandFactory(string)`, backed by a
 frames from *named* fields (`CommandRunner::Set(string, uint8/16/32)`,
 `HandleRequestFormat()`, `GetRespRaceSlice(string)`). Whether the flash path ever
 goes through it is **unknown** (Gap 1).
+
+🚧 **Superseded by Task 5 (Gap 1 resolved).** It does **not** — the flash path
+uses the `BaseRacePacket` engine. But the two engines share one envelope *and one
+opcode space*. See *The command book and the FOTA engine share one opcode space*.
 
 ## Secure boot, and the library's entry point (confidence: mixed)
 
@@ -304,6 +328,10 @@ and the prose above cite it; **read it as superseded, not as a finding.**
   rests only on the analogy with the mouse library's `OpenDevice(VID, PID, …)` —
   there is no `vid`/`pid` string, parameter name or other evidence in this file,
   and `InitParam`'s members are not recoverable from the symbols (Gap 5).
+  🚧 **Superseded by Task 5 (Gap 5 resolved):** `AirohaSDK::CreateHandler` reads
+  `InitParam`'s first two `uint16`s as **vid, pid** and passes them to
+  `LinkParam(linkType = 3, mtu = 59, vid, pid, "")`. The VID/PID reading is now
+  **confirmed**, not inferred. See *The HID report*.
 
 ## Sizes, from the type signatures (confidence: confirmed)
 
@@ -331,7 +359,13 @@ Each is a distinct abort reason the host handles:
 
 ⚠ `CIP_NEED_REBOOT`, listed here until Task 5, **is not one of these** — it is
 Windows `urlmon.h`. It has been struck; see *Two Task 3 findings were Windows SDK
-debris*, which also explains why the rest of this list is not fully audited.
+debris*.
+
+🚧 **The rest of the list has since been audited, and it is clean.** All ten
+remaining names above were checked individually and every one is present as a
+string in `AirohaHidCoreDll.dll`, so they are Airoha's own vocabulary and not
+debug debris. Task 5's original caveat that the list "was not re-checked one by
+one" was more pessimistic than the evidence warrants.
 
 **RHO** is never expanded anywhere in the file; the only prose using it is
 `Get notify for RHO done.` and `unexpected RHO, stop FOTA!`. Reading it as
@@ -546,8 +580,9 @@ Nor does the DLL's RTTI settle it cheaply: `_Ref_count_obj2<T>` names
 (`std::make_shared`) exist for `AirohaFotaControl`, `AirohaRelayFotaControl`,
 `AirohaBtHidFotaControl` and the BLE/LEA variants alike, so *all* of them are
 constructed somewhere in the binary. Task 5 must follow `SetTargetDeviceEx` →
-`AirohaCommonControl::setTargetDeviceRole` to the factory. Gaps 2 and 7 stay
-open, sharpened.
+`AirohaCommonControl::setTargetDeviceRole` to the factory. 🚧 **Task 5 outcome:
+Gap 2 is resolved and Gap 7 only narrowed** — the factory is seven lazy getters on
+`AirohaBaseDevice`, and the dispatch to them is polymorphic.
 
 ### Delays, retries and success checks the managed layer imposes (confidence: confirmed)
 
@@ -684,7 +719,10 @@ not place (Gap 1).
 Its shape, all measured directly:
 
 - **exactly one `<CommandBook>`**, holding **60 distinct command elements**, each
-  appearing once;
+  appearing once — of which **59 are RACE commands** carrying the four-field
+  envelope; the sixtieth, `RAW_COMMAND`, has no `race_id` and passes an opaque
+  byte array, so counts of "59" and "60" in later prose both refer to this
+  document and differ only in whether `RAW_COMMAND` is included (Task 5);
 - each command is a `<RequestFormat>` / `<ResponseFormat>` pair (60 of each);
 - each format is a field list over `packet_type`, `race_type`, `packet_len` and
   `race_id` — the same four fields Task 3 inferred from the validator names
@@ -729,12 +767,23 @@ Ghidra was still used, on the DLL, for the cross-check below and for callers.
 ⚠ **`.lib` findings are only usable because the DLL was proved to contain the
 same code.** The cycle rule is *the DLL is ground truth*. Rather than take the
 `.lib` on trust, every opcode was searched for **as a byte pattern** in
-`AirohaHidCoreDll.dll`: the exact instruction pair that loads the race ID and
-stores it to the packet object's `+0xbc` field. **All 23 FOTA/storage/MCU race
-IDs were found, each exactly once, at a unique `.text` address.** The frame
-builder's constants (`0x5A`/`0x5B` defaults, the 9,000 ms FOTA timeout, the HID
-report-ID store) were located the same way. The two files agree; nothing in this
-document rests on the `.lib` alone.
+`AirohaHidCoreDll.dll`. The pattern is the constructor idiom: `mov r32, imm32`
+(`B8+r`) carrying the race ID, immediately followed by `mov [base+0xBC], r16`
+(`66 [41] 89 /r BC 00 00 00`) — the store to the packet object's **`+0xbc`**
+race-id field — across every base register and with or without a REX.B prefix.
+
+**All 23 FOTA/storage/MCU race IDs were found. 22 of them appear exactly once;
+`0x1C03` appears three times**, which is expected and not a conflict — three
+packet classes (`RaceCancel`, `RaceStop`, `RaceStopInd`) share that ID. No race
+ID matched at two sites with different values anywhere. The frame builder's
+constants (`0x5A`/`0x5B` defaults, the 9,000 ms FOTA timeout, the HID report-ID
+store) were located the same way. The two files agree; nothing in this document
+rests on the `.lib` alone.
+
+*Caveat on the counting:* occurrence counts are a property of the pattern, not of
+the binary — a looser pattern (say, any `mov r32, imm32` anywhere near a `+0xbc`
+store) finds more sites, including non-constructor uses. The pattern above is
+stated so the count is reproducible.
 
 Where the DLL and the `.lib` **disagree**: nowhere that was tested. The one
 place the two sources genuinely diverge is *string content*, not code — the DLL
@@ -817,6 +866,13 @@ and the headset session both use:
 | 5 | uint16 **LE** | **race_id** | the opcode — see *The opcode book* |
 | 7 | … | **payload** | command-specific |
 
+📐 **Convention used by every worked example in this document:** offsets are
+counted from the **channel byte** as offset 0, so `packet_type` is at 1 and the
+payload starts at 7. Where an example shows only the part from `packet_type`
+onward it is labelled `race frame:`; where it includes the channel byte it is
+labelled `frame (with channel):`. **Payload offsets in the per-operation sections
+are always relative to the start of the payload**, i.e. to offset 7 here.
+
 - **`packet_len` counts from `race_id` to the end** — the XML calls this
   `__LEN_TO_END__`; the code computes `payload_size + 2`. A frame's total length
   after the channel byte is therefore `4 + packet_len`, which is exactly the sum
@@ -834,7 +890,9 @@ and the headset session both use:
 
 ⚠ **`packet_type` is not the constant `0x05` the XML command book implies.** The
 serialiser emits `packet_type = field | 0x05`, where `field` is a per-packet
-modifier that the constructor leaves at `0`. **Exactly 22 task classes — all of
+modifier at object offset **`+0x91`** that the constructor leaves at `0`
+(`movzbl 0x91(%rsi),%eax ; orb $0x5,%al` in `genRawRacePacket`; the tasks set it
+with `movb $0x10, 0x91(...)`). **Exactly 22 task classes — all of
 them on the FOTA/storage path — set that modifier to `0x10`**, so their frames
 carry `0x15` in that byte. Counted over all 330 objects, the full set is:
 
@@ -910,14 +968,34 @@ does not find it. So **the HID output report is 62 bytes including the report
 ID**, carrying at most 59 bytes of RACE frame.
 
 This is **HID, on the device's normal interface, and not WinUSB** — `HidController`
-finds the device through SetupAPI, opens it with `CreateFileA`, and does ordinary
-`ReadFile`/`WriteFile` on the handle. So the plan's question about transfer type
-is answered as far as the host code settles it: **HID reports, report ID `0x06`,
-62 bytes.** Whether Windows then puts an output report on an interrupt OUT
-endpoint or on a `SET_REPORT` control transfer is decided by the HID class driver
-and the device's descriptors, **not** by this code, and is therefore not
-established here. A Linux implementation writing to `/dev/hidrawN` faces the same
-ambiguity and is unaffected by it.
+finds the device through SetupAPI and opens it with `CreateFileA`. The transfer
+primitive is settled by the DLL's **import table**, which is the authoritative
+place to look: `AirohaHidCoreDll.dll` imports exactly seven names from `HID.DLL` —
+`HidD_GetPreparsedData`, `HidD_FreePreparsedData`, `HidP_GetCaps`,
+`HidD_SetNumInputBuffers`, `HidD_GetManufacturerString`, and, for the actual
+traffic, **`HidD_SetOutputReport`** and **`HidD_GetInputReport`**.
+
+⚠ **Both of those are control transfers** — `SET_REPORT` and `GET_REPORT` on
+endpoint 0 — **not** interrupt endpoint traffic. `WriteFile`/`ReadFile` are
+imported by `UartPhysical` only, i.e. by the UART transport, and by nothing on
+the HID path (verified across every object in the `.lib` and against the import
+table). So the vendor **polls input reports with `GET_REPORT`** rather than
+reading an interrupt IN endpoint, and pushes output with `SET_REPORT`.
+
+⚠ **This matters for a Linux implementation and is easy to get wrong.** A
+`write()` to `/dev/hidrawN` uses the **interrupt OUT** endpoint when the device
+has one, falling back to `SET_REPORT` only when it does not — so on a device with
+an interrupt OUT endpoint, `write()` is *not* the transfer the vendor issues.
+Reproducing the vendor's behaviour means `SET_REPORT`/`GET_REPORT` explicitly
+(`HIDIOCSFEATURE`-style ioctls address *feature* reports, not output reports; a
+`libusb` control transfer, or `HIDIOCGINPUT` where available, is the closer
+match). Whether the device tolerates the interrupt path as well is **unknown**
+(Gap 23).
+
+*Caveat:* the object implementing the HID physical layer is **not** among the 330
+members of this `.lib` — its log strings name a `UsbHidPhy` class that has no
+object here — so the call sites were not read directly. The import table and the
+absence of any other candidate import are the evidence.
 
 ⚠ The receive side rejects a RACE frame whose reconstructed total length
 (`packet_len + 4`) exceeds **2000**. This is a real bound *on receive*, in
@@ -1072,16 +1150,17 @@ Request, for the dongle or a `LOCAL` headset session — this is the complete
 byte sequence, HID report included:
 
 ```
-report:  06 07 00 | 05 5A 03 00 07 1C 00   (padded to 62 bytes with 0x00)
-         ^  ^  ^-- channel byte, repeated from the frame
-         |  length of the frame bytes carried in this report = 7
-         HID report ID
-frame:            | 05 5A 03 00 07 1C 00
-                     ^  ^  ^^^^^ ^^^^^ ^-- role 0x00 = agent, 0x01 = partner
-                     |  |  |     race_id 0x1C07 LE
-                     |  |  packet_len = 3 (race_id + 1 payload byte)
-                     |  race_type 0x5A
-                     packet_type 0x05
+report:            06 07 00 | 05 5A 03 00 07 1C 00   (padded to 62 with 0x00)
+                   ^  ^  ^-- channel byte, repeated from the frame
+                   |  frame bytes carried in this report = 7
+                   HID report ID
+frame (w/ channel): 00 | 05 5A 03 00 07 1C 00
+race frame:              05 5A 03 00 07 1C 00
+                         ^  ^  ^^^^^ ^^^^^ ^-- role 0x00 = agent, 0x01 = partner
+                         |  |  |     race_id 0x1C07 LE
+                         |  |  packet_len = 3 (race_id + 1 payload byte)
+                         |  race_type 0x5A
+                         packet_type 0x05
 ```
 
 **`packet_type` is `0x05` here, not `0x15`.** `QueryFwVersionTask`,
@@ -1150,9 +1229,14 @@ byte and then appends two 4-byte little-endian buffers in this sequence):
 
 | off | width | field | value |
 |---|---|---|---|
-| 0 | uint8 | storage type | from `FotaData+0x48`; device-dependent, **unknown** |
-| 1 | uint32 **LE** | **length** | **hardcoded `0x00001000`** — one 4 KB granule per command |
-| 5 | uint32 **LE** | **address** | absolute byte address, from `PartitionData+0x00` |
+| 0 | uint8 | storage type | packet field `+0xf0`; device-dependent value, **unknown** |
+| 1 | uint32 **LE** | **length** | packet field `+0xec`, set to the literal `0x00001000` — one 4 KB granule per command |
+| 5 | uint32 **LE** | **address** | packet field `+0xe8`; absolute byte address |
+
+The three **packet** fields and the wire order above are **confirmed**. Their
+**upstream sources** — that the storage type originates in `FotaData+0x48` and
+the address in `PartitionData+0x00` — are **inferred** from the task's assignment
+sites and were not traced through those structures.
 
 Response payload: the parser requires at least 11 bytes, then builds **two
 consecutive 4-byte little-endian fields** from it. The first is parsed and
@@ -1259,10 +1343,25 @@ What can be said positively, from this pass:
   session key, and no challenge/response step exists anywhere in the opcode book.
   All 23 FOTA/storage/MCU race IDs are enumerated above and none is an
   authentication exchange.
-- **confirmed as an absence:** the library links no cryptographic primitive other
-  than **SHA-256** (used host-side for the differential comparison) and the
-  `CrcUtility` checksums. There is no signing, no public-key code, no key
-  material and no certificate handling in any of the 330 objects.
+- **confirmed as an absence, and this is the load-bearing one — so here is the
+  search, not just the conclusion.** `AirohaHidCoreDll.dll` imports **no
+  cryptographic API at all**: no `bcrypt`, `ncrypt`, `crypt32`, `advapi32` or
+  `secur32` appears anywhere in its import table. Searched for by primitive
+  rather than by keyword, there is **no RSA, ECDSA, Ed25519 or bignum code, no
+  AES (no S-box, no T-tables), and no SHA-1**, and no key, certificate, nonce or
+  challenge vocabulary anywhere in the 330 objects.
+- ⚠ **Correction, and a caution about how this absence was originally stated.**
+  An earlier draft of this section claimed SHA-256 and `CrcUtility` were the only
+  primitives in the library. **That was wrong: `md5.obj` is a full MD5
+  implementation** (`init` / `transform` / `getDigest` / `toStr`), it links into
+  the shipped DLL, and its literals `, variable = addr md5 : ` and
+  `class = BlePhy, step = addr md5 not found` show what it is for — **hashing a
+  Bluetooth address**, i.e. device identity, not signing. The substantive
+  conclusion is unaffected. The lesson is not: a missed primitive that
+  `strings | grep -i md5` finds in a second was sitting inside a claim labelled
+  *confirmed as an absence*. **An absence is only ever as strong as the search
+  behind it**, which is why the search is now written out above instead of the
+  conclusion alone.
 - **confirmed (Task 4):** the managed layer supplies only file paths, a recipient
   byte and a battery level. It has no key, certificate or challenge response.
 
@@ -1339,18 +1438,55 @@ Request payload — a 2-byte header followed by **N fixed 261-byte page records*
 |---|---|---|
 | 0 | uint8 | storage type — echoed from the inquiry reply, see below |
 | 1 | uint8 | **N**, the number of page records in this frame |
-| 2 + 261·i + 0 | uint8 | **CRC8** of that page's 256 data bytes |
+| 2 + 261·i + 0 | uint8 | **CRC8** of that page's 256 data bytes — see the ⚠ below; `refout` is **true** |
 | 2 + 261·i + 1 | uint32 **LE** | absolute flash **byte** address of the page |
 | 2 + 261·i + 5 | 256 bytes | page data |
 
 Payload length is `2 + 261·N`. The builder's loop stride over its source array is
 `0x108` and its data copy is exactly `0x100` bytes — both confirmed.
 
-**The CRC8 is `CrcUtility::CRC8(page, 256, 0x98)` — 256 bytes, initial value
-`0x98`** (confirmed from the call site: `movb $-0x68, %r8b`, `movl $0x100, %edx`).
-The polynomial is in `CrcUtility` and was **not** read out; an implementer must
-recover it from that function rather than assume a standard CRC-8 variant
-(Gap 18).
+### ⚠ The per-page CRC8, in full — read this before implementing it
+
+The call site is `CrcUtility::CRC8(page, 256, 0x98)` (`movb $-0x68, %r8b`,
+`movl $0x100, %edx`). ⚠ **`0x98` is the polynomial, not an initial value**, and
+the routine has two traps that a reasonable reading gets backwards. All of the
+following is **confirmed**, read out of `CrcUtility::CRC8` instruction by
+instruction:
+
+- **The third argument is a polynomial in Koopman (implicit-MSB) form.** The
+  first thing the function does is `addw %di,%di ; orw $0x1,%di` — reconstructing
+  the implicit `x^0` term. `0x98 → 0x131`, i.e. the normal (truncated) polynomial
+  **`0x31`**. The degree is then counted from the reconstructed value and the
+  function returns `0` if it exceeds 8.
+- **The initial value is hardcoded `0`** (`xorl %ebx,%ebx`) and is the one thing
+  in the routine that is *not* configurable.
+- **Input is fed MSB-first** — the routine bit-reverses each byte and then
+  consumes bit 0, which is the original bit 7. So `refin = false`.
+- ⚠ **The returned byte is bit-reversed.** After the message, the routine feeds
+  `degree` zero bits, applies one final conditional reduction, and then
+  **reverses the result byte** before returning it. So `refout = **true**`.
+
+So the parameters are:
+
+| parameter | value |
+|---|---|
+| polynomial | **`0x31`** (normal form; `0x131` full; `0x98` Koopman, as passed) |
+| init | **`0x00`** |
+| refin | **false** |
+| **refout** | ⚠ **true** |
+| xorout | `0x00` |
+| width | 8 |
+
+**Check value: `CRC8("123456789", 0x98) = 0x45`.** Use it as a self-test — it is
+`reverse(0xA2)`, and `0xA2` is what the same polynomial gives *without* the
+output reflection, so an implementation that misses the reflection will produce a
+plausible-looking wrong value on every page.
+
+Both bit-shuffle blocks were simulated instruction-for-instruction over all 256
+inputs and are exact bit reversals; the whole routine was then modelled and
+checked against a reference CRC engine. As a control, passing `0x83` (Koopman for
+the CRC-8/SMBUS polynomial `0x07`) yields `0x2F`, which is `reverse(0xF4)` — and
+`0xF4` is CRC-8/SMBUS's published check value. **Gap 18 is closed.**
 
 **So the plan's CRC question is fully answered: no CRC on the frame, a CRC8 per
 256-byte page inside the write payload, and CRC32 nowhere on this path.**
@@ -1361,12 +1497,14 @@ immediately before the transfer starts. So one program frame carries **512 bytes
 of firmware in a 524-byte payload**, and its complete framing is:
 
 ```
+frame (w/ channel):
 00 15 5A  0E 02  02 04  <524 payload bytes>       = 531 bytes on the wire
-   ^  ^   ^^^^^  ^^^^^
-   |  |   |      race_id 0x0402 LE
-   |  |   packet_len = 2 + 524 = 0x020E LE
-   |  race_type 0x5A
-   packet_type 0x15
+^  ^  ^   ^^^^^  ^^^^^
+|  |  |   |      race_id 0x0402 LE
+|  |  |   packet_len = 2 + 524 = 0x020E LE
+|  |  race_type 0x5A
+|  packet_type 0x15
+channel byte 0x00
 ```
 
 ⚠ **531 bytes is far more than one 62-byte HID report.** It is split by the
@@ -1411,9 +1549,12 @@ stream for both.
 
 **`RACE_FOTA_INTEGRITY_CHECK`, race_id `0x1C01`, response type `0x5D`.**
 
-Request payload — 2 bytes: `[image index][partition-id byte selected by that
-index]`. Response: the ordinary status byte, then a recipient count and a
-`{recipient, storageType}` pair per recipient.
+Request payload — **3 bytes** (**confirmed**): a hardcoded **`0x01`**
+(`movb $0x1,-0x50(%rbp)`, the same idiom `RaceFotaPing` uses), then the **image
+index** from the packet's `+0xe8`, then a **storage-type byte** chosen by
+branching on that same index (`FotaData+0x48` or `+0x49`). Response: the ordinary
+status byte, then a recipient count and a `{recipient, storageType}` pair per
+recipient.
 
 ⚠ **The host neither sends nor receives a hash or CRC here.** The verify step is
 a **device-side self-check** whose entire verdict is the status byte. There is no
@@ -1468,7 +1609,7 @@ form an implementer needs.
 | `FotaPingTask` | `RaceFotaPing` (`0x1C1B`) | `0x15` | `[0x01, image index]` |
 | `CommitTask` | `RaceCommit` (`0x1C02`) | `0x15` | `[0x00]` |
 | `DualCommitTask` | `DualRaceCommit` (`0x1C11`) | `0x15` | *empty* |
-| `CheckIntegrityTask` | `RaceCheckIntegrity` (`0x1C01`) | `0x15` | `[index, partition-id byte]` |
+| `CheckIntegrityTask` | `RaceCheckIntegrity` (`0x1C01`) | `0x15` | `[0x01, image index, storage type]` |
 | `CancelTask` | `RaceCancel` (`0x1C03`) | `0x15` | not read |
 | `QuerySingleFotaInfoTask` / `QueryFwVersionTask` | `RaceGetAgentClientVersion` (`0x1C07`) | **`0x05`** | `[role]` |
 
@@ -1522,6 +1663,13 @@ recomputed from scratch at session start**:
 **So a restarted flash re-derives what still differs, by hashing; it does not
 resume from a stored offset.** The granule of that re-derivation is a whole 4 KB
 partition — there is no partial-partition resume.
+
+Corroboration from the debug records: both `AirohaFotaControl.obj` and
+`AirohaRelayFotaControl.obj` carry a symbol named **`resumingStart`** — and it is
+an `S_LOCAL` of type `T_UINT4`, scoped alongside `totalTaskCount`. **A stack
+local, not a member and not persisted anywhere**: exactly the per-session stage
+index this section describes, and precisely *not* the stored byte offset the name
+might otherwise suggest.
 
 ⚠ **This does not make an interrupted flash safe, and the caution recorded when
 this gap was opened stands.** Recovery by re-derivation only works if the device
@@ -1606,12 +1754,15 @@ resolved.** The three that survive, re-ranked:
 | 2 | `RACE_FW_VERSION_AGENT`, `RACE_FW_VERSION_PARTNER`, `RACE_READ_NVDM_VERSION`, `READ_FW_VERSION` | 3 / 3 / 3 / 2 | version read — the **read-only** probe, safest to resolve first. Its sibling `RACE_FOTA_GET_VERSION` is **dead**, being a `RACE_FOTA_*` name |
 | 3 | `<<Noise?>>`, `parsing_acl`, `parsing_hci_event`, `RACE lenght < 6` | 8 / 1 / 1 / 1 | the transport parser, for frame *boundaries* — but see the ⚠ on those two numbers |
 
-⚠ The most expensive casualty is **`QUERY_IS_SECURE`**: Gap 4 is the unknown most
-likely to decide the feasibility verdict, and it **cannot be reached by string
-search at all**. It must be resolved structurally.
+⚠ The casualty judged most expensive at the time was **`QUERY_IS_SECURE`**, on
+the reasoning that Gap 4 would decide the verdict and could not be reached by
+string search. 🚧 **The reasoning was sound and its premise was false**: the
+identifier is Windows SDK debris and was never Airoha's (*Two Task 3 findings
+were Windows SDK debris*). Recorded because "the string is missing from the DLL"
+was the first symptom, and the right response would have been to ask *why*.
 
-Before disassembling anything, read *The embedded RACE command book* above — a
-vendor-written frame spec with literal values, inside this same binary.
+The advice to read *The embedded RACE command book* before disassembling was
+correct and was followed.
 
 ### Route B — structural search (now the primary path)
 
@@ -1637,19 +1788,20 @@ vendor-written frame spec with literal values, inside this same binary.
 5. **`AirohaBaseTask::genTaskCmdList()` overrides give call order for free** —
    each returns its task's exact packet sequence, which cross-checks Task 4.
 
-### Resolve in this order
+### What Task 5 was told to resolve, in order — and what happened
 
-1. **The frame layout** — start from *The embedded RACE command book*, then
-   cross-check against the validator (Route A #1). Task 4 moved this ahead of the
-   version read: the command book makes it nearly free, and everything else is
-   easier once the envelope is known.
-2. **Version read** — read-only, and the only operation that could ever be
-   probed against hardware without risk.
-3. **`QUERY_IS_SECURE` (Gap 4) and resumability (Gap 14)** — the two unknowns
-   that may moot everything else. Both are structural; neither is reachable by
-   string search.
+Recorded as written, with outcomes. ⚠ **These are not live instructions.**
+
+1. **The frame layout** — start from the command book, cross-check against the
+   validator. *Done; the command book was indeed the cheapest route.*
+2. **Version read** — read-only, the only operation safely probed against
+   hardware. *Done.*
+3. **`QUERY_IS_SECURE` (Gap 4) and resumability (Gap 14)**, "the two unknowns
+   that may moot everything else". *Gap 14 resolved — no byte-offset resume.
+   Gap 4 dissolved on the host side: its subject was a Windows SDK enumerator,
+   so this instruction pointed at a lead that never existed.*
 4. **Erase / write / commit** — ⚠ irreversible; document, do not design against
-   them until 1–3 are settled.
+   them until 1–3 are settled. *Followed: documented, never sent.*
 
 ### 🚧 For Task 4 — closed
 
@@ -1670,7 +1822,17 @@ they are not lost between tasks, with Task 5's resolutions marked in place.
 
 **Gap numbers are cited by number from the prose above. Keep them stable —
 append new gaps at the end, and mark a resolved gap resolved in place rather
-than renumbering around it.**
+than renumbering around it.** No renumbering has occurred and every `Gap N`
+citation in the prose resolves.
+
+⚠ **Departure from that rule, disclosed:** Task 5 **rewrote the subjects** of
+Gaps 4, 11 and 12 rather than only their status. Gap 4's original subject —
+"whether `QUERY_IS_SECURE` implies a signed-image gate" — became unanswerable
+once that identifier turned out to be Windows SDK debris, so the gap was
+re-pointed at the question it was *meant* to ask; 11 and 12 were tightened
+similarly. The numbers and the citations are untouched, but a reader diffing this
+table against an earlier revision will find the wording moved, and that is
+deliberate rather than accidental.
 
 **Status** is `open` (untouched), `narrowed` (part settled, residue named),
 `blocked` (not resolvable by static RE at all) or `resolved` (answered, with the
@@ -1696,11 +1858,12 @@ authoritative and the row is a pointer.
 | 15 | open | The `SkipType` enum's value names | Only `SkipNone` appears in `.rdata`; `EnumUtility::enum_to_string<SkipType>` is declared but not defined in the objects inspected. One branch returns a bare `2` |
 | 16 | open | `DualRaceDiffFlashPartitionErase`'s response layout | Its `respParser` was not traced. The single-erase reply (`0x0404`) is documented; the `Dual` reply is not |
 | 17 | open | What the packet object's link-selector field actually is, and why its `DUAL`-shaped value emits **no** channel byte | ⚠ The branch table is confirmed but its enum identity is not, and value 4 contradicts the HID chunker's assumption that frame byte 0 is the channel. *The link-selector field*. Needs the field traced back to `SetTargetDeviceEx` in the DLL |
-| 18 | open | The **CRC8 polynomial** used for each 256-byte program page | Confirmed: `CrcUtility::CRC8(page, 256, init = 0x98)`. ⚠ The polynomial itself was not read out and **must not be assumed** to be a standard variant — read `CrcUtility::CRC8` |
+| 18 | **resolved** | The **CRC8 parameters** for each 256-byte program page | poly **`0x31`**, init **`0x00`**, refin **false**, ⚠ refout **true**, xorout `0x00`; check("123456789") = **`0x45`**. The `0x98` at the call site is the polynomial in **Koopman form**, not an init. *The per-page CRC8, in full* |
 | 19 | open | Numeric values behind the FOTA state names (`STATUS_STARTED`, `STATUS_READY_TO_UPDATE_FILESYSTEM`, `STATUS_SUCCEED`, …) written by `0x1C06` and returned by `0x1C04` | The values come from task configuration, not literals at the call site. Needs the task construction traced |
 | 20 | open | The FOTA **ping cadence** | `FotaPingTask` builds exactly one ping and carries no timer; the interval lives in the control loop |
-| 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | ⚠ Only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
 | 21 | open | The meaning of the `packet_type` `0x10` bit, of the storage-type byte echoed from the inquiry reply, and of the relay wrapper's two address bytes | Three small semantic unknowns that do not block an implementation — the values are all either constant or echoed — but that nothing in the library names |
+| 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | ⚠ Only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
+| 23 | open | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | ⚠ The vendor demonstrably uses the control-transfer path (`HidD_SetOutputReport` / `HidD_GetInputReport`). A Linux `write()` to hidraw takes the interrupt path when one exists, which is **not** the same transfer. Needs hardware |
 
 ## Reproducing the extraction (confidence: confirmed — method)
 
