@@ -9,12 +9,17 @@ the wire protocol. **Read it first.**
 **No firmware blob, `.exe`, or DLL content is committed** (CLAUDE.md constraint 1).
 Hashes, report layouts, and findings only; vendor code is described, not pasted.
 
-## 🚧 Status: in progress — this document is not finished
+## 🚧 Status: complete for this cycle
 
 This is the **command taxonomy** (Task 3: *what operations exist, and what they
 are called*), the **host-side call order** (Task 4: *in what sequence the vendor's
-updater drives them*), and now the **wire protocol** (Task 5: *what actually goes
-on the wire, byte for byte*).
+updater drives them*), the **wire protocol** (Task 5: *what actually goes on the
+wire, byte for byte*), the **version field** (Task 6), and the **reconstruction,
+gap ledger and verdict** (Task 7).
+
+**It is finished as a static-RE deliverable and it is not a specification anyone
+should implement unreviewed** — the verdict immediately below says which parts
+are still missing and why that matters.
 
 | section | state |
 |---|---|
@@ -22,23 +27,99 @@ on the wire, byte for byte*).
 | Flash orchestration (.NET) · A resumable write may exist · The embedded RACE command book | **written** (Task 4) |
 | Two Task 3 findings were Windows SDK debris · **The RACE frame, byte for byte** · **The opcode book** · Version read · Bootloader entry · Reset & re-enumeration · ⚠ **Erase** · Secure boot, revisited · The session · ⚠ **Write** · Verify · ⚠ **Commit** · The remaining session commands · Resumability, answered | **written** (Task 5) |
 | The version field, and whether it is OpenRazer's | **written** (Task 6) — Gap 13 closed; the EEPROM question is **undetermined**, and now one experiment wide (Gap 25) |
-| Gaps | **stub**, accumulating (26: 9 resolved, 3 narrowed, 12 open, 2 blocked) |
+| **Reconstruction** · **Why the verdict is "not yet", in full** | **written** (Task 7) |
+| Gaps | **final** (34: 9 resolved, 3 narrowed, 20 open, 2 blocked) |
 | How Task 5 was actually done · Reproducing the extraction · Handoff to Tasks 4–5 (completed) | **written**, and deliberately **last** — method and history, not findings |
-| Reconstruction | **not written** — Task 7 |
-| **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7; the slot is reserved **immediately below** |
+| **Feasibility verdict** (go / not-yet / no) | **written** (Task 7) — **not yet**; it sits **immediately below** |
 
-## 🚧 Feasibility verdict — reserved, not yet written (Task 7)
+## Feasibility verdict — **not yet** (confidence: mixed — labelled per item; the verdict itself is a recommendation, not a finding)
 
-**Task 7 replaces this section** with the go / not-yet / no verdict and its
-short justification. It sits third from the top, not at the end, because the
-person who needs it is about to flash a device with **no recovery route**, and a
-verdict at 95% depth is a verdict they may never reach. The reasoning that
-supports it belongs at the end; the answer belongs here.
+**Do not attempt a capture-less flash of the BlackShark V3 Pro today.**
 
-Until then: **there is no verdict, and nothing below is one.** The protocol is
-now specified in full — envelope, opcodes, payloads, framing — and validated
-against **nothing**: no capture, no hardware, no device I/O of any kind. Those
-are different things, and the next section says why.
+**Not "no" — "not yet".** Nothing found in this cycle says a Linux flash of this
+device is impossible, or even far away. The protocol is specified end to end:
+envelope, transport, all 23 opcodes, erase, write with its per-page CRC8, verify,
+commit — every one read out of the vendor's own binaries and, for the CRC, out of
+the vendor's own executed machine code. That is not the problem.
+
+**Four things block it, and the first three are small.**
+
+1. **The device's state machine has no numbers** (Gap 19). The confirmed session
+   sends `RACE_FOTA_WRITE_STATE` (`0x1C06`) **four times**, payload
+   `[image index, state value]`, and no state value is known. The vendor's
+   sequence cannot be reproduced without them.
+2. **The headset's own session is the least-read part of this document**
+   (Gaps 27, 16, 17, 30). Everything enumerated task-for-task —
+   *The session, in the order the library builds it* — is the **single/`LOCAL`**
+   session, which is the **dongle's**. The `DUAL` session that flashes the
+   daily-driver headset is reconstructed **by analogy**, its `Dual` response
+   layouts are unread, and its link-selector value is the one that contradicts
+   the HID chunker (Gap 17).
+3. **The only host-side check available is itself unread** (Gap 28). Verify
+   (`0x1C01`) is a **device-side self-check whose entire verdict is one status
+   byte**; no hash or CRC crosses the wire after the write. The one independent
+   check a host could make — read back with `RACE_STORAGE_PAGE_READ` (`0x0403`) —
+   has never had its payload layout read, and the vendor never performs it.
+4. ⚠ **An interrupted flash is terminal.** Gap 14 is *resolved*, and it resolved
+   against hope: "resumable" means stage- and 4 KB-block skipping re-derived by
+   hashing at session start, not a stored offset — and it only works if the
+   device still answers RACE commands at all, which is exactly Gap 9, and Gap 9
+   is **blocked**: no timing, no recovery semantics, no second device.
+
+Four smaller unknowns sit alongside those and block execution just as surely:
+how the 4 KB block list is built (Gap 29), what `RACE_FOTA_START` changes on the
+device (31), what the session's *first* task actually emits (32), and which HID
+interface carries report ID `0x06` (34). *Counting the gaps* has the full
+breakdown, including the eight open gaps that block nothing at all.
+
+Items 1–3 and all four of those are **one more static pass** with the method
+already proven in *How Task 5 was actually done* — the objects are named, the
+tooling is installed, nothing in them needs hardware and nothing in them is
+risky. Item 4 is not fixable by any amount of reading.
+
+**What this verdict is not resting on: secure boot.** Task 3 flagged Gap 4 as the
+unknown that "may decide the feasibility verdict". On the evidence it does not.
+The host performs no cryptographic work of any kind (*Secure boot, revisited*),
+and the images a razerfw flash would write are **the vendor's own, byte for
+byte**, already reproduced and hashed (`docs/re/blackshark-v3-updater.md`). A
+signature carried inside the image and checked by the device's bootloader is
+therefore satisfied by construction. Gap 4's residue blocks *modified* firmware.
+It does not block *this* flash.
+
+**What would move this to a qualified go** — all four, not three of four:
+
+1. Gap 19 closed: real numeric values for the FOTA states.
+2. Gaps 27, 16, 30 closed: the `DUAL` session enumerated the way the `LOCAL` one
+   already is, including the `Dual` reply layouts and how the partner image is
+   distinguished on the wire.
+3. Gaps 28 + 34 closed and **exercised**: a working read-back, and the read-only
+   ladder in *The safe ladder* run against real silicon so that the frame,
+   transport and geometry are confirmed on hardware rather than on paper.
+4. A maintainer decision that accepts a **device-side-only** post-write
+   verification and an **unrecoverable** failure mode on a daily driver. No
+   amount of further RE removes that; it can only be accepted or declined.
+
+**What would move it to `no`:** if the `DUAL` session turns out to need the relay
+wrapper's two unidentified address bytes (Gap 17 / *The relay wrapper*), the
+headset path is not reproducible from static analysis at all.
+
+**A risk-ordering note, not an invitation.** If the constraint-7 decision ever
+goes the other way, the evidence orders the two devices: the **dongle
+(`1532:0577`) is the cheaper target** — its `LOCAL` session is the one that *is*
+enumerated task-for-task, it takes one image, and losing it costs the wireless
+link rather than the headset (**inferred**, from the vendor treating `0577` as
+its own device with its own `donglefw.bin`; *What the device reported today*
+notes that razerfw's index is at least imprecise on this point). The reverse
+ordering is not supported by anything here.
+
+**This is a recommendation to the maintainer, not the constraint-7 decision**,
+which this cycle does not make and which stands as written in `CLAUDE.md`. The
+full reasoning, the gap ledger it counts, and the safe read-only ladder are in
+*Why the verdict is "not yet", in full*, immediately before **Gaps**.
+
+⚠ **Everything here is specified and validated against nothing** — no capture, no
+hardware, no device I/O of any kind. Specified and proven are different things,
+and the next section says why there is no proving them.
 
 ## Nothing here is validated against a USB capture
 
@@ -94,7 +175,7 @@ Deliberately a plain list, not anchor links — several headings carry glyphs an
 punctuation that make generated anchors fragile, and a broken link is worse than
 none.
 
-**Orientation** — Status · Feasibility verdict (reserved) · Nothing here is
+**Orientation** — Status · **Feasibility verdict (not yet)** · Nothing here is
 validated against a USB capture · Confidence labels · Targets
 
 **What the protocol is, from the `.lib` symbols (Task 3)** — Where the names come
@@ -116,6 +197,9 @@ The remaining session commands · Resumability, answered
 OpenRazer's. It sits directly after *Version read* rather than at the end of the
 document, so that the frame and its meaning stay together.
 
+**Putting it together (Task 7)** — Reconstruction — the end-to-end flash
+sequence · Why the verdict is "not yet", in full
+
 **What is still unknown** — Gaps
 
 **Method and history** — How Task 5 was actually done · Reproducing the
@@ -124,6 +208,10 @@ extraction · Handoff to Tasks 4–5 (completed)
 ⚠ **The three sections marked above are the only ones that describe operations
 which modify flash or activate an image.** On this hardware they are
 irreversible. That is what a ⚠ in a heading means, and it means nothing else.
+*Caveat:* the **Reconstruction** *sequences* those same three operations into a
+followable recipe and carries exactly the same hazard — it takes no glyph at
+heading level only because the glyph counts destructive **operations**, of which
+it introduces none, not narratives that arrange them.
 
 ## Targets
 
@@ -1662,6 +1750,15 @@ that the *host-side* half of the question is now closed, and the residue is
 narrower and no longer rests on a false positive. **Gap 4 is restated, not
 closed.**
 
+🚧 **Task 7's reading of what that residue costs.** Task 3 called this "the
+single unknown that may decide the feasibility verdict". **It does not decide
+it.** The images a razerfw flash would write are the **vendor's own, byte for
+byte** — already reproduced, size-oracle-verified and hashed
+(`docs/re/blackshark-v3-updater.md`) — so a signature carried inside an image and
+checked by the device's bootloader is satisfied by construction. Gap 4's residue
+gates **modified** firmware, which is not what this cycle is about. The verdict
+turns on other things; see *Why the verdict is "not yet", in full*.
+
 ## The session, in the order the library builds it (confidence: confirmed)
 
 `AirohaFotaControl::startSingleFotaExt()` enqueues the whole single-image
@@ -2036,16 +2133,403 @@ interrupted flash is terminal.
 Whether any *device-side* progress marker exists is **unknown** — the host never
 reads one.
 
-## Gaps (in progress)
+## Reconstruction — the end-to-end flash sequence (confidence: mixed — labelled per step)
 
-🚧 **This is still a stub.** Task 7 owns the final Gaps section and the
-feasibility verdict. What follows is the `unknown`s raised so far, collected so
-they are not lost between tasks, with Task 5's resolutions marked in place.
+One numbered run, cold device to confirmed new version, in the order a future
+implementer would follow it. **Nothing new is derived here** — every step points
+back at the section that established it, and where two of those sections disagree
+the disagreement is stated rather than smoothed.
+
+⚠ **Steps 12, 14, 18, 26, 27 and 28 modify flash or activate an image.** They are
+irreversible on this hardware. This sequence is *documented, not designed
+against*; nothing in this cycle may be sent to a device, and the verdict above
+says why it should not be sent after this cycle either. Other steps carry ⚠ where
+a *reading* of them would be dangerous if inherited — an unknown that an
+implementer would otherwise have to guess at.
+
+**Notation.** `RACE(id, pt, payload)` is the frame specified in *The RACE frame*:
+
+```
+frame (w/ channel):  00 <pt> 5A <packet_len = 2 + len(payload), LE> <id LE> <payload>
+```
+
+split into 62-byte HID output reports `06 <bytes in this report> 00 <≤59 frame
+bytes>`, written with **`SET_REPORT` on endpoint 0** and answered by polling
+**`GET_REPORT`** (*The HID report* — ⚠ not a hidraw `write()`, Gap 23).
+Every FOTA reply begins with a status byte, `0x00` = pass, bit 7 = busy
+(*Response status is uniform across the FOTA layer*).
+
+### Three steps the plan asked for that do not exist
+
+Stated first so nobody hunts for them in the sequence below.
+
+1. ⚠ **There is no "enter update mode" command, and no bootloader PID**
+   (confirmed as an absence; *Bootloader / update-mode entry*). The device is
+   flashed over its **normal VID/PID in its normal mode**. `RACE_FOTA_START`
+   (`0x1C08`) opens a session *inside the running firmware*; it is not a jump to
+   a bootloader. `bootloader_usb_id` stays `null`.
+2. ⚠ **There is no reset or reboot command** (confirmed as an absence, from three
+   independent directions; *Reset & re-enumeration*). The device reboots itself
+   after commit and the host does nothing but wait and re-enumerate.
+3. ⚠ **The dongle does not relay the headset images over 2.4 GHz.** The premise is
+   refuted, not merely unresolved. The three images do **not** flow over one USB
+   PID: the dongle (`1532:0577`) is flashed as its own USB device with
+   `donglefw.bin`, and the headset (`1532:0576`) is flashed over **its own USB
+   connection** with the master image as *agent* and the slave image as *partner*
+   (*Per-PID image selection*). The library's relay machinery
+   (`AirohaRelayFotaControl`, the `0x0D01` wrapper) exists, but `Dual` operation
+   is carried by **distinct race IDs, not relay wrapping** (Gap 2). Whatever
+   moves the partner image from the headset's master MCU to its slave is
+   **internal to the headset and invisible from the host** — nothing in these
+   binaries describes it, and nothing needs to.
+
+### One word that means two different things
+
+**"Partition".** The document inherited both senses from different tasks and
+never reconciled them; an implementer who conflates them will compute the wrong
+addresses.
+
+- **The device's partition** — what `RaceFotaInquiry` (`0x1C00`) reports: one
+  `{id, storage type, address, length}` record describing the flash region an
+  image lives in, and the length the host checks the image against
+  (`Bin File Size is too large`).
+- **The host's "partition"** — an entry in the `PartitionData` list, which
+  carries a `std::array<unsigned char, 4096>`, is the unit the erase task emits
+  one `0x0404` per, and is what the erased-status bitmap gives **one bit** each
+  (`totalBitNum = partitionLength / block size`). **This is a 4 KB erase block**,
+  not a flash partition.
+
+Both readings are `confirmed` in their own sections; the collision is
+terminological, not factual. Below, *block* always means the 4 KB unit.
+
+### Stage A — the dongle (`1532:0577`), one `LOCAL` session, one image
+
+1. **Quiesce the host.** *(inferred, by analogy)* The vendor stops five Razer
+   services before it begins. The Linux analogue is stopping the OpenRazer
+   daemon, which `CLAUDE.md` constraint 6 already requires for writes.
+2. **Open the Airoha HID interface.** *(mixed)* **confirmed:** report ID `0x06`,
+   62-byte reports, `mtu` 59, `SET_REPORT`/`GET_REPORT`. **unknown:** which HID
+   interface or collection on this device carries that report ID (Gap 34).
+   razerfw's `usbfs.py` cannot carry it unmodified — it is hardcoded to Feature
+   type, report id `0x00`, 90 bytes (*What would settle it, exactly*).
+3. **The readiness read.** *(mixed)* The managed layer does nothing until a
+   `CHIP_SETTING` (9001) notification arrives, which Task 4 describes as an
+   unprompted device push. **Task 6 shows what raises it:**
+   `GetNvdmVersionTask::getResults` — i.e. an NV read the SDK itself issues
+   (`0x0A0C`, `nv_id 0x1001`). **Both are right at their own layer, and the
+   reconciliation is `inferred`:** on the wire the "unprompted push" is a reply to
+   the host's own first command, and the managed layer never reads its payload.
+   Whether the device requires it before answering FOTA commands is **unknown**.
+   ⚠ Do not copy the vendor's handling of that reply — it indexes a string
+   literal with a device-supplied byte (*Where it is stored*).
+4. **Read the version.** *(confirmed)* `RACE(0x1C07, 0x05, [0x00])` → status,
+   role, `data_len`, then `data_len` **ASCII** bytes. Note `packet_type` `0x05`:
+   the version read is on the ordinary command plane, not the flash plane.
+5. **Decide.** *(confirmed)* Compare against `1.3.3`, with the host-side
+   normalisation in *How many components*. If the device is at or above target,
+   stop here — the vendor writes nothing.
+6. **Inquire the geometry.** *(mixed)* `RACE(0x1C00, 0x15, [0x00])` → status,
+   partition ID, **storage type**, address (u32 LE), length (u32 LE) —
+   **confirmed**, and the only command whose reply is fully identified. Abort if
+   the image exceeds the reported length. **Keep the storage-type byte: every
+   later storage command echoes it back in payload byte 0.** **unknown:** whether
+   one reply describes the whole region or one of several, and how the host's 4 KB
+   block list is built from it (Gap 29).
+7. **Open the FOTA session.** *(mixed)* `RACE(0x1C08, 0x15, [1 or 3, FotaData
+   byte])` — the payload *shape* is **confirmed**; what either byte means, and
+   what the command changes on the device, are **unknown** (Gap 31).
+8. **Read the erase bitmap.** *(confirmed)*
+   `RACE(0x0433, 0x15, [type, role=0, addr u32 LE, len u32 LE])`, length = the
+   whole image length. Reply: role echo (checked), address echo, length echo, a
+   uint16 LE bitmap byte-length, then the bitmap. **Bit *N* is the *N*-th 4 KB
+   block and bits run MSB-first within each byte** — easy to get backwards.
+9. **Decide what differs.** *(confirmed)* Per group — the vendor's own
+   `pagesPerGroup` is the group size shifted right by 12, i.e. divided by 4096 —
+   `RACE(0x0431, 0x15, [type, role, addr, len])` →
+   the device's SHA-256 at reply bytes 11–42; hash the local bytes and compare
+   **on the host**. That comparison is the only thing that clears a block's
+   "needs programming" flag. `SkipType`'s value names are **unknown** (Gap 15).
+10. ⚠ **Announce the write state.** *(unknown — this step cannot be executed)*
+    `RACE(0x1C06, 0x15, [image index, state value])`. The payload *shape* is
+    confirmed; **no numeric state value is known** (Gap 19). This is the first of
+    four appearances of `0x1C06` in the confirmed session order and it is the
+    single largest reason the verdict is *not yet*.
+11. **Start the transaction.** *(confirmed)* `RACE(0x1C0A, 0x05, [])`, empty
+    payload. ⚠ **`packet_type` is `0x05` here** while its `Dual` twin is `0x15` —
+    the byte is per command, not per session.
+12. ⚠ **Erase**, one command per 4 KB block that needs updating and is not already
+    erased. *(confirmed)*
+    `RACE(0x0404, 0x15, [type, 00 10 00 00, addr u32 LE])` — the length is the
+    literal `0x00001000`, the address is **absolute, unscaled**. The reply
+    **carries no completion indication**: it echoes a length and the address, and
+    a mismatch fails the packet. **Completion is established by re-reading the
+    step-8 bitmap and erasing whatever is still unset.** The reply's exact byte
+    offsets are **unknown** (Gap 22).
+13. ⚠ **Announce state, twice more.** *(unknown)* Two further `0x1C06` — Gap 19.
+14. ⚠ **Program.** *(confirmed, in full)* Per differing block: 256-byte pages from
+    the block's start address; an **all-`0xFF` page is skipped entirely** and the
+    address simply advances; the tail page is padded with `0xFF`; pages are
+    batched **2 per frame**. Payload =
+    `[type][N][{crc8, addr u32 LE, 256 data bytes} × N]`, i.e. `2 + 261·N` bytes.
+    **CRC8 over each page's 256 bytes: poly `0x31`, init `0x00`, refin false,
+    ⚠ refout true, xorout `0x00`; check("123456789") = `0x45`.** The 531-byte
+    frame splits into **9 HID reports**. Up to **4 frames outstanding** (the
+    window is raised from 1 to 4 for the transfer). Each reply is
+    `[status][unread][count][addr u32 LE × count]` and the library checks **only
+    the first** acknowledged address. Timeout 9,000 ms, 3 retries.
+15. **Verify.** *(confirmed, and this is the weak point)*
+    `RACE(0x1C01, 0x15, [0x01, image index, storage type])` → status byte, then a
+    recipient count and `{recipient, storageType}` pairs. ⚠ **No hash or CRC
+    crosses the wire.** The verdict is the device's own status byte. The only
+    independent host-side check would be reading back with `0x0403`, whose
+    payload layout has never been read (Gap 28) and which the vendor never uses.
+16. ⚠ **State, then query state.** *(unknown)* `0x1C06`, then
+    `RACE(0x1C04, 0x15, [])` with a `handleQueriedStates` callback. Gap 19 again.
+17. **Keep alive — out of band, not a step.** *(mixed)*
+    `RACE(0x1C1B, 0x15, [0x01, image index])`. The frame is **confirmed**, but
+    `FotaPingTask` is **not in the session builder's list at all**: the ping is
+    driven by the control loop, its **cadence is unknown** (Gap 20), where it
+    interleaves with the steps above is unknown, and whether the session expires
+    without it is unknown.
+18. ⚠ **Commit.** *(confirmed)* `RACE(0x1C02, 0x15, [0x00])` — 8 bytes on the wire,
+    one HID report. **The point of no return.** The battery level the vendor
+    passes here never reaches the wire; it is a host-side precondition, and
+    dropping it discards a safety check the vendor thought worth having (Gap 12).
+19. **Wait.** *(mixed)* **confirmed:** no reboot command is sent and none exists;
+    the device reboots itself and re-enumerates on the **same VID/PID**.
+    ⚠ **unknown:** how long that takes (Gap 9). The vendor's 40 s is when its UI
+    asks the user for help, **not** a protocol bound.
+20. **Re-open cold and confirm.** *(confirmed)* Full teardown and re-init — the
+    vendor never resumes a session across the reboot — then step 4 again and
+    compare.
+
+### Stage B — the headset (`1532:0576`), one `DUAL` session, two images
+
+⚠ **This is the daily driver, and it is the less-read half of the document.**
+The task-for-task order below is **inferred by analogy** with Stage A:
+`AirohaFotaControl::startSingleFotaExt` was enumerated from its relocations and
+`AirohaRelayFotaControl::startDualFotaExt` was **not** (Gap 27). The opcodes and
+payload shapes named are confirmed; their *sequence* here is not.
+
+21. **Open `1532:0576`.** *(confirmed)* The USB-cable PID. The managed layer sets
+    recipient `DUAL` (4) and hands it **two** file paths, agent = master and
+    partner = slave (master↔agent is **inferred** from the names). ⚠ What `DUAL`
+    becomes on the packet's link-selector field is **unresolved and internally
+    contradictory** — the value that would be `DUAL` emits no channel byte, which
+    the HID chunker cannot be right about (Gap 17).
+22. **Read both versions.** *(confirmed)* `0x1C07` **twice**, `role = 0x00` then
+    `role = 0x01`. ⚠ **The vendor gates the headset flash on the *partner*
+    version**, the second field — an implementation that reads one value and
+    calls it "the headset's" is not reproducing the vendor's decision.
+23. **Inquire.** `RACE(0x1C14, 0x15, [0x00])` — payload confirmed, **reply layout
+    unread** (Gap 27).
+24. **Open the session and read the bitmaps.** `RACE(0x1C08, 0x15, …)` — the
+    `Dual` task builds the *same* `RaceFotaStart` packet — then `0x0433` and
+    `0x0431` exactly as in steps 8–9. Both have `Dual` **tasks**, and neither has
+    a `Dual` **opcode**: the twins build the same packet classes.
+25. ⚠ **State (`0x1C13`) and start-transaction (`0x1C10`, `0x15`, empty).**
+    State values **unknown** (Gap 19).
+26. ⚠ **Erase.** `RACE(0x0432, 0x15, …)` — 18 bytes, the single-erase 9-byte
+    record twice: `[typeA][lenA][addrA][typeB][lenB][addrB]`, both lengths the
+    literal `0x1000`. ⚠ **The second storage-type byte is always `0x00`** because
+    the vendor's builder reads the wrong field. **Reproduce that; do not "fix"
+    it** — the device is only ever sent `0x00` there. The reply layout is
+    **unread** (Gap 16).
+27. ⚠ **Program.** *(confirmed)* `0x0402` exactly as step 14, **agent image first
+    and in full, then the partner image — never interleaved**, two tasks run one
+    at a time. That is why the vendor's progress bar is a single 0–100 % stream
+    for both. **How the device tells the two apart is `inferred`:** the
+    storage-type byte. `CheckIntegrityTask` demonstrably picks between two
+    storage types by image index, and the `Dual` erase carries two — but that
+    `PartnerProgramDiffFotaStorageTask` puts the second one in payload byte 0 was
+    **never traced** (Gap 30).
+28. ⚠ **Verify and commit.** `0x1C01` — there is **no `Dual` integrity check**, so
+    presumably once per image index (**inferred**) — then `0x1C12` query-state and
+    `RACE(0x1C11, 0x15, [])`, the `Dual` commit, whose payload is **empty**, not
+    the single `0x00` byte the single commit sends.
+29. **Wait, re-open, confirm both roles.** As steps 19–20, then step 22.
+30. **The vendor's trailing reset.** *(mixed)* After a successful headset commit
+    only, the updater calls `AirohaCommandLib.dll!ResetDevice(VID, PID)` once.
+    **confirmed** that it is called there and nowhere else; **unknown** what it
+    does on the wire. ⚠ It is **not** a bootloader escape and **not** a recovery
+    path — it cannot rescue a device stranded mid-flash, and it must not be
+    ported as though it could.
+
+### What an implementer would have to invent
+
+Collected from the labels above — the places where this sequence stops being a
+transcription and starts being a guess:
+
+| step(s) | what is missing | gap |
+|---|---|---|
+| 10, 13, 16, 25 | every numeric FOTA **state value** | 19 |
+| 6 | how the 4 KB **block list** is built from the inquiry reply | 29 |
+| 7 | what `0x1C08` **does**, and whether a probe can stop after it | 31 |
+| 15 | any **host-side** confirmation that the write landed (`0x0403`) | 28 |
+| 21, 23–28 | the whole `DUAL` **session order** and its reply layouts | 27, 16, 17 |
+| 27 | how the **partner image is addressed** on the wire | 30 |
+| 2 | which HID **interface/collection** carries report ID `0x06` | 34 |
+| 12 | the erase reply's exact byte offsets, single (`0x0404`) and `Dual` (`0x0432`) | 22, 16 |
+| 12, 19 | erase duration, reboot duration, ⚠ **recovery semantics** | 9 |
+| — | the first task in the confirmed order, `LEAGetLinkTypeTask`, emits no command in the opcode book | 32 |
+| — | whether an **abort** (`0x1C03`) leaves the device usable | 33 |
+
+## Why the verdict is "not yet", in full (confidence: mixed — labelled per item; the verdict is a recommendation)
+
+The short form is at the top of this document. This is the ledger it counts.
+
+### What a flasher must know, and whether it is known
+
+| what | state |
+|---|---|
+| transport (report ID, mtu, `SET_REPORT`/`GET_REPORT`, chunking) | **confirmed**; interface selection open (Gap 34) |
+| frame envelope, endianness, `packet_type` per command | **confirmed** |
+| all 23 FOTA/storage/MCU opcodes | **confirmed**, each verified twice and located in the DLL |
+| session order, `LOCAL` | **confirmed**, task-for-task |
+| session order, `DUAL` — *the headset* | **inferred by analogy** (Gap 27) |
+| flash geometry (addresses, lengths, block list) | **partial** — the inquiry reply is confirmed, the list construction is not (Gap 29) |
+| erase request | **confirmed**; reply offsets open (Gap 22), `Dual` reply unread (Gap 16) |
+| differential decision (SHA-256, host-side) | **confirmed** |
+| write payload, batching, CRC8, flow control | **confirmed** — the most solid part of the document |
+| FOTA state machine values | ⚠ **unknown** (Gap 19) |
+| verify | **confirmed** — and it is a **device-side self-check**, which is the problem |
+| independent host-side verification (`0x0403`) | ⚠ **unread** (Gap 28) |
+| commit | **confirmed** |
+| reboot / re-enumeration | **confirmed as an absence** of any command; timing **blocked** (Gap 9) |
+| behaviour after an interrupted write | ⚠ **blocked** (Gap 9); no resume exists (Gap 14) |
+| abort semantics | **unread** (Gap 33) |
+
+### Counting the gaps
+
+**34 gaps: 9 resolved, 3 narrowed, 20 open, 2 blocked.** The count alone is
+misleading in both directions, so here is the breakdown that matters.
+
+- ⚠ **Eight block execution outright** — **17, 19, 27, 29, 30, 31, 32, 34**
+  (17 for the headset specifically). Without these the vendor's sequence cannot
+  be reproduced at all; a flasher built today would be improvising on a device
+  that cannot be un-bricked. **Every one of them is reachable by static work with
+  the method already proven here** — named objects, installed tooling, no
+  hardware, no risk.
+- ⚠ **Four block *safe* execution** — **28** (no independent verification),
+  **33** (no known way to abort cleanly), **16** and **22** (erase replies that
+  cannot be validated to the byte). These would not stop a flash from *working*;
+  they stop anyone from *knowing* that it did.
+- ⚠ **Two are irreducible** — **9** (timing and recovery: `blocked`, needs
+  hardware and a device one can afford to lose, and there is no such device) and
+  the residue of **4** (a signature inside the image, invisible from the host —
+  and **mooted for this flash**, because the images are the vendor's own, byte
+  for byte).
+- **The remaining eight open gaps block nothing** — 10, 15, 20, 21, 23, 24, 25
+  and 26 are naming, cadence, semantics or read-only questions, and several are
+  already narrowed to a single cheap experiment. **Saying so is part of the
+  honesty**: an inflated blocker count would understate work that is genuinely
+  close to usable, and this cycle's second failure mode is writing off findings
+  that are nearly there.
+
+### The three risks no further reading removes
+
+1. ⚠ **Verification is device-side.** The protocol offers the host no way to
+   confirm a good write. A device that reports pass on a bad flash is
+   indistinguishable, from the host, from one that reports pass on a good one.
+   Reading back with `0x0403` is the only counter, and it is unread and unused by
+   the vendor.
+2. ⚠ **An interrupted flash is terminal.** Gap 14's resolution is not a recovery
+   mechanism: re-derivation by hashing only helps a device that still answers
+   RACE commands, and whether one does after a failed write is Gap 9.
+3. ⚠ **There is exactly one device, it is a daily driver, and there will never be
+   a capture.** Bare-metal Windows is unavailable and the only way to produce a
+   golden trace is to run the vendor's updater against the device — performing
+   the very flash the trace exists to de-risk (*Nothing here is validated against
+   a USB capture*).
+
+**That is why "the protocol is fully specified" is not the same claim as "the
+flash is safe to attempt", and why this section exists.**
+
+### The safe ladder — what could be confirmed on hardware without writing
+
+Every command below is a **read**. None erases, writes or activates anything, and
+every one is something the vendor issues **before** its first state write and its
+first transaction. *Caveat:* this is **not** literally the vendor's prefix —
+`QueryFotaStartInfoTask` also builds `0x1C08`, and the order *within* that task
+was never read (Gap 31), so the ladder is a deliberately reduced subset rather
+than a replay.
+
+| # | command | confirms |
+|---|---|---|
+| 1 | `0x1C07`, role `0x00` then `0x01` | the frame, the report ID, the mtu chunking, and Gaps 24 + 25 in one round trip |
+| 2 | `0x1C00` inquiry | the flash geometry — address and length of the region each image occupies |
+| 3 | `0x0433` erased-status | the bitmap layout and the MSB-first bit order |
+| 4 | `0x0431` SHA-256 over a group | that the **local image bytes match the device's**, which is the closest thing to end-to-end validation available without writing |
+
+⚠ **Stop before `0x1C06` and `0x1C0A`.** Those write device state. `0x1C08` is
+deliberately **not** in the ladder either: its payload is confirmed but its
+effect is not (Gap 31), and whether steps 2–4 are even answered without it is
+**unknown**. Step 1 is known-good on its own — it is the plane the version read
+already lives on.
+
+Step 4 is the interesting one. If the device's SHA-256 over a region matches the
+hash of the corresponding bytes of the reproduced image, that single reply
+cross-validates the frame, the addressing, the geometry **and** the image
+reproduction at once — without a single destructive command. It is the strongest
+evidence obtainable short of flashing.
+
+🚧 **This cycle does not run any of it.** The spec permits read-only round trips
+only for the version-read finding, razerfw has no RACE transport
+(*What would settle it, exactly*), and the driver belongs to the next spec.
+Constraint 7 is untouched by this: it forbids bootloader-entry, erase, write and
+reset, and none of these four is any of those. ⚠ **That is a statement about the
+letter of the constraint, not an argument for running them today** — they belong
+to a reviewed driver spec, not to an ad-hoc probe, and Gap 31 is exactly the
+reason the ladder stops where it does.
+
+### What razerfw would have to build, in order
+
+**confirmed** from the tree at this commit:
+
+1. **Parameterise the EP0 transport.** `src/razerfw/transport/usbfs.py` already
+   does `SET_REPORT`/`GET_REPORT` and is hardware-validated — but on fixed values
+   (Feature type, report id `0x00`, 90 bytes). RACE needs Output type, report id
+   `0x06`, 62 bytes.
+2. **RACE framing**: the frame builder, the 59-byte chunker, the `GET_REPORT`
+   poll loop, the status-byte contract, and a sliding window of 4.
+3. **Multi-image payload support.** `core/payload.py`'s `select_usb_blob` refuses
+   the `1532:0576` release outright today, and a test pins that (Task 1).
+4. **An Airoha driver** — `KrakenDriver` overrides `read_version` and nothing
+   else; `enter_bootloader` / `flash` / `verify` / `reset` all raise
+   `NotImplementedError`, and a test pins that too.
+
+Items 1–2 alone would make the safe ladder runnable. Items 3–4 are the flasher,
+and the flasher is what the constraint-7 decision is about.
+
+### Against the spec's questions, one line each
+
+The deliverable's own checklist (`2026-08-09-airoha-flash-protocol-re-design.md`),
+answered or explicitly gapped:
+
+| spec question | answer |
+|---|---|
+| **Bootloader entry**, and the bootloader-mode PID | **Answered as an absence.** No such command, no second PID; the guessed `1532:110D` is unsupported by anything in these binaries and `bootloader_usb_id` stays `null` |
+| **RACE frame structure** and the CRC scheme | **Answered in full.** Envelope, endianness, HID report framing; **no CRC on the frame**; a CRC8 per 256-byte page inside the write payload; `Crc32.NET.dll` is never referenced by the updater at all |
+| **Erase** — partition model, addressing, completion | **Answered.** 4 KB blocks, absolute byte addresses, one command per block, completion read from a separate MSB-first bitmap (`0x0433`). Residue: reply offsets (Gap 22), block-list construction (Gap 29), `Dual` reply (Gap 16) |
+| **Write** — chunk size, addressing, flow control | **Answered.** 256-byte pages, 261-byte records, 2 per frame, absolute addresses, all-`0xFF` pages skipped; **acked per frame with an address echo, pipelined 4 deep** — neither stop-and-wait nor streamed. Residue: Gap 30 |
+| **Verify** — the post-write CRC exchange | **Answered, and the answer is that it does not exist.** `0x1C01` is a device-side self-check; no hash crosses the wire after the write. ⚠ This is a load-bearing negative result, not a gap |
+| **Reset & re-enumeration** — command, PID transitions, timing | **Answered as an absence** for the command; **no PID transition** (same VID/PID throughout); ⚠ **timing is Gap 9 and is blocked** |
+| **Dual / three-image ordering**, and the 2.4 GHz relay | **Order answered** (dongle session, then headset agent then partner, strictly sequential, never interleaved). ⚠ **The relay premise is refuted** — two USB devices, two sessions, no relay wrapper on this path |
+| **Device-version read**, and EEPROM `0x0030` | **Exchange answered in full** (`0x1C07`, one role byte, ASCII reply, `"<agent> <partner>"`). The same-field question is ⚠ **undetermined** and unanswerable statically — Gap 25, one read-only experiment wide |
+
+## Gaps
+
+The complete ledger. **This section's completeness is this document's real
+value** — a gap that is written down is one experiment away from closing, and a
+gap that is not is a way to brick a device.
 
 **Gap numbers are cited by number from the prose above. Keep them stable —
 append new gaps at the end, and mark a resolved gap resolved in place rather
 than renumbering around it.** No renumbering has occurred and every `Gap N`
-citation in the prose resolves.
+citation in the prose resolves. **Task 7 appended 27–34** and changed no existing
+number, status or subject; those eight are `unknown`s that became visible only
+when the tasks were read against each other, or that an earlier section noted in
+passing (`its respParser was not traced`, `not read`) without ever gapping.
 
 🚧 **Departure from that rule, disclosed:** Task 5 **rewrote the subjects** of
 Gaps 4, 11 and 12 rather than only their status. Gap 4's original subject —
@@ -2089,6 +2573,14 @@ authoritative and the row is a pointer.
 | 24 | open | How many components this device's `0x1C07` version string actually has, and whether it carries the `v` prefix the host strips | The host accepts 2–4 dot-separated integers and normalises to ≤3, so the *vocabulary* is pinned but the *instance* is not. Settled by the read-only `0x1C07` probe in *What would settle it, exactly* |
 | 25 | open | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same underlying field | **Undetermined and unanswerable statically** — the vendor's updater never reads `0x0030`, so nothing relates them. Settled only by a live Airoha version read, which needs the RACE transport from the next spec. *The verdict on EEPROM `0x0030`* |
 | 26 | open | What `RACE_READ_NVDM_VERSION` (`0x0A0C`, `nv_id 0x1001`) actually returns | The updater raises it as `CHIP_SETTING` (9001) and uses it only as a readiness signal, never reading the payload. A second version-shaped field whose content and relation to `0x1C07` are both unread |
+| 27 | open | ⚠ **The whole `DUAL` session — the headset's.** `startDualFotaExt`'s task order, plus the reply layouts of `0x1C14`, `0x1C10`, `0x1C12`, `0x1C13`, `0x1C11` | Only the `LOCAL` session (the dongle's) was enumerated; *Stage B* of the Reconstruction is analogy. Same method, one more object: `llvm-objdump` on `AirohaRelayFotaControl.obj` and the `DualRace*` objects |
+| 28 | open | ⚠ **The read-back command's layout.** `RACE_STORAGE_PAGE_READ` (`0x0403`) / `RaceReadPage` / `ReadDumpDataTask` were never disassembled | **The only host-side verification the protocol offers** (*Verify*), and the vendor never uses it. Reading those two objects is cheap and static, and it turns "the device says it passed" into "we checked" |
+| 29 | open | How the host's **4 KB block list** is built: whether `0x1C00` returns one record per partition or one for the whole region, and how image offsets map onto `PartitionData` entries | *One word that means two different things*. Needs `QueryFotaStartInfoTask::genTaskCmdList` and the consumers of `RaceFotaInquiry::respParser` traced. Static, cheap. Blocks correct addressing |
+| 30 | open | ⚠ **How the partner (slave) image is distinguished on the wire.** Inferred to be the storage-type byte, since `CheckIntegrityTask` picks between `+0x48`/`+0x49` by image index — but the partner task's source for payload byte 0 was never traced | Diff the partner and agent `genCmd`s. Static. ⚠ Getting this wrong writes the slave image into the master's flash |
+| 31 | open | What `0x1C08` and `0x1C06` actually **change on the device**, and therefore whether a read-only probe prefix can be abandoned safely | Payload shapes are confirmed; effects are not. Partly static (`QueryFotaStartInfoTask`'s packet order, `CancelTask`); ultimately a device question. Decides how far *The safe ladder* may go |
+| 32 | open | `LEAGetLinkTypeTask` — **the first task in the confirmed session order emits no command in the opcode book** | It is not among the 23 race IDs and its packet class was never identified. Either it is a local/no-op on the HID path or it is a command this document does not have. Disassemble `LEAGetLinkTypeTask.obj`. Static |
+| 33 | open | ⚠ **Abort semantics.** `CancelTask`'s request payload is unread; `RaceStop`/`RaceStopInd` are *inferred* device-initiated. Whether `0x1C03` leaves a mid-session device usable is unknown | The closest thing to a stop lever a flasher would have, and the one FOTA command whose payload nobody read. Static for the payload; the *effect* needs hardware (Gap 9) |
+| 34 | open | Which HID **interface or collection** on `1532:0576` / `1532:0577` carries report ID `0x06` | The vendor finds it through SetupAPI + `HidP_GetCaps`, which has no Linux analogue. Settled by reading the report descriptors of the live device — **read-only, no session, no risk** |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 
@@ -2359,58 +2851,57 @@ Task 3 posed three questions here. All are now answered where they belong:
    sequence*.
 3. The **version-read path** the answers rest on — *The version-read path*.
 
-<!-- ============================ FOR TASKS 6-7 ============================
+<!-- ====================== MAINTENANCE CONTRACT (Task 7) ======================
 
-  This comment replaces the one written for Task 5. Everything it asked for has
-  been done: the wire-protocol sections are written, the Handoff is retitled and
-  frozen, and method has been moved to the tail beside "Reproducing the
-  extraction". Do not re-execute those instructions.
+  The eight-task RE cycle is COMPLETE. This comment replaces the one written for
+  Tasks 6-7; everything either of them asked for has been done. There are no
+  outstanding instructions in this file, and nothing here is a work item.
+
+  WHAT THIS DOCUMENT IS NOW:
+
+    A finished static-RE deliverable with a verdict of NOT YET, a reconstruction
+    of the flash sequence, and 34 gaps of which 8 block execution, 4 block safe
+    execution, and 2 are irreducible. It is not an implementation spec. The next
+    cycle that touches this protocol needs its OWN reviewed spec; this file is
+    input to that spec, not a substitute for one.
 
   DOCUMENT ORDER, and why it is what it is:
 
-    orientation (status, VERDICT SLOT, no-capture caveat, labels, contents)
+    orientation (status, THE VERDICT, no-capture caveat, labels, contents)
     -> Task 3 findings + the Task 5 correction to them (Windows SDK debris)
     -> Task 4 findings (orchestration, resumable-write note, command book)
     -> Task 5 wire protocol, in operation order
+    -> Task 6 the version field
+    -> Task 7 Reconstruction, then "Why the verdict is 'not yet', in full"
     -> Gaps
     -> method (How Task 5 was actually done; Reproducing the extraction)
     -> Handoff to Tasks 4-5 (completed) - frozen history, always last
 
+  The VERDICT sits third from the top on purpose: its reader is someone about to
+  flash a device with no recovery route, and a verdict at 95% depth is a verdict
+  they may never reach. The reasoning is at the end; the answer is at the top.
+  If the verdict ever changes, BOTH places change, and so does the status table.
+
   Method and history live at the END. Do not put them in front of findings; that
   has been fixed twice now.
 
-  TASK 7 - THE VERDICT:
+  CONVENTIONS THAT MUST SURVIVE ANY FUTURE EDIT:
 
-  Replace the reserved section "## Feasibility verdict - reserved, not yet
-  written (Task 7)", which sits THIRD FROM THE TOP. Put the verdict itself
-  there: the go / not-yet / no call and a short justification, written for
-  someone about to flash hardware that cannot be un-bricked. Do NOT append it at
-  the end - at ~2000 lines that is a verdict the reader may never reach.
-
-  Put the supporting reasoning in a new H2 immediately AFTER "Resumability,
-  answered" and before "Gaps", and have the top slot point to it.
-
-  Task 7 also owns the final Gaps section and replaces its stub preamble.
-
-  TASK 6 - the version read:
-
-  "Version read" has the request side (0x1C07, one role byte, packet_type 0x05)
-  and the reply's frame shape. What the payload BYTES mean is Gap 13 and is
-  Task 6's. Extend that section in place; do not start a new one.
-
-  CONVENTIONS THAT MUST SURVIVE YOUR APPEND:
-
-  - Gap numbers 1-23 are cited by number from the prose. Keep them stable.
-    Append new gaps as 24+. Mark a resolved gap resolved IN PLACE. If you must
-    change a gap's SUBJECT rather than its status, disclose it in the table, as
-    the note under the Gaps preamble does.
+  - Gap numbers 1-34 are cited by number from the prose. Keep them stable.
+    Append new gaps as 35+. Mark a resolved gap resolved IN PLACE, naming the
+    section that resolved it. If you must change a gap's SUBJECT rather than its
+    status, disclose it in the table, as the note under the Gaps preamble does.
+    Task 5 rewrote the subjects of 4, 11 and 12; Task 7 changed none.
+  - Closing a gap is not a status edit alone: the counts in the status table,
+    in "Counting the gaps" and in this comment all have to move with it.
   - Every H2 findings section carries its own "(confidence: ...)" label.
     "confirmed as an absence" obliges you to state WHAT WAS SEARCHED.
   - A heading-level warning glyph means ONE thing: this section describes an
     operation that modifies flash or activates an image. Exactly three sections
-    qualify (Erase, Write, Commit). Do not add a fourth unless it is genuinely
-    destructive. Analytic caution is "*Caveat:*"; process/status is the
-    construction glyph.
+    qualify (Erase, Write, Commit). The Reconstruction SEQUENCES those three and
+    deliberately does not take the glyph - see the note under "Contents". Do not
+    add a fourth unless it is genuinely a new destructive operation. Analytic
+    caution is "*Caveat:*"; process/status is the construction glyph.
   - 391-character line ceiling.
   - Worked frame examples use the convention stated under "The RACE frame":
     offset 0 is the channel byte, and examples are labelled "frame (w/ channel):"
