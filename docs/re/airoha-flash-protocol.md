@@ -19,7 +19,8 @@ vendor's updater drives them*). Neither says what goes on the wire.
 |---|---|
 | Targets · Where the names come from · The two-layer object model · The operation set · **How the protocol is actually shaped** · Secure boot, and the library's entry point · Sizes · Failure taxonomy · Reproducing the extraction | **written** (Task 3) |
 | **Flash orchestration (.NET)** | **written** (Task 4) |
-| Handoff to Tasks 4–5 · Gaps | **stubs**, accumulating |
+| Handoff to Tasks 4–5 | Task 4's half **answered**; the DLL search plan **revised against measurement** — several of Task 3's search targets are absent from the DLL |
+| Gaps | **stub**, accumulating (14 open or partial) |
 | RACE frame · Bootloader entry · Erase · Write · Verify · Reset & re-enumeration · Version read · Reconstruction | **not written** — Task 5 (Ghidra on the DLL) |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7 |
 
@@ -61,9 +62,11 @@ implementation. Analytic caution is written as *caveat*, without the glyph.
 Both from the v1.3.3_r1 updater (`.exe` sha256 `998f5f91…9080d4`), unpacked to
 `~/.cache/razerfw/updater-extracted/`.
 
-**Everything in this document was read from the `.lib`.** The DLL has not been
-opened yet — that is Task 5. See *Handoff* for why that distinction matters when
-searching it.
+**Everything in the Task 3 sections was read from the `.lib`.** Task 4 has since
+opened the DLL far enough to enumerate its exports, its embedded XML and its RTTI
+strings — but not to disassemble it; that is still Task 5. The distinction
+matters, because **the two files do not carry the same strings**: see *Handoff*
+before searching the DLL for anything named here.
 
 ## Where the names come from (confidence: confirmed)
 
@@ -358,7 +361,7 @@ Two P/Invoke surfaces, both in namespace `Razer_Common`:
 |---|---|---|
 | `AirohaDFUInterface` | `AirohaHidCoreDll.dll` (+ 2 into `AirohaCommandLib.dll`) | **the Airoha FOTA path — this is the flash** |
 | `ProtocolInterface` | `BillieProjectProtocolInterface.dll` | a **separate, simpler MCU-OTA protocol**, used only by the Kraken V4 Pro (`0567`) haptic/base-station steps. **Not on the BlackShark path.** |
-| `ServiceInterface` | `FWUpdaterDLL.dll` | `DoStopSvc(string)` and `HaveBT(…)` only — stops Razer services, probes Bluetooth. **Not a flashing library.** |
+| `ServiceInterface` | `FWUpdaterDLL.dll` | **only** `DoStopSvc(string)` and `HaveBT(…)` are imported — stops Razer services, probes Bluetooth. The DLL itself exports a full Razer-generic DFU implementation (41 functions), none of it imported here; see *Corrections*. |
 
 The `AirohaHidCoreDll.dll` entry points the updater **actually calls**, in the
 order it calls them — this is Task 5's entry list, and every one is present in
@@ -385,18 +388,28 @@ Results come back **asynchronously** through `INIT_PARAM.result_cb`, an
 The host enqueues every callback and drains the queue on its own thread
 (`startMsgThread` → `FWUpdateResult`). `msgID` and `statusCode` are the managed
 enums `AirohaMessageID` and `AirohaStatusCode`, declared in the same assembly —
-`STATUS_SUCCESS`=0, `DFU_SUCCESS`=1, `TIMEOUT`=2, `CANCEL`=3, `FAIL`=4,
-`REBOOT`=5, `RECONNECT`=6, `CONNECT`=7, `DISCONNECT`=8, `NOTIFY`=9; and
+`STATUS_SUCCESS`=0, `STATUS_DFU_SUCCESS`=1, `STATUS_TIMEOUT`=2,
+`STATUS_CANCEL`=3, `STATUS_FAIL`=4, `STATUS_REBOOT`=5, `STATUS_RECONNECT`=6,
+`STATUS_CONNECT`=7, `STATUS_DISCONNECT`=8, `STATUS_NOTIFY`=9; and
 `CHIP_SETTING`=9001, `PROGRESS`=10000, `NORMAL`=10001,
 `QUERY_SINGLE_FOTA_INFO`=10003, `QUERY_DUAL_FOTA_INFO`=10004, `DFU_PING`=10006,
 `RECONNECT`=10007, `COMMIT`=10009, `INTEGRITY_CHECK_SUCCESS`=10011.
 
-**Declared but never called** (dead P/Invokes, useful negative evidence):
-`SetDfuModeEx`/`setDfuMode`, `getDfuBinPackageInfo`, `GetBootloaderVersion`,
-`PowerOffDevice`, `programCustomPartition`, and the whole non-`Ex` handle-less
-API. The handle-less `Close()` even names a non-existent export (`close`; the DLL
-exports `closeAirohaSDK`), which is only possible because it is never invoked.
-**The `*Ex` handle-based API is the live one** — Task 5 should reverse those.
+**Declared but never called** (dead P/Invokes, useful negative evidence), by
+owning DLL:
+
+- `AirohaHidCoreDll.dll` — `SetDfuModeEx` / `setDfuMode`, `getDfuBinPackageInfo`,
+  `programCustomPartition`, and the whole non-`Ex` handle-less API. The
+  handle-less `Close()` even names a non-existent export (`close`; the DLL
+  exports `closeAirohaSDK`), which is only possible because it is never invoked.
+- `AirohaCommandLib.dll` — `PowerOffDevice`. Also `OpenDevice`, declared against
+  entry point `Open`, which that DLL does not export at all (it exports exactly
+  two names).
+- `BillieProjectProtocolInterface.dll` — `GetBootloaderVersion`, and the rest of
+  the MCU-OTA surface outside the Kraken V4 Pro path.
+
+**The `*Ex` handle-based `AirohaHidCoreDll.dll` API is the live one** — Task 5
+should reverse those.
 
 ### The flash sequence (confidence: confirmed)
 
@@ -443,10 +456,18 @@ Two USB devices, two sessions, never concurrent.
    - `PROGRESS` reaching exactly 100;
    - `STATUS_REBOOT` (5) while `isBeingTransfer`;
    - `NORMAL` (10001) whose `extra3` contains `start task FotaPingTask`, **but
-     only if no progress has been reported yet**. This is the empty-differential
-     case: nothing needed writing, the session goes straight to keep-alive, and
-     the host commits immediately. It is direct managed-layer corroboration of
-     Task 3's differential-write finding.
+     only if no progress has been reported yet** — the guard is `FWupdated`, set
+     the instant *any* `PROGRESS` arrives and before its value is read.
+     **Confirmed** so far. Reading this as the **empty-differential case**
+     (nothing needed writing, the session goes straight to keep-alive, so the
+     host commits immediately) is **inferred** — it is corroboration of Task 3's
+     differential-write finding only if that reading is right, and the competing
+     reading, that it is a fallback for a progress stream the host missed, is not
+     excluded by anything here.
+
+   On the progress==100 path only, the reconnect watchdog is armed
+   `if (!is_headset_only && !backgroundWorker_reconnect_timeout.IsBusy)`; the
+   other two triggers omit the `is_headset_only` test.
 9. **Reboot wait.** **The host issues no reboot command and does not poll for
    one** — direct managed-layer confirmation of Task 3's finding 2. It arms a
    watchdog and waits for Windows to tell it the USB device
@@ -543,9 +564,11 @@ bookkeeping and no rollback** anywhere in the managed layer.
 
 ### What the managed layer does *not* do (confidence: confirmed as an absence)
 
-Grepped over the whole decompilation: **no** occurrence of `erase`, `page`,
-`sha256`, `partition`, `sector` (outside the resource-key labels), `4096` or a
-flash-related `256`. The only hits for `integrity` are two enum *names*. There is
+Grepped over the whole decompilation: **zero** occurrences of `erase`, `sha256`,
+`partition` and `4096`. `sector` occurs 18 times, all of them the
+`"… FW Sector"` resource-key labels. `page` occurs 56 times, all of them UI
+(`PageIndex`, `NextPage`, `resetpage`, `XBOX_HomePage`) — **not** a flash page.
+The only hits for `integrity` are two enum *names*. There is
 also **no bootloader-entry step of any kind** — no mode switch, no
 re-enumeration into a second PID, no `setDfuMode` call. The device is flashed
 over its normal VID/PID, in its normal mode.
@@ -556,11 +579,21 @@ how long to wait. That is the whole of it.
 
 ### Corrections to `docs/re/blackshark-v3-updater.md` (confidence: confirmed)
 
-1. **`FWUpdaterDLL.dll` is not a flashing library.** That document lists it
-   alongside `AirohaHidCoreDll.dll` as where "the actual flashing protocol is
-   implemented", and its open questions send Ghidra at it. The updater's only use
-   of it is `DoStopSvc(string)` and `HaveBT(ref,ref,ref)`. **Do not spend Ghidra
-   time on it.**
+1. **`FWUpdaterDLL.dll` is not on the *Airoha* flash path — but it is very much a
+   flashing library.** The correct, narrow statement: *this* updater imports
+   exactly **two** of its symbols, `DoStopSvc(string)` and `HaveBT(ref,ref,ref)`,
+   and calls neither from the Airoha FOTA sequence. That is a fact about the
+   import, not about the DLL. `FWUpdaterDLL.dll` exports **41** functions,
+   including `DFUErase`, `DFUProgram`, `DFUVerify`, `DFUAbort`, `DFUExit`,
+   `EnterDeviceMode`, `EnterPS4Bootloader`, `GetBootloaderHandle`,
+   `GetBLFWVERInBootloader`, `GetDevPIDInBootloader` and `InstallBLDriver` — the
+   very `DFUErase`/`DFUProgram`/`DFUVerify` triple this document contrasts the
+   Airoha protocol against (*How the protocol is actually shaped*). So
+   `blackshark-v3-updater.md` is **not wrong** to call it a native flashing lib;
+   it is only imprecise about *which device's* path it serves. It is a
+   Razer-generic DFU implementation, and a **useful comparison target** for
+   whoever reverses `docs/re/razer-mouse-flash-protocol.md`'s family — just not
+   the BlackShark's flash.
 2. **`GetMCUImageVersion` and `GetBootloaderVersion` are not on the BlackShark
    path.** Both are `BillieProjectProtocolInterface.dll` exports belonging to the
    Kraken V4 Pro (`0567`) MCU-OTA path; `GetBootloaderVersion` is never called at
@@ -599,45 +632,93 @@ recorded in `blackshark-v3-updater.md` is confirmed present.
 
 ## Handoff to Tasks 4–5
 
-### 🚧 Read this before searching the DLL
+### 🚧 The DLL has now been opened — read this before searching it
 
-Every string and symbol in this document is confirmed in **`AirohaHidCoreLib.lib`**.
-`AirohaHidCoreDll.dll` is a **separate binary, 43× smaller, and has not been
-opened**. Whether any of these names survive into it is **unverified**. Spend the
-first five minutes establishing that before building a plan on it:
+Every string and symbol in the Task 3 sections above is confirmed in
+**`AirohaHidCoreLib.lib`**. `AirohaHidCoreDll.dll` is a **separate binary, 43×
+smaller**. Task 3 could not say whether those names survive into it and left two
+greps here to settle it. **Task 4 ran them, and the answer is mixed** — enough of
+Route A dies that following the priority order below unedited would waste a day.
 
-```
-strings -n 6 AirohaHidCoreDll.dll | grep -cE '^RACE_(FOTA|STORAGE)_'
-strings -n 6 AirohaHidCoreDll.dll | grep -c 'genRacePacket'
-```
+Measured on `AirohaHidCoreDll.dll` (`strings`, 8-bit **and** UTF-16LE/BE — the
+zeros are not an encoding artefact):
 
-A high count means the string-search route below works. A zero means the DLL is
-stripped and you fall back to the structural route.
+| probe | count |
+|---|---|
+| `RACE_(FOTA\|STORAGE)_` | **0** |
+| `genRacePacket` | **0** |
+| `QUERY_IS_SECURE` | **0** |
+| any case-insensitive `race` | 656 |
+| `RACE_*` occurrences / distinct tokens | 181 / **63** |
+| `race_type` | 120 |
+| `UNEXPECTED_RESPONSE_RACE_{ID,TYPE,LENGTH}` | 3 |
+| `RespRaceId` | 2 |
+| `<<Noise?>>` / `parsing_acl` / `RACE lenght < 6` | 8 / 1 / 1 |
+
+**The command-name literals for the FOTA and storage layers are gone; the
+transport, validator and RTTI vocabulary survive.** So Route A is *partly* dead
+and **Route B is now the primary path**, not the fallback.
+
+The FOTA vocabulary that *does* survive — as **RTTI / class-name strings**, not
+as command literals — is what makes Route B work. All confirmed present:
+`RaceFotaStart`, `RaceFotaQueryState`, `RaceFotaPing`, `RaceFotaInquiry`,
+`DualRaceFotaInquiry`, `AirohaFotaControl`, `AirohaRelayFotaControl`,
+`ProgramDiffFotaStorageTask`, `AgentProgramDiffFotaStorageTask`,
+`PartnerProgramDiffFotaStorageTask`, `QueryFotaStartInfoTask`, `FotaPingTask`,
+`cancelFota`, and `startResumableEraseProgramFotaV2StorageExt`.
+
+That last one deserves a note, because it is a good example of how a name can
+hide from a symbol pass. It is **not new** — it is in the `.lib` too — but the
+Task 3 sections above never surfaced it, for exactly the reason those sections
+document: its `??_C@` symbols encode only `startResumableEraseProgramFotaV`, the
+first 31 characters, so the demangled corpus never shows the `V2StorageExt`
+tail. The full 42-character name survives only as raw string data, in **both**
+files, and only as a **`-begin` / `-end` log-trace pair** — there is no method
+symbol of that name. So it names an *operation the library logs around*, not a
+recoverable API entry point. Its "Resumable" is worth chasing given that the
+managed layer has no resume whatsoever (Gap 14).
+
+A handful of message-ID literals also survive:
+`QUERY_SINGLE_FOTA_INFO`, `QUERY_DUAL_FOTA_INFO`, `QUERY_FOTA_STATE`,
+`START_FOTA`, `INQUIRY_FOTA`.
 
 ### Route A — string search (Ghidra: Search → For Strings)
 
-Search these, then cross-reference each hit to its enclosing function. The
-function that references a command's name string is the one that builds its
-frame. Ordered by value:
+Rows marked **dead** were measured absent from the DLL by Task 4; **do not spend
+time on them** — go to Route B for what they would have resolved. Rows marked
+alive are verified present.
 
-| priority | search for | resolves |
-|---|---|---|
-| 1 | `RACE_STORAGE_PAGE_PROGRAM`, `RACE_STORAGE_PARTITION_ERASE`, `RACE_STORAGE_GET_4K_ERASED_STATUS`, `RACE_STORAGE_GET_PARTITION_SHA256`, `RACE_STORAGE_PAGE_READ` | the whole storage layer — erase, write, erase-poll, verify, read-back |
-| 2 | `RACE_FOTA_START`, `RACE_FOTA_START_TRANSCATION`, `RACE_FOTA_COMMIT`, `RACE_FOTA_MCU_FW_COMMIT`, `RACE_FOTA_STOP` | session lifecycle |
-| 3 | `RACE_FOTA_WRITE_STATE`, `RACE_FOTA_QUERY_STATE`, `RACE_FOTA_INTEGRITY_CHECK`, `RACE_FOTA_MCU_UPDATE_STATE` | progress + verify state machine |
-| 4 | `RACE_FOTA_GET_VERSION`, `RACE_FW_VERSION_AGENT`, `RACE_FW_VERSION_PARTNER`, `RACE_READ_NVDM_VERSION` | version read — the **read-only** probe, safest to resolve first |
-| 5 | every `RACE_FOTA_DUAL_*` | the `Dual` opcode family, to compare against its single sibling |
-| 6 | `QUERY_IS_SECURE` | Gap 4, the possible feasibility-decider |
-| 7 | `UNEXPECTED_RESPONSE_RACE_ID`, `UNEXPECTED_RESPONSE_RACE_TYPE`, `UNEXPECTED_RESPONSE_RACE_LENGTH`, `RespRaceId`, `race_type` | the response **validator**, which reads the frame's fields at their offsets — likely the cheapest route to the frame layout |
-| 8 | `<<Noise?>>`, `parsing_acl`, `RACE lenght < 6` | the transport parser, for frame *boundaries* — but see the ⚠ on those two numbers |
+| priority | search for | status | resolves |
+|---|---|---|---|
+| ~~1~~ | `RACE_STORAGE_PAGE_PROGRAM`, `RACE_STORAGE_PARTITION_ERASE`, `RACE_STORAGE_GET_4K_ERASED_STATUS`, `RACE_STORAGE_GET_PARTITION_SHA256`, `RACE_STORAGE_PAGE_READ` | **dead** (0) | storage layer — use Route B step 3 instead |
+| ~~2~~ | `RACE_FOTA_START`, `RACE_FOTA_START_TRANSCATION`, `RACE_FOTA_COMMIT`, `RACE_FOTA_MCU_FW_COMMIT`, `RACE_FOTA_STOP` | **dead** (0) | session lifecycle — Route B |
+| ~~3~~ | `RACE_FOTA_WRITE_STATE`, `RACE_FOTA_QUERY_STATE`, `RACE_FOTA_INTEGRITY_CHECK`, `RACE_FOTA_MCU_UPDATE_STATE` | **dead** (0) | progress + verify — Route B |
+| **1** | `UNEXPECTED_RESPONSE_RACE_ID`, `UNEXPECTED_RESPONSE_RACE_TYPE`, `UNEXPECTED_RESPONSE_RACE_LENGTH`, `RespRaceId`, `race_type` | **alive** (3 / 2 / 120) | the response **validator**, which reads the frame's fields at their offsets — now the single cheapest route to the frame layout |
+| **2** | `RACE_FW_VERSION_AGENT`, `RACE_FW_VERSION_PARTNER`, `RACE_READ_NVDM_VERSION`, `READ_FW_VERSION` | **alive** (3 / 3 / 3 / 2) | version read — the **read-only** probe, safest to resolve first. Caveat: its sibling `RACE_FOTA_GET_VERSION` is **dead**, being a `RACE_FOTA_*` name |
+| **3** | `<<Noise?>>`, `parsing_acl`, `parsing_hci_event`, `RACE lenght < 6` | **alive** (8 / 1 / 1 / 1) | the transport parser, for frame *boundaries* — but see the ⚠ on those two numbers |
+| ~~5~~ | every `RACE_FOTA_DUAL_*` | **dead** (0) | the `Dual` family — Route B, via the `Dual*` RTTI names |
+| ~~6~~ | `QUERY_IS_SECURE` | **dead** (0) | ⚠ Gap 4, the possible feasibility-decider, **cannot be reached by string search**. It must be resolved structurally, and it is still the unknown most likely to decide the verdict |
 
-### Route B — structural search (if the DLL is stripped)
+**One more string-search target Task 3 did not know about:** the DLL embeds a
+single `<CommandBook>` XML document, **60** commands, each a
+`RequestFormat`/`ResponseFormat` pair over fields named `packet_type`,
+`race_type`, `packet_len`, `race_id` — **with numeric values**. No FOTA, storage,
+erase, program, commit, DFU, partition or SHA-256 command is among the 60, so it
+does not describe the flash path — but it is a written-down RACE frame
+specification from the vendor and the cheapest possible resolution of **Gap 3**.
+See Gap 1.
+
+### Route B — structural search (now the primary path)
 
 1. **Run Ghidra's RTTI analyzer first.** These classes are RTTI-rich —
    `RTTI Complete Object Locator`, `RTTI Class Hierarchy Descriptor` and
    `vftable` symbols are present for `AirohaBaseTask` and `BaseRacePacket` — so
    the analyzer should recover the hierarchy and name a large fraction of the
-   functions automatically.
+   functions automatically. Task 4 confirmed the RTTI **survives into the DLL**
+   (the class-name list above), which is what makes this route the primary one.
+   `_Ref_count_obj2<T>` names additionally mark which classes are
+   `std::make_shared`'d — useful, but note that *every* `*FotaControl` variant is,
+   so it does not by itself settle Gaps 2 or 7.
 2. **Find `BaseRacePacket::genRacePacket(unsigned short, unsigned char)`.** The
    single highest-value target in the binary. Its `uint16` is plausibly the race
    ID and its `uint8` the type (**inferred** — from parameter types and the
@@ -693,7 +774,7 @@ in place rather than renumbering around it.**
 
 | # | Gap | What would settle it |
 |---|---|---|
-| 1 | Whether the flash path ever goes through the XML-driven engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | **Narrowed (Task 4).** The XML *is* embedded in `AirohaHidCoreDll.dll` — ~118 command blocks, each a `RequestFormat`/`ResponseFormat` pair over the fields `packet_type`, `race_type`, `packet_len`, `race_id`. **None of them is a FOTA or storage command**; the set is dongle/LEA/EQ/NV. So the flash path most likely does *not* go through it — Task 5 to confirm. Task 5 should read the XML regardless: it names the frame layout directly and is by far the cheapest route to Gap 3 |
+| 1 | Whether the flash path ever goes through the XML-driven engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | **Narrowed (Task 4).** The XML *is* embedded in `AirohaHidCoreDll.dll`: exactly one `<CommandBook>` holding **60** distinct commands, each a `RequestFormat`/`ResponseFormat` pair over the fields `packet_type`, `race_type`, `packet_len`, `race_id`. The set is dongle / ANC / sidetone / gamechat / TWS / NV / MMI — **zero of the 60 match `fota\|storage\|erase\|program\|commit\|dfu\|partition\|sha256`** (tested directly). So the flash path most likely does *not* go through it — Task 5 to confirm. Note it *does* cover `RACE_WRITE_NV`, so the engine is not read-only. Task 5 should read the XML regardless: it is a vendor-written frame spec with numeric values and is by far the cheapest route to Gap 3 |
 | 2 | Whether the three images are driven as `Dual` commands, relayed frames, or both | **Partially resolved (Task 4)**, see *Flash orchestration (.NET)*: the dongle is its own `LOCAL` session; the headset master + slave are one `DUAL`-recipient session (agent + partner file paths). **Residue:** whether `DUAL` recipient becomes `RACE_FOTA_DUAL_*` opcodes, relay-wrapped frames, or both — Task 5, by following `SetTargetDeviceEx` → `setTargetDeviceRole` |
 | 3 | RACE frame field order, width and offsets; all numeric opcodes | Task 5 — start from the embedded XML (Gap 1) |
 | 4 | Whether `QUERY_IS_SECURE` implies a signed-image gate, and whether the host must satisfy it | Task 5. ⚠ Potentially decides the feasibility verdict. Task 4 adds one weak data point: the managed layer supplies no key, certificate or challenge response — only file paths |
@@ -706,6 +787,7 @@ in place rather than renumbering around it.**
 | 11 | Whether `startDataTransfer` sends the agent and partner images as one interleaved session or two sequential ones — the managed layer sees a single 0–100 % progress stream covering both | Task 5, via `AirohaBaseTask::genTaskCmdList()` ordering |
 | 12 | Whether `ApplyNewFirmwareEx`'s `battery_level` argument (hardcoded `20`, also pre-set by `SetBatteryLevelEx`) is a gate the device enforces, or host-side advice | Task 5. `BATTERY_LEVEL_LOW` is a real device response the managed layer handles |
 | 13 | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space and keeps only the tail, so there are ≥2 fields | Task 6 |
+| 14 | What `startResumableEraseProgramFotaV2StorageExt` is, and whether the protocol supports **resuming** an interrupted write. Present as a `-begin`/`-end` log-trace pair in **both** `AirohaHidCoreLib.lib` and `AirohaHidCoreDll.dll` — missed by Task 3 only because its `??_C@` symbols truncate at 31 characters. No method symbol of that name exists, and the managed layer has no resume at all | Task 5. ⚠ Bears directly on the feasibility verdict: a resumable write is the difference between an interrupted flash being recoverable and being terminal, and this device has no other recovery route (Gap 9) |
 
 ## Reproducing the extraction (confidence: confirmed — method)
 
