@@ -118,3 +118,46 @@ def test_tx_and_reply_report_ids_are_different():
     assert rf.HID_REPLY_REPORT_ID == 0x07
     assert rf.build_version_read_report(rf.ROLE_AGENT)[0] == rf.HID_REPORT_ID
     assert rf.build_reply(status=0x00, role=0x00, data=b"1.0")[0] == rf.HID_REPLY_REPORT_ID
+
+
+#: Verbatim reply reports captured from a BlackShark V3 Pro (1532:0576) on
+#: 2026-08-09 -- the first RACE traffic ever observed from this device.
+_HW_AGENT_REPLY = bytes.fromhex(
+    "07 17 00  05 5b 03 00 07 1c 00  05 5d 0c 00 07 1c 00 00 07"
+    "  31 2e 33 2e 33 2e 30".replace(" ", "")
+) + bytes(36)
+_HW_PARTNER_REPLY = bytes.fromhex(
+    "07 17 00  05 5b 03 00 07 1c 00  05 5d 0c 00 07 1c 00 01 07"
+    "  31 2e 33 2e 33 2e 30".replace(" ", "")
+) + bytes(36)
+
+
+def test_hardware_reply_packs_an_ack_frame_before_the_event_frame():
+    """A real reply carries TWO frames: an 0x5B ack, then the 0x5D event.
+
+    The RE read the frame *builder* and never saw a live reply, so it did not
+    know replies are packed. Parsing only the first frame rejects a valid answer
+    as a wrong race_type, which the transport surfaces as a plain timeout --
+    indistinguishable from a device that never answered. Captured from hardware.
+    """
+    assert len(_HW_AGENT_REPLY) == rf.REPORT_SIZE
+    frames = _HW_AGENT_REPLY[3 : 3 + _HW_AGENT_REPLY[1]]
+    assert frames[1] == 0x5B, "first frame is the acknowledgement"
+    event = rf._select_event_frame(frames)
+    assert event[1] == rf.RESP_TYPE_EVENT, "the 0x5D event is selected, not the ack"
+
+
+def test_hardware_replies_decode_to_the_real_version():
+    agent = rf.parse_version_reply(_HW_AGENT_REPLY)
+    assert (agent.status, agent.role, agent.text, agent.ok) == (0x00, 0x00, "1.3.3.0", True)
+
+    partner = rf.parse_version_reply(_HW_PARTNER_REPLY)
+    assert (partner.status, partner.role, partner.text, partner.ok) == (
+        0x00, 0x01, "1.3.3.0", True,
+    )
+
+
+def test_hardware_replies_satisfy_the_transport_poll_predicate():
+    """These must pass `looks_like_version_reply`, or the poll loop times out."""
+    assert rf.looks_like_version_reply(_HW_AGENT_REPLY) is True
+    assert rf.looks_like_version_reply(_HW_PARTNER_REPLY) is True

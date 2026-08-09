@@ -162,6 +162,43 @@ def build_reply(*, status: int, role: int, data: bytes) -> bytes:
     return report
 
 
+def _select_event_frame(frames: bytes) -> bytes:
+    """Return the ``0x5D`` event frame from a reply that may pack several.
+
+    Observed on hardware 2026-08-09: one reply report carries **two** RACE
+    frames back to back -- an ``0x5B`` acknowledgement of the request, then the
+    ``0x5D`` event holding the payload:
+
+        05 5b 03 00 07 1c 00                          <- ack, packet_len 3
+        05 5d 0c 00 07 1c 00 00 07 "1.3.3.0"          <- event, packet_len 12
+
+    The RE never saw this: it read the frame builder, not a live reply. Reading
+    only the first frame rejects a perfectly good answer as a wrong
+    ``race_type``, which surfaces as an indistinguishable timeout.
+
+    Frames are walked using each one's own ``packet_len`` (payload + 2), so a
+    reply carrying only the event still parses. A frame whose length runs past
+    the buffer stops the walk rather than raising, leaving the caller's own
+    checks to produce the error message.
+    """
+    offset = 0
+    first = b""
+    while offset + 6 <= len(frames):
+        packet_len = frames[offset + 2] | (frames[offset + 3] << 8)
+        end = offset + 6 + max(0, packet_len - 2)
+        if end > len(frames):
+            break
+        candidate = frames[offset:end]
+        if not first:
+            first = candidate
+        if candidate[1] == RESP_TYPE_EVENT:
+            return candidate
+        offset = end
+    # No event frame found: hand back the first frame so the caller's race_type
+    # check reports what actually arrived.
+    return first or frames
+
+
 def parse_version_reply(report: bytes) -> VersionReply:
     """Unwrap and validate a 0x1C07 reply report; return the parsed fields.
 
@@ -177,7 +214,7 @@ def parse_version_reply(report: bytes) -> VersionReply:
             f"reply report ID {report[0]:#04x} != {HID_REPLY_REPORT_ID:#04x}"
         )
     nbytes = report[1]
-    frame = report[3 : 3 + nbytes]
+    frame = _select_event_frame(report[3 : 3 + nbytes])
     # frame = packet_type, race_type, len_lo, len_hi, id_lo, id_hi, status, role,
     #         data_len, data...
     if len(frame) < 9:
