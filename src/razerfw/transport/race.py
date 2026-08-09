@@ -134,9 +134,7 @@ def _interface_has_interrupt_out(
         interface_dir = device_link.resolve().parent
     except OSError:
         return True
-    found_any_ep = False
     for ep in interface_dir.glob("ep_*"):
-        found_any_ep = True
         try:
             ep_type = (ep / "type").read_text().strip()
             direction = (ep / "direction").read_text().strip()
@@ -144,9 +142,8 @@ def _interface_has_interrupt_out(
             return True
         if ep_type == "Interrupt" and direction == "out":
             return True
-    # No interrupt OUT endpoint found. If we saw endpoints at all, that's a clean
-    # negative; if we saw none, the interface is control-only -> also fine.
-    _ = found_any_ep
+    # No interrupt OUT endpoint: the kernel falls back to a control SET_REPORT.
+    # (No endpoints at all -> control-only interface -> also fine.)
     return False
 
 
