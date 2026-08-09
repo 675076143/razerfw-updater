@@ -164,7 +164,15 @@ The shape of it. The wire protocol is Airoha **RACE** carried over HID with
 **EP0** — ⚠ *not* a hidraw `write()`, which takes the interrupt path instead and
 is not the same transfer. There is **no bootloader-entry command, no reset
 command and no PID transition**: the session is opened inside the running
-firmware, and the device reboots itself after commit on the same VID/PID. The
+firmware, and — *inferred*, not confirmed — the device reboots itself after
+commit and re-enumerates on the same VID/PID, the host only waiting. ⚠ **"No
+reset command" is a statement about the RACE opcode book, and the host does
+issue one reset:** after a *successful headset commit only*, the updater calls
+`AirohaCommandLib.dll!ResetDevice(VID, PID)` once. What that does on the wire has
+never been read, and it is **not** a bootloader escape and **not** a recovery
+path — it cannot rescue a device stranded mid-flash and must not be ported as
+though it could. How long the reboot takes is unknown and unknowable without
+hardware (Gap 9); the vendor's 40 s is a UI prompt, not a protocol bound. The
 2.4 GHz relay premise is **refuted**, not merely unresolved — the three images do
 not flow over one connection: the dongle (`1532:0577`) is flashed as its own USB
 device with `donglefw.bin`, and the headset (`1532:0576`) over **its own USB
@@ -473,6 +481,14 @@ bootloader. It is also why the transport cannot carry a **report-id-`0x06`,
 62-byte Airoha RACE frame** without being parameterised on report type, id and
 size — a port that simply points it at the BlackShark's Airoha interface would
 send a 90-byte Feature report with the wrong id, not a RACE frame.
+
+⚠ **And it is slightly worse than "parameterise three constants", which is worth
+knowing before anyone scopes that work.** `UsbfsTransport.send_output_report` and
+`read_input_report` **raise unconditionally** — the class implements the Feature
+control path and nothing else. A RACE Output-type frame still travels as a
+*control* transfer (`wValue` type 2, id `0x06`), so the work is a new
+control-transfer path beside the existing one, not a matter of calling the
+output-report method that is already there. It is not there.
 
 ### Version-command probe (2026-08-07, read-only, maintainer-authorised)
 

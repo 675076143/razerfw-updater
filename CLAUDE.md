@@ -627,8 +627,15 @@ Two downstream specs, neither started, in order:
    `0x06`, 62 bytes. Plus the frame builder, the 59-byte chunker, the
    `GET_REPORT` poll loop and a sliding window of 4. That alone makes the
    document's **read-only ladder** runnable, which would settle the version-scheme
-   question (`docs/known-issues.md`) and confirm the frame and geometry on real
-   silicon without writing anything. ⚠ **Gated on the verdict**, and on the
+   question (`docs/known-issues.md`) and *could* confirm the frame and geometry on
+   real silicon without writing anything. ⚠ **Only rung 1 (`0x1C07`, the version
+   read) is known-good on its own.** The vendor never sends the geometry inquiry
+   (`0x1C00`) or the rungs after it without opening a session with `0x1C08` first,
+   and whether the device answers them unprefixed is **unknown**. A rejection
+   there is not a bug to route around: `0x1C08` **writes device state** by an
+   unknown amount (Gap 31) and sits two steps before the erase, so adding it means
+   deciding that changing device state is acceptable — which is a maintainer
+   decision, not a debugging step. ⚠ **Gated on the verdict**, and on the
    maintainer's decision that it is worth building at all.
 2. **Multi-image support in `core/payload.py` and the flasher, then the Airoha
    driver's flash methods, then the constraint-7 flash decision.** This is the
@@ -896,9 +903,10 @@ Third device family, first `razerkbd` one. Wired, so no battery or sleep cases.
 designated first flash target, and the only Razer device here that is. That makes
 it the best write candidate the project has had: wired (no battery gate, no sleep
 states), **one** image, one stage over USB HID, no BLE leg, and a single PID that
-never switches. Contrast the BlackShark (three images, unreversed Airoha
-protocol, daily-driver audio) and the DeathAdder (two transports, one of them BLE
-we have no path to).
+never switches. Contrast the BlackShark (three images across two devices, an
+Airoha protocol that is reversed but unproven and carries a **not yet** verdict,
+daily-driver audio) and the DeathAdder (two transports, one of them BLE we have
+no path to).
 
 **Expendable does not weaken constraint 7** — see the note there. As of
 2026-08-08 this keyboard has been flashed successfully once
@@ -1195,8 +1203,9 @@ Keep this list current. Answering these changes the design.
 - **What USB PID does the BlackShark present in bootloader mode? None — there is
   no bootloader mode.** Settled 2026-08-09 as a *confirmed absence*: no
   bootloader-entry command, no second PID, no PID transition at any point. The
-  FOTA session is opened inside the running firmware (`0x1C08`) and the device
-  reboots itself after commit on the same VID/PID. The master spec's guessed
+  FOTA session is opened inside the running firmware (`0x1C08`) and — *inferred*,
+  not confirmed — the device reboots itself after commit and comes back on the
+  same VID/PID, with the host only waiting. The master spec's guessed
   `1532:110D` is unsupported by anything in the vendor's binaries, and
   `bootloader_usb_id` stays `null` — not pending an observation, but because
   there is nothing to observe. `docs/re/airoha-flash-protocol.md`, *Bootloader /
