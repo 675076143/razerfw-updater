@@ -11,12 +11,14 @@ Hashes, report layouts, and findings only; vendor code is described, not pasted.
 
 ## 🚧 Status: in progress — this document is not finished
 
-This is the **command taxonomy** only: *what operations exist, and what they are
-called*. It was produced by Task 3 of the Airoha RE cycle.
+So far this is the **command taxonomy** (Task 3: *what operations exist, and what
+they are called*) plus the **host-side call order** (Task 4: *in what sequence the
+vendor's updater drives them*). Neither says what goes on the wire.
 
 | section | state |
 |---|---|
-| Targets · Where the names come from · The two-layer object model · The operation set · **How the protocol is actually shaped** · Secure boot, and the library's entry point · Sizes · Failure taxonomy · Reproducing the extraction | **written** (this pass) |
+| Targets · Where the names come from · The two-layer object model · The operation set · **How the protocol is actually shaped** · Secure boot, and the library's entry point · Sizes · Failure taxonomy · Reproducing the extraction | **written** (Task 3) |
+| **Flash orchestration (.NET)** | **written** (Task 4) |
 | Handoff to Tasks 4–5 · Gaps | **stubs**, accumulating |
 | RACE frame · Bootloader entry · Erase · Write · Verify · Reset & re-enumeration · Version read · Reconstruction | **not written** — Task 5 (Ghidra on the DLL) |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7 |
@@ -324,6 +326,277 @@ convention, not from this binary (Gap 6). What *is* confirmed is the behaviour: 
 unexpected RHO, whatever it is, aborts the FOTA, and both "ongoing" and "done"
 are distinct abort reasons.
 
+## Flash orchestration (.NET) (confidence: mixed — labelled per item)
+
+Produced by Task 4. Source: `ilspycmd` 10.1.1 on
+`RazerHeadsetFirmwareUpdater.exe`, output cached at
+`~/.cache/razerfw/ilspy-bs/RazerHeadsetFirmwareUpdater.decompiled.cs` (never
+committed — constraint 1). `docs/re/blackshark-v3-updater.md` already covers the
+image extraction (`UpdateInfo` / `ParseFWFile`) and the version resources; this
+section covers only what happens **after** the three `.bin` files exist, and
+corrects that document where it is wrong (below).
+
+### What is actually managed (confidence: confirmed)
+
+Of the six candidate assemblies, **only two are .NET**:
+`RazerHeadsetFirmwareUpdater.exe` (PE32+ x86-64 Mono/.Net, ~5,700 decompiled
+lines) and `CustomProgressBar.dll` (a UI widget). `ilspycmd` rejects
+`BillieProjectProtocolInterface.dll`, `AirohaCommandLib.dll`, `FWUpdaterDLL.dll`
+and `AirohaPeqLibrary.dll` with *"PE file does not contain any managed
+metadata"* — all four are native PE32+ x86-64. The cycle plan pointed `ilspycmd`
+at `BillieProjectProtocolInterface.dll` and `AirohaCommandLib.dll`; neither is a
+managed assembly, and their surface is recoverable only from their export tables.
+
+**The entire flash orchestration lives in one class, `Form_Update`.** There is no
+service, no worker assembly and no second entry point.
+
+### The native call bridge (confidence: confirmed)
+
+Two P/Invoke surfaces, both in namespace `Razer_Common`:
+
+| managed class | native target | role |
+|---|---|---|
+| `AirohaDFUInterface` | `AirohaHidCoreDll.dll` (+ 2 into `AirohaCommandLib.dll`) | **the Airoha FOTA path — this is the flash** |
+| `ProtocolInterface` | `BillieProjectProtocolInterface.dll` | a **separate, simpler MCU-OTA protocol**, used only by the Kraken V4 Pro (`0567`) haptic/base-station steps. **Not on the BlackShark path.** |
+| `ServiceInterface` | `FWUpdaterDLL.dll` | `DoStopSvc(string)` and `HaveBT(…)` only — stops Razer services, probes Bluetooth. **Not a flashing library.** |
+
+The `AirohaHidCoreDll.dll` entry points the updater **actually calls**, in the
+order it calls them — this is Task 5's entry list, and every one is present in
+the DLL's 195-name export table (checked with `winedump -j export`):
+
+| # | export | called with |
+|---|---|---|
+| 1 | `InitializeAirohaSDKEx` | `INIT_PARAM` by value |
+| 2 | `GetDeviceHandleEx` | same `INIT_PARAM` → `int` handle used by every later call |
+| 3 | `RequestDFUInfoEx` | handle — triggers the version/info reply |
+| 4 | `SetBatteryLevelEx` | handle, `20` |
+| 5 | `SetTargetDeviceEx` | handle, `AirohaCmdRecipient` byte |
+| 6 | `SetDfuAgentFilepathEx` | handle, path to the **agent** image |
+| 7 | `SetDfuPartnerFilepathEx` | handle, path to the **partner** image (headset stage only) |
+| 8 | ⚠ `StartDataTransferEx` | handle — **the whole erase+write session, one call** |
+| 9 | ⚠ `ApplyNewFirmwareEx` | handle, `20` — **the commit** |
+| 10 | `StopDataTransferEx` | handle — abort, on the retry path |
+| 11 | `CloseAirohaSDKEx` | — teardown; 17 call sites, at every state change |
+| 12 | `ResetDevice` (`AirohaCommandLib.dll`) | headset VID, PID — see the ⚠ below |
+
+Results come back **asynchronously** through `INIT_PARAM.result_cb`, an
+`SDK_ApiResultCallback(Result)` stdcall delegate. `Result` is
+`{int msgID; int statusCode; double extra1; double extra2; byte[512] extra3}`.
+The host enqueues every callback and drains the queue on its own thread
+(`startMsgThread` → `FWUpdateResult`). `msgID` and `statusCode` are the managed
+enums `AirohaMessageID` and `AirohaStatusCode`, declared in the same assembly —
+`STATUS_SUCCESS`=0, `DFU_SUCCESS`=1, `TIMEOUT`=2, `CANCEL`=3, `FAIL`=4,
+`REBOOT`=5, `RECONNECT`=6, `CONNECT`=7, `DISCONNECT`=8, `NOTIFY`=9; and
+`CHIP_SETTING`=9001, `PROGRESS`=10000, `NORMAL`=10001,
+`QUERY_SINGLE_FOTA_INFO`=10003, `QUERY_DUAL_FOTA_INFO`=10004, `DFU_PING`=10006,
+`RECONNECT`=10007, `COMMIT`=10009, `INTEGRITY_CHECK_SUCCESS`=10011.
+
+**Declared but never called** (dead P/Invokes, useful negative evidence):
+`SetDfuModeEx`/`setDfuMode`, `getDfuBinPackageInfo`, `GetBootloaderVersion`,
+`PowerOffDevice`, `programCustomPartition`, and the whole non-`Ex` handle-less
+API. The handle-less `Close()` even names a non-existent export (`close`; the DLL
+exports `closeAirohaSDK`), which is only possible because it is never invoked.
+**The `*Ex` handle-based API is the live one** — Task 5 should reverse those.
+
+### The flash sequence (confidence: confirmed)
+
+`updating_stage` is the state variable: **0 = dongle, 1 = dongle done, 2 =
+headset, 3 = headset done, 4 = finished**. The flash runs **twice** — once per
+physical device, each a complete open→query→transfer→commit→reboot→reopen cycle.
+Two USB devices, two sessions, never concurrent.
+
+1. **Pre-flight (once).** `UpdateInfo` writes the three images out of
+   `BSUpdater.resources` into `FW/*.bin` (see `blackshark-v3-updater.md`).
+   `Form_Guide`'s Next button stops five Razer services via
+   `FWUpdaterDLL.dll!DoStopSvc` — `RzActionSvc`, `Razer Chroma SDK Server`,
+   `Razer Chroma SDK Service`, `Razer Game Manager Service`,
+   `Razer Synapse Service` — then closes Synapse's UI.
+2. **Open.** `InitializeAirohaSDKEx(INIT_PARAM)` then `GetDeviceHandleEx`. Up to
+   **4 attempts**. `INIT_PARAM` carries `{vid, pid, conn_dev_type,
+   target_dev_type, log_cb, result_cb}`; `conn_dev_type` is an `AirohaDeviceType`
+   (**dongle = 2 = `DONGLE`**, **headset = 0 = `HEADSET`**) and `target_dev_type`
+   is an `AirohaCmdRecipient` (see *Per-PID selection*).
+3. **Chip-setting notify.** The device pushes `STATUS_SUCCESS` + `CHIP_SETTING`
+   (9001) unprompted. Only then does the host call `RequestDFUInfoEx(handle)`.
+   The host does **not** poll — it is driven entirely by these notifications.
+4. **Version read.** The reply arrives as `STATUS_SUCCESS` +
+   `QUERY_SINGLE_FOTA_INFO` (10003) **or** `QUERY_DUAL_FOTA_INFO` (10004), with
+   the version as an ASCII string in `extra3`. `OnCompareDeviceVersion` parses it
+   and compares against the resource-declared target. **If the device is already
+   at or above target, the SDK is closed and nothing is written.** A
+   `STATUS_TIMEOUT` whose `extra3` contains `READ_AGENT_FW_VERSION` is special-cased
+   into a full SDK close-and-reopen rather than a user-visible failure.
+5. **Transfer setup**, on the user pressing Update
+   (`backgroundWorker_update_DoWork`): sleep 200 ms, then
+   `SetBatteryLevelEx(handle, 20)` → `SetTargetDeviceEx(handle, recipient)` →
+   `SetDfuAgentFilepathEx(handle, agent.bin)` → (headset only)
+   `SetDfuPartnerFilepathEx(handle, partner.bin)`.
+6. ⚠ **Transfer.** `StartDataTransferEx(handle)` — **one call**, and the managed
+   layer makes no further outbound call until commit. That the supervised session
+   Task 3 catalogued (start-transaction, capability query, SHA-256 compare, 4 KB
+   erase, 256-byte page program, write-state, ping, integrity check) runs inside
+   this one call is **inferred** — confirmed is only that nothing else is called.
+7. **Progress.** `STATUS_NOTIFY` + `PROGRESS` (10000), `extra3` = an ASCII integer
+   0–100. That is the *entire* managed view of the write.
+8. ⚠ **Commit.** `ApplyNewFirmwareEx(handle, 20)`. Reached from **three** distinct
+   triggers, whichever fires first:
+   - `PROGRESS` reaching exactly 100;
+   - `STATUS_REBOOT` (5) while `isBeingTransfer`;
+   - `NORMAL` (10001) whose `extra3` contains `start task FotaPingTask`, **but
+     only if no progress has been reported yet**. This is the empty-differential
+     case: nothing needed writing, the session goes straight to keep-alive, and
+     the host commits immediately. It is direct managed-layer corroboration of
+     Task 3's differential-write finding.
+9. **Reboot wait.** **The host issues no reboot command and does not poll for
+   one** — direct managed-layer confirmation of Task 3's finding 2. It arms a
+   watchdog and waits for Windows to tell it the USB device
+   disappeared and came back — `DeviceListener` over `RegisterDeviceNotification` /
+   `WM_DEVICECHANGE`, filtered to the dongle and headset VID/PIDs. The device
+   also announces it in-band: `STATUS_REBOOT`, and `RECONNECT` (10007) messages
+   whose text contains `Start to reconnect` or `REBOOT_FAIL`.
+10. **Re-open.** On re-enumeration the host does a **full teardown and cold
+    re-init** — `stopMsgThread()` → `CloseAirohaSDKEx()` → free the callback
+    `GCHandle` → sleep → `InitializeAirohaSDKEx` again. It never resumes a
+    session across the reboot.
+11. **Done.** `STATUS_CONNECT` (7) or `STATUS_DFU_SUCCESS` (1) with the commit
+    flag set → `OnUpdatingComplete`. Dongle → stage 1, user advances to the
+    headset. Headset → stage 3, and `DeviceReset()` fires.
+
+### Per-PID image selection, and the answer on `Dual` (confidence: confirmed)
+
+The `Contains("577") && Contains("576")` branch from
+`blackshark-v3-updater.md` **is confirmed**, with one extension: in v1.3.3 it is
+one of **six** OR'd PID pairs that pull in the slave image — `577/576`,
+`A55/A4E`, `101B/101C`, `57A/579`, `A58/A51`, `101E/101F` (BlackShark V3 Pro and
+V3, in PC / Xbox / PlayStation editions). The BlackShark V3 Pro is not a special
+case; it is the first member of a family.
+
+**Which slot each image is handed to.** The managed layer names no `*Task` class —
+it hands each image to a *file-path slot* (`agent` or `partner`) and sets one
+recipient byte; the mapping from slot to `AirohaBaseTask` happens in the DLL:
+
+| stage | recipient (`SetTargetDeviceEx`) | agent file | partner file |
+|---|---|---|---|
+| dongle (`updating_stage` 0) | `AirohaCmdRecipient.LOCAL` (0) | `FW/donglefw.bin` | — |
+| headset (`updating_stage` 2), PIDs `0567 0576 0A4E 101C 0579 0A51 101F` | **`AirohaCmdRecipient.DUAL` (4)** | `FW/headsetfw.bin` | **`FW/headsetslavefw.bin`** |
+| headset, every other PID | `AirohaCmdRecipient.LOCAL` (0) | `FW/headsetfw.bin` | — |
+
+The enum-name reading is not inference: the updater's own log line writes
+`SetTargetDeviceEx(headset_conn_handle, (byte)AirohaCmdRecipient.DUAL)` as
+literal text. `AirohaCmdRecipient` is `{LOCAL, REMOTE, LOCAL_RELAY_TO_PARTNER,
+REMOTE_RELAY_TO_PARTNER, DUAL, TWS}`; a wider sibling `AirohaDeviceControlEnum`
+adds `REMOTE_DUAL`, `BTHID`, `BTHID_TWS` and is not used on this path.
+
+So, on **Gap 2**: the dongle is flashed as a **separate `LOCAL` session** — it is
+certainly not part of any `Dual` pairing. The two headset images are flashed as
+**one `DUAL`-recipient session** carrying an *agent* path and a *partner* path.
+
+This **refines Task 3's finding 1**. That finding read `Dual` and
+`Agent`/`Partner` as two different axes, which is right — but the managed layer
+engages **both at once**: recipient `DUAL`, master image as *agent*, slave image
+as *partner*. They are not alternatives, they compose. Master ↔ agent and
+slave ↔ partner is **inferred** from the parameter names and the file names, not
+from the wire.
+
+Whether `DUAL` recipient becomes `RACE_FOTA_DUAL_*` opcodes, relay-wrapped
+frames, or both is decided **inside the DLL** — see Gap 2's residue.
+
+### On which control class is instantiated (Gap 2 / Gap 7) — **unanswerable here**
+
+**The managed layer never names a `*FotaControl` class.** It selects behaviour
+entirely with two integers — `INIT_PARAM.conn_dev_type` and the
+`AirohaCmdRecipient` byte passed to `SetTargetDeviceEx` — and the class choice
+happens behind the flat C export. Task 3's question 1 cannot be answered from
+this layer, and question 2 (is `Dual` commit only reachable through the relay
+path) cannot either.
+
+Nor does the DLL's RTTI settle it cheaply: `_Ref_count_obj2<T>` names
+(`std::make_shared`) exist for `AirohaFotaControl`, `AirohaRelayFotaControl`,
+`AirohaBtHidFotaControl` and the BLE/LEA variants alike, so *all* of them are
+constructed somewhere in the binary. Task 5 must follow `SetTargetDeviceEx` →
+`AirohaCommonControl::setTargetDeviceRole` to the factory. Gaps 2 and 7 stay
+open, sharpened.
+
+### Delays, retries and success checks the managed layer imposes (confidence: confirmed)
+
+| where | value |
+|---|---|
+| USB device event → any action | **300 ms** settle, unconditionally |
+| device-arrival → connect attempt | **500 ms** (dongle), **2000 ms** (headset) |
+| SDK teardown → re-init | **1000 ms** (after reboot), **2000 ms** (dongle reconnect-timeout path), **200 ms** (headset), **800 + 200 ms** (dongle→headset stage switch) |
+| open retries | **4 attempts**, 200 ms apart (dongle) / 500 ms (headset); a further ≤6-attempt loop, 500 ms apart, exists only for PID `0567` |
+| pre-transfer settle | **200 ms** before `SetBatteryLevelEx` |
+| **reconnect watchdog after commit** | **40 s**, then a modal prompt; up to **3** reconnect retries before giving up to `OnRetry()` |
+| form close | 50 ms if a commit was in flight, then 500 ms after teardown |
+
+⚠ **The 40 s watchdog is a UI prompt, not a protocol timeout**, and it is *not*
+an upper bound on how long a commit-and-reboot takes — it is when the vendor
+decides to ask the user for help. It must not be inherited as "the device
+re-enumerates within 40 s" (Gap 9). Note also that the log message on that path
+reads `over 35s` while the code compares against `40.0`; the code is the truth.
+
+**Failure handling** is uniform and blunt: `STATUS_FAIL`, `STATUS_DISCONNECT`
+and most `STATUS_TIMEOUT`s all funnel into `OnRetry()`, which calls
+`StopDataTransferEx`, tears the SDK down, and offers the user *retry from the
+beginning of this stage* or *quit*. **There is no resume, no partial-progress
+bookkeeping and no rollback** anywhere in the managed layer.
+
+### What the managed layer does *not* do (confidence: confirmed as an absence)
+
+Grepped over the whole decompilation: **no** occurrence of `erase`, `page`,
+`sha256`, `partition`, `sector` (outside the resource-key labels), `4096` or a
+flash-related `256`. The only hits for `integrity` are two enum *names*. There is
+also **no bootloader-entry step of any kind** — no mode switch, no
+re-enumeration into a second PID, no `setDfuMode` call. The device is flashed
+over its normal VID/PID, in its normal mode.
+
+**Everything Task 3 catalogued is native.** The managed layer contributes exactly
+five decisions: which images, which recipient, when to start, when to commit, and
+how long to wait. That is the whole of it.
+
+### Corrections to `docs/re/blackshark-v3-updater.md` (confidence: confirmed)
+
+1. **`FWUpdaterDLL.dll` is not a flashing library.** That document lists it
+   alongside `AirohaHidCoreDll.dll` as where "the actual flashing protocol is
+   implemented", and its open questions send Ghidra at it. The updater's only use
+   of it is `DoStopSvc(string)` and `HaveBT(ref,ref,ref)`. **Do not spend Ghidra
+   time on it.**
+2. **`GetMCUImageVersion` and `GetBootloaderVersion` are not on the BlackShark
+   path.** Both are `BillieProjectProtocolInterface.dll` exports belonging to the
+   Kraken V4 Pro (`0567`) MCU-OTA path; `GetBootloaderVersion` is never called at
+   all. That document lists them among the component-version accessors without
+   noting they are a different device's protocol.
+3. **The `577/576` slave branch is one of six PID pairs**, not a BlackShark
+   special case (above).
+
+### ⚠ The one reset the host does issue
+
+Task 3's finding 2 — *there is no reset or reboot command* — holds for the RACE
+protocol, but "the host never resets the device" would be wrong.
+`AirohaCommandLib.dll` is a 15,872-byte native DLL exporting **exactly two**
+functions, `PowerOffDevice` and `ResetDevice`, and the updater calls
+`ResetDevice(headset_VID, headset_PID)` from `DeviceReset()`.
+
+⚠ It is called **only from `OnUpdatingComplete`, after a successful headset
+commit** — never during a transfer, never as an abort, and never on the dongle.
+It is **not** a bootloader escape and **not** a recovery path: it cannot be used
+to rescue a device stranded mid-flash, and calling it during a write would be
+exactly the kind of thing this cycle exists to avoid. `PowerOffDevice` is never
+called at all. What either does on the wire is unknown; neither is a FOTA
+command.
+
+### For Task 6 (the version-read path)
+
+The read-only probe Task 3 wanted resolved first is fully visible from here:
+`InitializeAirohaSDKEx` → wait for `CHIP_SETTING` → `RequestDFUInfoEx(handle)` →
+`QUERY_SINGLE_FOTA_INFO` / `QUERY_DUAL_FOTA_INFO` with an ASCII version in
+`extra3`. Two parsing quirks in `OnCompareDeviceVersion`, both **confirmed**:
+for the `DUAL` PIDs (including `0576`) the headset string is split on its **first
+space** and only the tail kept — so the reply carries **at least two
+space-separated fields** (Gap 13) — and any version longer than 6 characters has
+its last dot-component dropped. The `"0.2.0"` → `"1.1.1.0"` quirk already
+recorded in `blackshark-v3-updater.md` is confirmed present.
+
 ## Handoff to Tasks 4–5
 
 ### 🚧 Read this before searching the DLL
@@ -387,16 +660,26 @@ frame. Ordered by value:
 4. **Erase / write / commit** — ⚠ irreversible; document, do not design against
    them until 1–3 are settled.
 
-### For Task 4 (`ilspycmd` on the .NET updater)
+### For Task 4 (`ilspycmd` on the .NET updater) — 🚧 answered, see *Flash orchestration (.NET)*
 
-Three questions this document cannot answer and the managed layer can:
+Three questions Task 3 could not answer. Task 4's verdict on each:
 
 1. **Which control class does the updater instantiate** — `AirohaFotaControl`,
    `AirohaRelayFotaControl`, or `AirohaBtHidFotaControl`? This decides whether the
    three images go out as `Dual` commands, as relayed frames, or both (Gap 2).
+   → **Not answerable from the managed layer**, which names no control class at
+   all. What *is* settled: the dongle is a separate `LOCAL` session, and the two
+   headset images are one `DUAL`-recipient session (agent + partner). Gap 2
+   partially resolved; the class choice is Task 5's.
 2. **Is `Dual` commit only ever reached through the relay path?** (Gap 7.)
+   → **Not answerable from the managed layer**, and not from the DLL's RTTI
+   either — every `*FotaControl` variant is `make_shared`'d somewhere. Gap 7
+   open, sharpened.
 3. **Call order and timing** — particularly the wait after commit, since there is
    no reboot command to key off (finding 2 above).
+   → **Answered.** Commit is `ApplyNewFirmwareEx`; afterwards the host polls
+   nothing and waits on **USB re-enumeration** (`WM_DEVICECHANGE`) plus in-band
+   `STATUS_REBOOT` / `RECONNECT` notifications, with a 40 s user-prompt watchdog.
 
 ## Gaps (in progress)
 
@@ -410,15 +693,19 @@ in place rather than renumbering around it.**
 
 | # | Gap | What would settle it |
 |---|---|---|
-| 1 | Whether the flash path ever goes through the XML-driven engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | Task 5; also, whether an XML resource is embedded in the DLL or `BSUpdater.resources` — if it is, it may name the wire fields directly |
-| 2 | Whether the three images are driven as `Dual` commands, relayed frames, or both | Task 4 (which control class is instantiated) |
-| 3 | RACE frame field order, width and offsets; all numeric opcodes | Task 5 |
-| 4 | Whether `QUERY_IS_SECURE` implies a signed-image gate, and whether the host must satisfy it | Task 5. ⚠ Potentially decides the feasibility verdict |
-| 5 | The roles of `initializeSDK`'s two `unsigned short` arguments, and `InitParam`'s members | Task 5 |
-| 6 | What RHO expands to and what triggers it | Not resolvable from this binary; Airoha documentation or a capture |
-| 7 | Whether `Dual` commit is reachable outside `AirohaRelayFotaControl` | Task 4 |
-| 8 | Value names for `LinkTypeEnum` (no `enum_to_string`) | Task 5 |
-| 9 | Erase duration, re-enumeration timing after commit, and recovery semantics after a failed write | **Unanswerable without hardware.** Inherited from the mouse doc's equivalent gaps; on this device there is no recovery path at all |
+| 1 | Whether the flash path ever goes through the XML-driven engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | **Narrowed (Task 4).** The XML *is* embedded in `AirohaHidCoreDll.dll` — ~118 command blocks, each a `RequestFormat`/`ResponseFormat` pair over the fields `packet_type`, `race_type`, `packet_len`, `race_id`. **None of them is a FOTA or storage command**; the set is dongle/LEA/EQ/NV. So the flash path most likely does *not* go through it — Task 5 to confirm. Task 5 should read the XML regardless: it names the frame layout directly and is by far the cheapest route to Gap 3 |
+| 2 | Whether the three images are driven as `Dual` commands, relayed frames, or both | **Partially resolved (Task 4)**, see *Flash orchestration (.NET)*: the dongle is its own `LOCAL` session; the headset master + slave are one `DUAL`-recipient session (agent + partner file paths). **Residue:** whether `DUAL` recipient becomes `RACE_FOTA_DUAL_*` opcodes, relay-wrapped frames, or both — Task 5, by following `SetTargetDeviceEx` → `setTargetDeviceRole` |
+| 3 | RACE frame field order, width and offsets; all numeric opcodes | Task 5 — start from the embedded XML (Gap 1) |
+| 4 | Whether `QUERY_IS_SECURE` implies a signed-image gate, and whether the host must satisfy it | Task 5. ⚠ Potentially decides the feasibility verdict. Task 4 adds one weak data point: the managed layer supplies no key, certificate or challenge response — only file paths |
+| 5 | The roles of `initializeSDK`'s two `unsigned short` arguments, and `InitParam`'s members | **Largely resolved (Task 4).** The managed `INIT_PARAM` marshals as `{ushort vid; ushort pid; int conn_dev_type; int target_dev_type; log_cb; result_cb}`, and the DLL's `initializeAirohaSDK(ushort, ushort)` is declared with those two as VID/PID. **Residue:** that the C++ `AirohaSDK::initializeSDK` is the same function is **inferred**, not proven |
+| 6 | What RHO expands to and what triggers it | Not resolvable from this binary; Airoha documentation or a capture. Task 4: the managed layer never mentions it |
+| 7 | Whether `Dual` commit is reachable outside `AirohaRelayFotaControl` | **Still open (Task 4 could not settle it).** The managed layer names no control class, and the DLL's `_Ref_count_obj2<T>` RTTI shows *every* `*FotaControl` variant is `make_shared`'d, so instantiation evidence alone will not decide it. Task 5, structurally |
+| 8 | Value names for `LinkTypeEnum` (no `enum_to_string`) | Task 5. Not `AirohaCmdRecipient` or `AirohaDeviceControlEnum` — Task 4 recovered both from the managed assembly and neither is a link type |
+| 9 | Erase duration, re-enumeration timing after commit, and recovery semantics after a failed write | **Unanswerable without hardware.** Inherited from the mouse doc's equivalent gaps; on this device there is no recovery path at all. ⚠ The vendor's 40 s reconnect watchdog is a UI prompt, **not** a measured re-enumeration bound |
+| 10 | What `AirohaHidCoreDll.dll!setDfuMode` / `SetDfuModeEx` does, and why the updater never calls it | Task 5. The name is the only bootloader-mode-shaped entry point in the whole bridge, and the vendor flashes without it |
+| 11 | Whether `startDataTransfer` sends the agent and partner images as one interleaved session or two sequential ones — the managed layer sees a single 0–100 % progress stream covering both | Task 5, via `AirohaBaseTask::genTaskCmdList()` ordering |
+| 12 | Whether `ApplyNewFirmwareEx`'s `battery_level` argument (hardcoded `20`, also pre-set by `SetBatteryLevelEx`) is a gate the device enforces, or host-side advice | Task 5. `BATTERY_LEVEL_LOW` is a real device response the managed layer handles |
+| 13 | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space and keeps only the tail, so there are ≥2 fields | Task 6 |
 
 ## Reproducing the extraction (confidence: confirmed — method)
 
