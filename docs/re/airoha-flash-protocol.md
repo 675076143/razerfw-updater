@@ -28,7 +28,7 @@ are still missing and why that matters.
 | Two Task 3 findings were Windows SDK debris · **The RACE frame, byte for byte** · **The opcode book** · Version read · Bootloader entry · Reset & re-enumeration · ⚠ **Erase** · Secure boot, revisited · The session · ⚠ **Write** · Verify · ⚠ **Commit** · The remaining session commands · Resumability, answered | **written** (Task 5) |
 | The version field, and whether it is OpenRazer's | **written** (Task 6) — Gap 13 closed; the EEPROM question is **undetermined**, and now one experiment wide (Gap 25) |
 | **Reconstruction** · **Why the verdict is "not yet", in full** | **written** (Task 7) |
-| Gaps | **final** (34: 12 resolved, 3 narrowed, 17 open, 2 blocked) |
+| Gaps | 34 (14 resolved, 5 narrowed, 13 open, 2 blocked) — updated 2026-08-09 |
 | How Task 5 was actually done · Reproducing the extraction · Handoff to Tasks 4–5 (completed) | **written**, and deliberately **last** — method and history, not findings |
 | **Feasibility verdict** (go / not-yet / no) | **written** (Task 7) — **not yet**; it sits **immediately below** |
 
@@ -53,9 +53,12 @@ neither one moves no matter how much further reading is done.
    (`0x1C01`) is a **self-check whose entire verdict is one status byte**. No
    hash and no CRC crosses the wire after the write. The only independent check
    a host could make is a read-back with `RACE_STORAGE_PAGE_READ` (`0x0403`),
-   which **the vendor never performs** and whose payload layout has never been
-   read (Gap 28). So a device that reports pass on a bad flash is, from the host,
-   indistinguishable from one that reports pass on a good one.
+   which **the vendor never performs**. Its layout is now specified (Gap 28
+   resolved 2026-08-09), so razerfw *could* build that check — but the vendor
+   issuing it is not what makes a flash safe, and the device-side-only verdict is
+   unchanged. So a device that reports pass on a bad flash is, from the host,
+   indistinguishable from one that reports pass on a good one, unless the host
+   adds a read-back the vendor's own sequence never runs.
 2. ⚠ **Failure is terminal, and there is one unit.** Gap 14 is *resolved* and it
    resolved against hope: "resumable" means stage- and 4 KB-block skipping
    re-derived by hashing at session start, not a stored offset — and even that
@@ -72,12 +75,14 @@ to make that a real choice rather than a guess, and it is now one.**
 
 ### There is also unfinished reading, and it is hours, not weeks
 
-Five gaps still block a faithful reproduction — **17, 19, 29, 30, 34**. Four are
-pure static work with the method already proven in *How Task 5 was actually
-done*; the fifth is a read-only descriptor read from the live device. The largest
-single item is Gap 19: the confirmed sessions write the FOTA state machine **four
-times on the dongle and five on the headset**, and no numeric state value is
-known.
+Of the five gaps that once blocked a faithful reproduction — 17, 19, 29, 30, 34 —
+**two are now closed** (2026-08-09): **Gap 19** is resolved (the wire states are
+`StageEnum` `0x200→0x201→0x210→0x211`, success at `0x211`; the `STATUS_*` names
+were a wrong premise), and **Gap 34** is narrowed to a single privileged
+descriptor read (interface and endpoints settled read-only). **Gap 29** is
+narrowed — the inquiry header is confirmed, the block-list construction is not.
+The remaining pure-static blockers are **17** and **30**, with the method already
+proven in *How Task 5 was actually done*.
 
 ⚠ **Do not read that list as the reason for the verdict.** An earlier revision of
 this section led with the unfinished reading and put the two facts above fourth,
@@ -121,12 +126,15 @@ In this order. The first item is the decision; the rest is preparation for it.
 1. **The maintainer accepts** a device-side-only post-write verification and an
    unrecoverable failure mode on a daily driver. No further RE removes that; it
    can only be accepted or declined, and declining it is a complete answer.
-2. Gap 19 closed: real numeric values for the FOTA states.
-3. Gaps 29, 30, 17 closed: the block list, the partner image's discriminator, and
-   what `DUAL` puts in the link-selector field.
-4. Gaps 28 + 34 closed and **exercised**: a working read-back, and the read-only
-   ladder in *The safe ladder* run against real silicon so that the frame,
-   transport and geometry are confirmed on hardware rather than on paper.
+2. ✅ Gap 19 closed (2026-08-09): the FOTA states are `StageEnum`
+   `0x200→0x201→0x210→0x211`, success at `0x211`.
+3. Gaps 29, 30, 17: **29 narrowed** (inquiry header confirmed; the block-list
+   construction in `AirohaFotaControl` is still untraced), **30 and 17 open** —
+   the partner image's discriminator and what `DUAL` puts in the link selector.
+4. Gap 28 ✅ (read-back layout now specified) and Gap 34 narrowed, both needing to
+   be **exercised**: a working read-back, and the read-only ladder in *The safe
+   ladder* run against real silicon so the frame, transport and geometry are
+   confirmed on hardware rather than on paper. The rung-1 transport now exists.
 
 **What would move it to `no`:** if the `DUAL` session turns out to need the relay
 wrapper's two unidentified address bytes (Gap 17 / *The relay wrapper*), the
@@ -2143,6 +2151,44 @@ device's own pass/fail byte. Reading back with `RACE_STORAGE_PAGE_READ`
 (`0x0403`, 256 bytes per reply) would be the only host-side check available, and
 the vendor does not do it.
 
+### The read-back command, byte for byte — Gap 28 closed (confidence: confirmed)
+
+Added 2026-08-09. `RaceReadPage` (`0x0403`) and `ReadDumpDataTask` were the two
+objects the RE had never disassembled; they are the host-side verification
+primitive spec 2 depends on, so here they are, read out of the `.lib` objects
+(`RaceReadPage.obj`, `ReadDumpDataTask.obj`).
+
+**Request payload — 6 bytes.** `RaceReadPage::genRacePacket` appends the byte at
+packet `+0xE8`, then the byte at `+0xE9`, then the uint32 at `+0xEC` (two
+`_Emplace_reallocate` byte pushes, then an `operator new(4)` + `_Insert_range`):
+
+| off | width | field | source |
+|---|---|---|---|
+| 0 | u16 LE | **read length** = `0x0100` (256) | `ReadDumpDataTask::genTaskCmdList` does `movw $0x100, 0xe8(pkt)`; wire bytes `00 01` |
+| 2 | u32 LE | **flash byte address** | `movl 0x78(task), eax ; movl eax, 0xec(pkt)` — the caller-supplied address at `ReadDumpDataTask +0x78` |
+
+The ctor sets race_id `0x0403`, `race_type/resp = 0x5A/0x5B`, and zeroes
+`+0xE8`/`+0xEC`; its `int` argument is log-only, not a payload field.
+`packet_type` is **`0x05`** — `ReadDumpDataTask` does not set the `0x10` modifier.
+The task emits **exactly one** `RaceReadPage` — no loop, no multi-page walk — so a
+read-back of a region is the caller's loop, 256 bytes per command.
+
+**Response payload (confirmed; base calibrated against
+`RaceStorageGetPartitionErasedStatus::respParser`).** `RaceReadPage::respParser`:
+
+| off | width | field |
+|---|---|---|
+| 0 | u8 | status (`0x00` pass, bit7 busy — via `BaseFotaRacePacket::respParser`) |
+| 1–3 | 3 bytes | ⚠ **unread by the library — unknown** (plausibly echoes of the request header, not confirmed) |
+| 4–7 | u32 LE | **address echo** — reconstructed and `cmpl 0xec(this), r9d`; on mismatch `movl $0x26, 0xc0(this)` (internal error `0x26`), `movb $0x0, 0x90(this)`, fail |
+| 8–263 | 256 bytes | **page data** — `memmove(dst, base+8, 0x100)` |
+
+So the host *does* get the read-back bytes and a validated address echo — the
+independent post-write check the verdict says the vendor never performs is
+**available**, just unused. ⚠ **Residue:** the semantics of response bytes 1–3
+(read but not consumed) are unknown, and whether request bytes 0–1 are a length or
+a `[type][subtype]` pair is inferred from the byte values `00 01`, not named.
+
 ## ⚠ Commit (confidence: confirmed)
 
 **`RACE_FOTA_COMMIT`, race_id `0x1C02`, packet_type `0x15`, response type
@@ -2217,11 +2263,43 @@ host compares its local image size against `partitionLength` and aborts with
 type byte from this reply is what every later storage command echoes back** in
 its payload byte 0.
 
-The **state values** written and queried by `0x1C06` / `0x1C04` come from task
-configuration rather than literals, and the mapping from the library's status
-*names* (`STATUS_STARTED`, `STATUS_READY_TO_UPDATE_FILESYSTEM`, `STATUS_SUCCEED`,
-`STATUS_REBOOT`, `STATUS_AUTO_REBOOT`, …) to numeric values is **unknown**
-(Gap 19).
+⚠ **Gap 29 stays `narrowed`, not resolved — the header above is confirmed but the
+block-list *construction* is not.** `RaceFotaInquiry::respParser` reads exactly
+this fixed header (`movzbl 0x1`, `movzbl 0x2`, then two shift-loop uint32s at
+`0x38`/`0x34(rsp)`) and has **no loop over a partition count** — so whether
+`0x1C00` describes one partition per reply or a whole region, and how image byte
+offsets map onto `PartitionData` / the 4 KB block list, is decided by the
+*consumer* (`AirohaFotaControl` / `FotaData`), which was **not traced**. The byte
+at reply offset 1 is read and reused as a length by the string builder, which is
+consistent with either a partition ID (as labelled above) *or* a record count —
+distinguishing them is exactly the untraced part. Settle it by reading the
+`AirohaFotaControl` handler that consumes `QueryFotaStartInfoTask::getResults()`
+and builds `PartitionData` (look for `>> 12` / `& 0xFFF` block math).
+
+The **state values** written and queried by `0x1C06` / `0x1C04` — **Gap 19,
+resolved 2026-08-09, and it corrects a wrong premise in this doc.** The earlier
+text guessed the wire values were the `STATUS_*` names. They are **not**. Two
+distinct enums exist and the wire carries the second:
+
+- **On the wire: `StageEnum` uint16s.** `RaceWriteState::genRacePacket` emits the
+  low two bytes of packet `+0xE8`; `WriteStateTask::genTaskCmdList` writes
+  `task+0x7c → +0xE8` and its ctor defaults `+0x7c = 0xFFFF`. The real value is
+  set by **`AirohaFotaControl::startSingleFotaExt`** as four literal
+  `movl $imm, 0x7c(task)` stores, in session order: **`0x200` (`APP_ERASE_START`)
+  → `0x201` → `0x210` → `0x211`**. `handleQueriedStates` reads the state back via
+  `QueryStateTask` and **succeeds on `cmpl $0x211`** — so `0x211` is the terminal
+  success state. All **confirmed** (`AirohaFotaControl.obj`, `WriteStateTask.obj`,
+  `RaceWriteState.obj`). ⚠ **Residue:** the `StageEnum` *names* for `0x201`,
+  `0x210`, `0x211` sit behind a two-level `.rdata` jump table and were not
+  resolved; only `0x200 = APP_ERASE_START` is named.
+- **Never on the wire: the host `FotaStatus` enum.** `STATUS_STARTED`,
+  `STATUS_READY_TO_UPDATE_FILESYSTEM`, `STATUS_SUCCEED`, `STATUS_REBOOT`,
+  `STATUS_AUTO_REBOOT`, … are a **host-side progress enum** for UI callbacks,
+  decoded by `enum_to_string<FotaStatus>` and passed to no packet builder. From
+  its jump table (**inferred**): `STATUS_SUCCEED = 0x00`, `STATUS_STARTED = 0x21`,
+  `STATUS_READY_TO_UPDATE_FILESYSTEM = 0x24`. Reading a `STATUS_*` name as a wire
+  value — as an earlier revision did — mistakes the host's own progress ladder for
+  the device protocol.
 
 **Ping cadence is not in `FotaPingTask`** — the task builds exactly one ping and
 carries no timer. The repeat interval is driven by the control loop and was not
@@ -2624,7 +2702,7 @@ The short form is at the top of this document. This is the ledger it counts.
 
 | what | state |
 |---|---|
-| transport (report ID, mtu, `SET_REPORT`/`GET_REPORT`, chunking) | **confirmed**; interface selection open (Gap 34) |
+| transport (report ID, mtu, `SET_REPORT`/`GET_REPORT`, chunking) | **confirmed**; interface + endpoints settled read-only, descriptor read pending (Gap 34, narrowed) |
 | frame envelope, endianness, `packet_type` per command | **confirmed** |
 | all 23 FOTA/storage/MCU opcodes | **confirmed**, each verified twice and located in the DLL |
 | the two **XML-engine** commands the sessions also send (`0x2CB3`, `0x0D00`) | **confirmed**, from the vendor's embedded command book (Gap 1, corrected) |
@@ -2635,9 +2713,9 @@ The short form is at the top of this document. This is the ledger it counts.
 | erase request | **confirmed**; reply offsets open (Gap 22), `Dual` reply unread (Gap 16) |
 | differential decision (SHA-256, host-side) | **confirmed** |
 | write payload, batching, CRC8, flow control | **confirmed** — the most solid part of the document |
-| FOTA state machine values | ⚠ **unknown** (Gap 19) |
+| FOTA state machine values | **confirmed** — `StageEnum` `0x200→0x201→0x210→0x211`, success `0x211` (Gap 19; `StageEnum` names for the last three still open) |
 | verify | **confirmed** — and it is a **device-side self-check**, which is the problem |
-| independent host-side verification (`0x0403`) | ⚠ **unread** (Gap 28) |
+| independent host-side verification (`0x0403`) | **layout specified** (Gap 28) — buildable, but the vendor never issues it, so it does not change the device-side-only verdict |
 | commit | **confirmed** |
 | reboot / re-enumeration | **confirmed as an absence** of any command; timing **blocked** (Gap 9) |
 | behaviour after an interrupted write | ⚠ **blocked** (Gap 9); no resume exists (Gap 14) |
@@ -2645,23 +2723,26 @@ The short form is at the top of this document. This is the ledger it counts.
 
 ### Counting the gaps
 
-**34 gaps: 12 resolved, 3 narrowed, 17 open, 2 blocked.** The count alone is
+**34 gaps: 14 resolved, 5 narrowed, 13 open, 2 blocked** (updated 2026-08-09:
+Gaps 19 and 28 resolved, 29 and 34 narrowed — see each row). The count alone is
 misleading in both directions, so here is the breakdown that matters.
 
-- **Five block execution** — **17, 19, 29, 30, 34** (17 for the headset
-  specifically). Without these the vendor's sequence cannot be reproduced
-  faithfully. **Four are pure static work** (17, 19, 29, 30) with the method
-  already proven here; **34** is a **read-only descriptor read from the live
-  device** — trivial and safe, but not something a disassembler answers.
-  ⚠ *"None of them needs hardware" would be false, and an earlier revision of
-  this section said it.*
-- ⚠ **Four block *safe* execution** — **28** (no independent verification),
-  **33** (no known way to abort cleanly), **16** and **22** (erase replies that
-  cannot be validated to the byte) — plus narrowed **31**, which bounds how far
-  a read-only probe may go before it changes device state. These would not stop
-  a flash from *working*; they stop anyone from *knowing* that it did. **These
-  are the ones that matter**, and they matter for a reason no further reading
-  changes — see below.
+- **Execution blockers, now two open plus two narrowed** — **17** and **30**
+  remain open (17 for the headset link selector, 30 for the partner-image
+  discriminator); **29** is narrowed (the inquiry header is confirmed, the
+  block-list *construction* in `AirohaFotaControl` is still untraced and still
+  blocks correct addressing); **34** is narrowed (interface and endpoints settled
+  read-only, the report-ID-`0x06`-as-Output descriptor read is root-only and
+  pending). **Gap 19 is resolved** — it was the largest of these and it also
+  corrected a wrong premise (the `STATUS_*` names are not the wire states).
+- ⚠ **Blockers on *safe* execution** — **33** (no known clean abort), **16** and
+  **22** (erase replies that cannot be validated to the byte), plus narrowed
+  **31** (how far a read-only probe may go before it changes device state).
+  **Gap 28 is now resolved**: the `0x0403` read-back *layout* is specified (*The
+  read-back command, byte for byte*), so an independent host-side check is
+  buildable — but the vendor still never issues it, so the device-side-only
+  verification fact the verdict rests on is unchanged. These stop anyone from
+  *knowing* a flash worked, not from making it *work* — see below.
 - ⚠ **Two are irreducible** — **9** (timing and recovery: `blocked`, needs
   hardware and a device one can afford to lose, and there is no such device) and
   the residue of **4** (a signature inside the image, invisible from the host —
@@ -2840,22 +2921,22 @@ authoritative and the row is a pointer.
 | 16 | open | `DualRaceDiffFlashPartitionErase`'s response layout | Its `respParser` was not traced. The single-erase reply (`0x0404`) is documented; the `Dual` reply is not |
 | 17 | open | What the packet object's link-selector field actually is, and why its `DUAL`-shaped value emits **no** channel byte | *Caveat:* the branch table is confirmed but its enum identity is not, and value 4 contradicts the HID chunker's assumption that frame byte 0 is the channel. *The link-selector field*. Needs the field traced back to `SetTargetDeviceEx` in the DLL |
 | 18 | **resolved** | The **CRC8 parameters** for each 256-byte program page | poly **`0x31`**, init **`0x00`**, refin **false**, ⚠ refout **true**, xorout `0x00`; check("123456789") = **`0x45`**. The `0x98` at the call site is the polynomial in **Koopman form**, not an init. *The per-page CRC8, in full* |
-| 19 | open | Numeric values behind the FOTA state names (`STATUS_STARTED`, `STATUS_READY_TO_UPDATE_FILESYSTEM`, `STATUS_SUCCEED`, …) written by `0x1C06` and returned by `0x1C04` | The values come from task configuration, not literals at the call site. Needs the task construction traced |
+| 19 | **resolved** ⚠ **wrong premise corrected** | Numeric values behind the FOTA states written by `0x1C06` / returned by `0x1C04` | ⚠ **The `STATUS_*` names were the wrong enum.** Wire = `StageEnum` `0x200→0x201→0x210→0x211` (success `0x211`); `STATUS_*` is a host-side UI enum, never sent. *The state values written and queried*. Residue: `StageEnum` names for `0x201/0x210/0x211` |
 | 20 | open | The FOTA **ping cadence** | `FotaPingTask` builds exactly one ping and carries no timer; the interval lives in the control loop |
 | 21 | open | The meaning of the `packet_type` `0x10` bit, of the storage-type byte echoed from the inquiry reply, and of the relay wrapper's two address bytes | Three small semantic unknowns that do not block an implementation — the values are all either constant or echoed — but that nothing in the library names |
 | 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | *Caveat:* only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
 | 23 | open | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | ⚠ The vendor demonstrably uses the control-transfer path (`HidD_SetOutputReport` / `HidD_GetInputReport`). A Linux `write()` to hidraw takes the interrupt path when one exists, which is **not** the same transfer. Needs hardware |
-| 24 | open — probe shipped, **unrun** | How many components this device's `0x1C07` version string actually has, and whether it carries the `v` prefix the host strips | The host accepts 2–4 dot-separated integers and normalises to ≤3, so the *vocabulary* is pinned but the *instance* is not. The read-only `0x1C07` probe now exists (`drivers/race_probe.py`) but has not been run — the node is root-only. *What would settle it, exactly* |
-| 25 | open — probe shipped, **unrun** | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same underlying field | **Undetermined and unanswerable statically** — the vendor's updater never reads `0x0030`, so nothing relates them. The RACE transport that would settle it now exists (rung-1 probe) but the live read is **unrun** (root-only node, no non-interactive sudo). *The verdict on EEPROM `0x0030`* |
+| 24 | open — probe shipped, **unrun** | How many components this `0x1C07` version string has, and whether it carries the `v` prefix the host strips | Host accepts 2–4 dot-separated ints, normalises to ≤3 — vocabulary pinned, instance not. The `0x1C07` probe now exists (`drivers/race_probe.py`) but is unrun (root-only node). *What would settle it, exactly* |
+| 25 | open — probe shipped, **unrun** | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same field | **Unanswerable statically** — the updater never reads `0x0030`. The RACE transport that would settle it now exists but the live read is **unrun** (root-only node, no non-interactive sudo). *The verdict on EEPROM `0x0030`* |
 | 26 | open | What `RACE_READ_NVDM_VERSION` (`0x0A0C`, `nv_id 0x1001`) actually returns | The updater raises it as `CHIP_SETTING` (9001) and uses it only as a readiness signal, never reading the payload. A second version-shaped field whose content and relation to `0x1C07` are both unread |
 | 27 | **resolved** — residue named | ⚠ **The whole `DUAL` session — the headset's.** `startDualFotaExt`'s task order, plus the `Dual` reply layouts | **Order confirmed**: 17 constructions, 17 `addTask` calls, slots matching one-to-one in a **non-monotonic** sequence. Task 1 is dongle-conditional, so the headset session is 16. **Residue: the `Dual` replies are unread** (Gap 16) |
-| 28 | open | ⚠ **The read-back command's layout.** `RACE_STORAGE_PAGE_READ` (`0x0403`) / `RaceReadPage` / `ReadDumpDataTask` were never disassembled | **The only host-side verification the protocol offers** (*Verify*), and the vendor never uses it. Reading those two objects is cheap and static, and it turns "the device says it passed" into "we checked" |
-| 29 | open | How the host's **4 KB block list** is built: whether `0x1C00` returns one record per partition or one for the whole region, and how image offsets map onto `PartitionData` entries | *One word that means two different things*. Needs `QueryFotaStartInfoTask::genTaskCmdList` and the consumers of `RaceFotaInquiry::respParser` traced. Static, cheap. Blocks correct addressing |
+| 28 | **resolved** | ⚠ **The read-back command's layout** — `RACE_STORAGE_PAGE_READ` (`0x0403`) / `RaceReadPage` / `ReadDumpDataTask` | **Disassembled** (*The read-back command, byte for byte*): request `[len u16=0x0100][addr u32 LE]`; reply = status, 3 unread, validated u32 address echo (mismatch → error `0x26`), 256 data. The vendor never runs it. Residue: bytes 1–3 |
+| 29 | **narrowed** | How the host's **4 KB block list** is built: one record per partition or one whole-region, and how offsets map onto `PartitionData` | **Confirmed:** start-before-inquiry (Gap 31) and the inquiry-reply header. **Unresolved:** `RaceFotaInquiry::respParser` has no partition loop; the one-vs-many and offset→4 KB math live in the **untraced** `AirohaFotaControl` |
 | 30 | open | ⚠ **How the partner (slave) image is distinguished on the wire.** Inferred to be the storage-type byte, since `CheckIntegrityTask` picks between `+0x48`/`+0x49` by image index — but the partner task's source for payload byte 0 was never traced | Diff the partner and agent `genCmd`s. Static. ⚠ Getting this wrong writes the slave image into the master's flash |
 | 31 | narrowed | What `0x1C08` and `0x1C06` actually **change on the device**, and whether a read-only probe prefix can be abandoned safely | **The static half is read:** `QueryFotaStartInfoTask` and its `Dual` twin build `0x1C08` **before** the inquiry — the vendor never inquires without opening. **Residue: the device-side effect** |
 | 32 | **resolved** | `LEAGetLinkTypeTask` — **the first task in the session order emits no command in the opcode book** | It emits **`RACE_DONGLE_GET_LINK_TYPE`, `0x2CB3`**, `packet_type 0x05`, header-only — an **XML-engine** command, hence its absence from the book and the correction to Gap 1. Dongle-only. *Stage A* step 6 |
 | 33 | open | ⚠ **Abort semantics.** `CancelTask`'s request payload is unread; `RaceStop`/`RaceStopInd` are *inferred* device-initiated. Whether `0x1C03` leaves a mid-session device usable is unknown | The closest thing to a stop lever a flasher would have, and the one FOTA command whose payload nobody read. Static for the payload; the *effect* needs hardware (Gap 9) |
-| 34 | **narrowed** | Which HID **interface or collection** on `1532:0576` / `1532:0577` carries report ID `0x06` | **Interface + endpoints settled read-only on the live headset** (*Which Linux interface carries report ID `0x06`*): sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**, **no interrupt OUT** (why hidraw can issue the vendor's `SET_REPORT`). **Residue:** the report descriptor's ID-`0x06`-as-Output declaration is root-only here and unread; `RaceTransport` gates on it at rung-1 time but no privileged run has occurred. Dongle unread |
+| 34 | **narrowed** | Which HID **interface** on `1532:0576` / `1532:0577` carries report ID `0x06` | **Interface + endpoints settled read-only** (*Which Linux interface carries report ID `0x06`*): sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**, no interrupt OUT. **Residue:** ID-`0x06`-as-Output descriptor read is root-only, unread; dongle unread |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 
