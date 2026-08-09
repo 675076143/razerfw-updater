@@ -18,9 +18,9 @@ vendor's updater drives them*). Neither says what goes on the wire.
 | section | state |
 |---|---|
 | Targets · Where the names come from · The two-layer object model · The operation set · **How the protocol is actually shaped** · Secure boot, and the library's entry point · Sizes · Failure taxonomy · Reproducing the extraction | **written** (Task 3) |
-| **Flash orchestration (.NET)** | **written** (Task 4) |
-| Handoff to Tasks 4–5 | Task 4's half **answered**; the DLL search plan **revised against measurement** — several of Task 3's search targets are absent from the DLL |
-| Gaps | **stub**, accumulating (14 open or partial) |
+| **Flash orchestration (.NET)** · **A resumable write may exist** · **The embedded RACE command book** | **written** (Task 4) |
+| Handoff to Tasks 4–5 | Task 4's half **closed**; the DLL search plan **revised against measurement** — five of Task 3's eight search targets are absent from the DLL |
+| Gaps | **stub**, accumulating (14: 3 narrowed, 9 open, 2 blocked — none closed) |
 | RACE frame · Bootloader entry · Erase · Write · Verify · Reset & re-enumeration · Version read · Reconstruction | **not written** — Task 5 (Ghidra on the DLL) |
 | **Feasibility verdict** (go / not-yet / no) | **not written** — Task 7 |
 
@@ -550,11 +550,15 @@ open, sharpened.
 | **reconnect watchdog after commit** | **40 s**, then a modal prompt; up to **3** reconnect retries before giving up to `OnRetry()` |
 | form close | 50 ms if a commit was in flight, then 500 ms after teardown |
 
-⚠ **The 40 s watchdog is a UI prompt, not a protocol timeout**, and it is *not*
-an upper bound on how long a commit-and-reboot takes — it is when the vendor
-decides to ask the user for help. It must not be inherited as "the device
-re-enumerates within 40 s" (Gap 9). Note also that the log message on that path
-reads `over 35s` while the code compares against `40.0`; the code is the truth.
+⚠ **The 40 s watchdog is a UI prompt, not a protocol timeout.** It is *not* an
+upper bound on how long a commit-and-reboot takes — it is when the vendor decides
+to ask the user for help. It must not be inherited as "the device re-enumerates
+within 40 s" (Gap 9).[^35s]
+
+[^35s]: The vendor's own two numbers disagree: the log message on that path reads
+    `over 35s` while the code compares against `40.0`. The code is the truth, and
+    the discrepancy is worth knowing only so nobody reconciles a log excerpt
+    against the source and concludes they have the wrong build.
 
 **Failure handling** is uniform and blunt: `STATUS_FAIL`, `STATUS_DISCONNECT`
 and most `STATUS_TIMEOUT`s all funnel into `OnRetry()`, which calls
@@ -579,21 +583,15 @@ how long to wait. That is the whole of it.
 
 ### Corrections to `docs/re/blackshark-v3-updater.md` (confidence: confirmed)
 
-1. **`FWUpdaterDLL.dll` is not on the *Airoha* flash path — but it is very much a
-   flashing library.** The correct, narrow statement: *this* updater imports
-   exactly **two** of its symbols, `DoStopSvc(string)` and `HaveBT(ref,ref,ref)`,
-   and calls neither from the Airoha FOTA sequence. That is a fact about the
-   import, not about the DLL. `FWUpdaterDLL.dll` exports **41** functions,
-   including `DFUErase`, `DFUProgram`, `DFUVerify`, `DFUAbort`, `DFUExit`,
-   `EnterDeviceMode`, `EnterPS4Bootloader`, `GetBootloaderHandle`,
-   `GetBLFWVERInBootloader`, `GetDevPIDInBootloader` and `InstallBLDriver` — the
-   very `DFUErase`/`DFUProgram`/`DFUVerify` triple this document contrasts the
-   Airoha protocol against (*How the protocol is actually shaped*). So
-   `blackshark-v3-updater.md` is **not wrong** to call it a native flashing lib;
-   it is only imprecise about *which device's* path it serves. It is a
-   Razer-generic DFU implementation, and a **useful comparison target** for
-   whoever reverses `docs/re/razer-mouse-flash-protocol.md`'s family — just not
-   the BlackShark's flash.
+1. **`FWUpdaterDLL.dll` is on the BlackShark's *disc*, not its flash path.** This
+   updater imports exactly **two** of its 41 exports — `DoStopSvc(string)` and
+   `HaveBT(ref,ref,ref)` — and calls neither from the Airoha FOTA sequence.
+   `blackshark-v3-updater.md` is right that it is a native flashing library and
+   imprecise only about which device's path it serves; the other 39 exports are a
+   full Razer-generic DFU implementation, already reversed in
+   `docs/re/razer-mouse-flash-protocol.md` (see its *Bonus* section, which
+   establishes this build as a strict superset of the mouse's and reaches the
+   same conclusion about the BlackShark).
 2. **`GetMCUImageVersion` and `GetBootloaderVersion` are not on the BlackShark
    path.** Both are `BillieProjectProtocolInterface.dll` exports belonging to the
    Kraken V4 Pro (`0567`) MCU-OTA path; `GetBootloaderVersion` is never called at
@@ -618,7 +616,7 @@ exactly the kind of thing this cycle exists to avoid. `PowerOffDevice` is never
 called at all. What either does on the wire is unknown; neither is a FOTA
 command.
 
-### For Task 6 (the version-read path)
+### The version-read path (confidence: confirmed)
 
 The read-only probe Task 3 wanted resolved first is fully visible from here:
 `InitializeAirohaSDKEx` → wait for `CHIP_SETTING` → `RequestDFUInfoEx(handle)` →
@@ -629,6 +627,71 @@ space** and only the tail kept — so the reply carries **at least two
 space-separated fields** (Gap 13) — and any version longer than 6 characters has
 its last dot-component dropped. The `"0.2.0"` → `"1.1.1.0"` quirk already
 recorded in `blackshark-v3-updater.md` is confirmed present.
+
+## ⚠ A resumable write may exist — the second possible verdict-decider (confidence: mixed)
+
+**confirmed:** both binaries contain the log-trace marker pair
+`startResumableEraseProgramFotaV2StorageExt-begin` / `-end`, as raw string data.
+There is **no method symbol** of that name in either file, so nothing about its
+signature, its caller or its reachability is established.
+
+**inferred, and only from the name:** the library has an erase-and-program path
+that can be **resumed** rather than restarted.
+
+If that reading holds it matters as much as Gap 4. Everything else this cycle has
+established says an interrupted flash is terminal: the managed layer has no
+resume, no partial-progress bookkeeping and no rollback (*What the managed layer
+does* not *do*), this device has no recovery route and no second unit, and Gap 9 is
+unanswerable without hardware. A resumable write is the difference between an
+interrupted flash being recoverable and being a brick. **Task 5 should resolve
+this alongside `QUERY_IS_SECURE`, not after it** (Gap 14).
+
+⚠ Until it is resolved, plan as though **no** resume exists. A name in a log
+string is not a recovery mechanism, and treating it as one is precisely the kind
+of optimism that strands hardware.
+
+*Why Task 3 missed it, and what that implies:* its `??_C@` symbols encode only
+`startResumableEraseProgramFotaV` — the first 31 characters — which is the MSVC
+cap documented in *Reproducing the extraction*. The full 42-character name never
+appears in the demangled corpus. **The symbol pass systematically loses the tails
+of names longer than 31 characters**, so any future search of that corpus for a
+long identifier must also grep the raw strings.
+
+## The embedded RACE command book (confidence: confirmed)
+
+Found by Task 4 while checking whether Task 3's strings survive into the DLL.
+**`AirohaHidCoreDll.dll` carries a vendor-written specification of the RACE frame
+inside itself**, as plain XML in its data section — this is the backing store for
+the `RaceXmlCommand` / `CommandRunner` / `SlicePack` engine Task 3 found and could
+not place (Gap 1).
+
+Its shape, all measured directly:
+
+- **exactly one `<CommandBook>`**, holding **60 distinct command elements**, each
+  appearing once;
+- each command is a `<RequestFormat>` / `<ResponseFormat>` pair (60 of each);
+- each format is a field list over `packet_type`, `race_type`, `packet_len` and
+  `race_id` — the same four fields Task 3 inferred from the validator names
+  `UNEXPECTED_RESPONSE_RACE_TYPE` / `_ID` / `_LENGTH` — plus per-command payload
+  fields (`nv_id`, `data_len`, `status`, `module_id`, `payload`, `role`, …);
+- **every field carries an explicit `type` and, where fixed, a literal `value`.**
+
+**This is a frame specification with numbers in it, written by the people who
+built the device.** It is the cheapest available resolution of **Gap 3** (frame
+field order, width, offsets) and it needs no disassembly at all.
+
+⚠ **It does not describe the flash.** Zero of the 60 commands match
+`fota|storage|erase|program|commit|dfu|partition|sha256` — tested directly, not
+assumed. The set is dongle / ANC / sidetone / gamechat / TWS / NV / MMI. It
+*does* include `RACE_WRITE_NV`, so the engine is not read-only, but the FOTA and
+storage layers are built by the `AirohaBaseTask` / `BaseRacePacket` engine
+instead. **Nothing here may be treated as a FOTA opcode**, and the framing it
+specifies is only presumed shared with the FOTA commands until Task 5 confirms it
+against one of them.
+
+**No values are reproduced in this document** — reading them out is Task 5's job
+and belongs in its frame-layout section, alongside the confirmation that FOTA
+frames use the same envelope.
 
 ## Handoff to Tasks 4–5
 
@@ -684,29 +747,24 @@ A handful of message-ID literals also survive:
 
 ### Route A — string search (Ghidra: Search → For Strings)
 
-Rows marked **dead** were measured absent from the DLL by Task 4; **do not spend
-time on them** — go to Route B for what they would have resolved. Rows marked
-alive are verified present.
+Task 3 listed eight priorities here. **Five are now known dead** — every
+`RACE_FOTA_*` and `RACE_STORAGE_*` command literal, every `RACE_FOTA_DUAL_*`, and
+`QUERY_IS_SECURE`, all measured absent from the DLL (counts in the probe table
+above). **Do not search for them; use Route B for what they would have
+resolved.** The three that survive, re-ranked:
 
-| priority | search for | status | resolves |
+| priority | search for | present | resolves |
 |---|---|---|---|
-| ~~1~~ | `RACE_STORAGE_PAGE_PROGRAM`, `RACE_STORAGE_PARTITION_ERASE`, `RACE_STORAGE_GET_4K_ERASED_STATUS`, `RACE_STORAGE_GET_PARTITION_SHA256`, `RACE_STORAGE_PAGE_READ` | **dead** (0) | storage layer — use Route B step 3 instead |
-| ~~2~~ | `RACE_FOTA_START`, `RACE_FOTA_START_TRANSCATION`, `RACE_FOTA_COMMIT`, `RACE_FOTA_MCU_FW_COMMIT`, `RACE_FOTA_STOP` | **dead** (0) | session lifecycle — Route B |
-| ~~3~~ | `RACE_FOTA_WRITE_STATE`, `RACE_FOTA_QUERY_STATE`, `RACE_FOTA_INTEGRITY_CHECK`, `RACE_FOTA_MCU_UPDATE_STATE` | **dead** (0) | progress + verify — Route B |
-| **1** | `UNEXPECTED_RESPONSE_RACE_ID`, `UNEXPECTED_RESPONSE_RACE_TYPE`, `UNEXPECTED_RESPONSE_RACE_LENGTH`, `RespRaceId`, `race_type` | **alive** (3 / 2 / 120) | the response **validator**, which reads the frame's fields at their offsets — now the single cheapest route to the frame layout |
-| **2** | `RACE_FW_VERSION_AGENT`, `RACE_FW_VERSION_PARTNER`, `RACE_READ_NVDM_VERSION`, `READ_FW_VERSION` | **alive** (3 / 3 / 3 / 2) | version read — the **read-only** probe, safest to resolve first. Caveat: its sibling `RACE_FOTA_GET_VERSION` is **dead**, being a `RACE_FOTA_*` name |
-| **3** | `<<Noise?>>`, `parsing_acl`, `parsing_hci_event`, `RACE lenght < 6` | **alive** (8 / 1 / 1 / 1) | the transport parser, for frame *boundaries* — but see the ⚠ on those two numbers |
-| ~~5~~ | every `RACE_FOTA_DUAL_*` | **dead** (0) | the `Dual` family — Route B, via the `Dual*` RTTI names |
-| ~~6~~ | `QUERY_IS_SECURE` | **dead** (0) | ⚠ Gap 4, the possible feasibility-decider, **cannot be reached by string search**. It must be resolved structurally, and it is still the unknown most likely to decide the verdict |
+| 1 | `UNEXPECTED_RESPONSE_RACE_ID`, `UNEXPECTED_RESPONSE_RACE_TYPE`, `UNEXPECTED_RESPONSE_RACE_LENGTH`, `RespRaceId`, `race_type` | 3 / 2 / 120 | the response **validator**, which reads the frame's fields at their offsets — the cheapest disassembly route to the frame layout, second only to the command book |
+| 2 | `RACE_FW_VERSION_AGENT`, `RACE_FW_VERSION_PARTNER`, `RACE_READ_NVDM_VERSION`, `READ_FW_VERSION` | 3 / 3 / 3 / 2 | version read — the **read-only** probe, safest to resolve first. Its sibling `RACE_FOTA_GET_VERSION` is **dead**, being a `RACE_FOTA_*` name |
+| 3 | `<<Noise?>>`, `parsing_acl`, `parsing_hci_event`, `RACE lenght < 6` | 8 / 1 / 1 / 1 | the transport parser, for frame *boundaries* — but see the ⚠ on those two numbers |
 
-**One more string-search target Task 3 did not know about:** the DLL embeds a
-single `<CommandBook>` XML document, **60** commands, each a
-`RequestFormat`/`ResponseFormat` pair over fields named `packet_type`,
-`race_type`, `packet_len`, `race_id` — **with numeric values**. No FOTA, storage,
-erase, program, commit, DFU, partition or SHA-256 command is among the 60, so it
-does not describe the flash path — but it is a written-down RACE frame
-specification from the vendor and the cheapest possible resolution of **Gap 3**.
-See Gap 1.
+⚠ The most expensive casualty is **`QUERY_IS_SECURE`**: Gap 4 is the unknown most
+likely to decide the feasibility verdict, and it **cannot be reached by string
+search at all**. It must be resolved structurally.
+
+Before disassembling anything, read *The embedded RACE command book* above — a
+vendor-written frame spec with literal values, inside this same binary.
 
 ### Route B — structural search (now the primary path)
 
@@ -734,33 +792,28 @@ See Gap 1.
 
 ### Resolve in this order
 
-1. **Version read** — read-only, and the only operation that could ever be
+1. **The frame layout** — start from *The embedded RACE command book*, then
+   cross-check against the validator (Route A #1). Task 4 moved this ahead of the
+   version read: the command book makes it nearly free, and everything else is
+   easier once the envelope is known.
+2. **Version read** — read-only, and the only operation that could ever be
    probed against hardware without risk.
-2. **The frame layout** (via the validator, Route A #7).
-3. **`QUERY_IS_SECURE`** — Gap 4 may moot everything else.
+3. **`QUERY_IS_SECURE` (Gap 4) and resumability (Gap 14)** — the two unknowns
+   that may moot everything else. Both are structural; neither is reachable by
+   string search.
 4. **Erase / write / commit** — ⚠ irreversible; document, do not design against
    them until 1–3 are settled.
 
-### For Task 4 (`ilspycmd` on the .NET updater) — 🚧 answered, see *Flash orchestration (.NET)*
+### 🚧 For Task 4 — closed
 
-Three questions Task 3 could not answer. Task 4's verdict on each:
+Task 3 posed three questions here. All are now answered where they belong:
 
-1. **Which control class does the updater instantiate** — `AirohaFotaControl`,
-   `AirohaRelayFotaControl`, or `AirohaBtHidFotaControl`? This decides whether the
-   three images go out as `Dual` commands, as relayed frames, or both (Gap 2).
-   → **Not answerable from the managed layer**, which names no control class at
-   all. What *is* settled: the dongle is a separate `LOCAL` session, and the two
-   headset images are one `DUAL`-recipient session (agent + partner). Gap 2
-   partially resolved; the class choice is Task 5's.
-2. **Is `Dual` commit only ever reached through the relay path?** (Gap 7.)
-   → **Not answerable from the managed layer**, and not from the DLL's RTTI
-   either — every `*FotaControl` variant is `make_shared`'d somewhere. Gap 7
-   open, sharpened.
-3. **Call order and timing** — particularly the wait after commit, since there is
-   no reboot command to key off (finding 2 above).
-   → **Answered.** Commit is `ApplyNewFirmwareEx`; afterwards the host polls
-   nothing and waits on **USB re-enumeration** (`WM_DEVICECHANGE`) plus in-band
-   `STATUS_REBOOT` / `RECONNECT` notifications, with a 40 s user-prompt watchdog.
+1. **Which control class the updater instantiates** (Gap 2) and **whether `Dual`
+   commit is relay-only** (Gap 7) — *On which control class is instantiated*.
+   Neither is answerable from the managed layer; both stay with Task 5.
+2. **Call order and timing**, including the wait after commit — *The flash
+   sequence*.
+3. The **version-read path** the answers rest on — *The version-read path*.
 
 ## Gaps (in progress)
 
@@ -772,22 +825,26 @@ not lost between tasks.
 those numbers stable — append new gaps as 10+, and mark a resolved gap resolved
 in place rather than renumbering around it.**
 
-| # | Gap | What would settle it |
-|---|---|---|
-| 1 | Whether the flash path ever goes through the XML-driven engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | **Narrowed (Task 4).** The XML *is* embedded in `AirohaHidCoreDll.dll`: exactly one `<CommandBook>` holding **60** distinct commands, each a `RequestFormat`/`ResponseFormat` pair over the fields `packet_type`, `race_type`, `packet_len`, `race_id`. The set is dongle / ANC / sidetone / gamechat / TWS / NV / MMI — **zero of the 60 match `fota\|storage\|erase\|program\|commit\|dfu\|partition\|sha256`** (tested directly). So the flash path most likely does *not* go through it — Task 5 to confirm. Note it *does* cover `RACE_WRITE_NV`, so the engine is not read-only. Task 5 should read the XML regardless: it is a vendor-written frame spec with numeric values and is by far the cheapest route to Gap 3 |
-| 2 | Whether the three images are driven as `Dual` commands, relayed frames, or both | **Partially resolved (Task 4)**, see *Flash orchestration (.NET)*: the dongle is its own `LOCAL` session; the headset master + slave are one `DUAL`-recipient session (agent + partner file paths). **Residue:** whether `DUAL` recipient becomes `RACE_FOTA_DUAL_*` opcodes, relay-wrapped frames, or both — Task 5, by following `SetTargetDeviceEx` → `setTargetDeviceRole` |
-| 3 | RACE frame field order, width and offsets; all numeric opcodes | Task 5 — start from the embedded XML (Gap 1) |
-| 4 | Whether `QUERY_IS_SECURE` implies a signed-image gate, and whether the host must satisfy it | Task 5. ⚠ Potentially decides the feasibility verdict. Task 4 adds one weak data point: the managed layer supplies no key, certificate or challenge response — only file paths |
-| 5 | The roles of `initializeSDK`'s two `unsigned short` arguments, and `InitParam`'s members | **Largely resolved (Task 4).** The managed `INIT_PARAM` marshals as `{ushort vid; ushort pid; int conn_dev_type; int target_dev_type; log_cb; result_cb}`, and the DLL's `initializeAirohaSDK(ushort, ushort)` is declared with those two as VID/PID. **Residue:** that the C++ `AirohaSDK::initializeSDK` is the same function is **inferred**, not proven |
-| 6 | What RHO expands to and what triggers it | Not resolvable from this binary; Airoha documentation or a capture. Task 4: the managed layer never mentions it |
-| 7 | Whether `Dual` commit is reachable outside `AirohaRelayFotaControl` | **Still open (Task 4 could not settle it).** The managed layer names no control class, and the DLL's `_Ref_count_obj2<T>` RTTI shows *every* `*FotaControl` variant is `make_shared`'d, so instantiation evidence alone will not decide it. Task 5, structurally |
-| 8 | Value names for `LinkTypeEnum` (no `enum_to_string`) | Task 5. Not `AirohaCmdRecipient` or `AirohaDeviceControlEnum` — Task 4 recovered both from the managed assembly and neither is a link type |
-| 9 | Erase duration, re-enumeration timing after commit, and recovery semantics after a failed write | **Unanswerable without hardware.** Inherited from the mouse doc's equivalent gaps; on this device there is no recovery path at all. ⚠ The vendor's 40 s reconnect watchdog is a UI prompt, **not** a measured re-enumeration bound |
-| 10 | What `AirohaHidCoreDll.dll!setDfuMode` / `SetDfuModeEx` does, and why the updater never calls it | Task 5. The name is the only bootloader-mode-shaped entry point in the whole bridge, and the vendor flashes without it |
-| 11 | Whether `startDataTransfer` sends the agent and partner images as one interleaved session or two sequential ones — the managed layer sees a single 0–100 % progress stream covering both | Task 5, via `AirohaBaseTask::genTaskCmdList()` ordering |
-| 12 | Whether `ApplyNewFirmwareEx`'s `battery_level` argument (hardcoded `20`, also pre-set by `SetBatteryLevelEx`) is a gate the device enforces, or host-side advice | Task 5. `BATTERY_LEVEL_LOW` is a real device response the managed layer handles |
-| 13 | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space and keeps only the tail, so there are ≥2 fields | Task 6 |
-| 14 | What `startResumableEraseProgramFotaV2StorageExt` is, and whether the protocol supports **resuming** an interrupted write. Present as a `-begin`/`-end` log-trace pair in **both** `AirohaHidCoreLib.lib` and `AirohaHidCoreDll.dll` — missed by Task 3 only because its `??_C@` symbols truncate at 31 characters. No method symbol of that name exists, and the managed layer has no resume at all | Task 5. ⚠ Bears directly on the feasibility verdict: a resumable write is the difference between an interrupted flash being recoverable and being terminal, and this device has no other recovery route (Gap 9) |
+**Status** is `open` (untouched), `narrowed` (part settled, residue named) or
+`blocked` (not resolvable by static RE at all). Nothing here is closed. Where a
+gap has a findings section, the section is authoritative and the row is a pointer.
+
+| # | status | Gap | What would settle it |
+|---|---|---|---|
+| 1 | narrowed | Whether the flash path goes through the XML engine (`RaceXmlCommand` / `CommandRunner` / `SlicePack`) rather than `AirohaBaseTask` / `BaseRacePacket` | Task 4 characterised the XML — *The embedded RACE command book*. None of its 60 commands is FOTA or storage, so probably *no*. **Residue:** confirm, and check whether FOTA frames share its envelope |
+| 2 | narrowed | Whether the three images are driven as `Dual` commands, relayed frames, or both | Settled: dongle = own `LOCAL` session, headset master + slave = one `DUAL` session (*Per-PID image selection*). **Residue:** whether `DUAL` becomes `RACE_FOTA_DUAL_*` opcodes or relay-wrapped frames — Task 5, via `SetTargetDeviceEx` → `setTargetDeviceRole` |
+| 3 | open | RACE frame field order, width and offsets; all numeric opcodes | Task 5 — start from the command book, cross-check against the validator |
+| 4 | open | Whether `QUERY_IS_SECURE` implies a signed-image gate, and whether the host must satisfy it | Task 5, **structurally** — it is absent from the DLL's strings. ⚠ May decide the verdict. Task 4 adds one weak data point: the managed layer supplies no key, certificate or challenge response, only file paths |
+| 5 | narrowed | The roles of `initializeSDK`'s two `unsigned short` arguments, and `InitParam`'s members | Both recovered from the managed bridge (*The native call bridge*). **Residue:** that the C++ `AirohaSDK::initializeSDK` is the same function is **inferred** |
+| 6 | blocked | What RHO expands to and what triggers it | Airoha documentation or a capture. The managed layer never mentions it |
+| 7 | open | Whether `Dual` commit is reachable outside `AirohaRelayFotaControl` | Task 5, structurally. Task 4 ruled out two cheap routes — see *On which control class is instantiated* |
+| 8 | open | Value names for `LinkTypeEnum` (no `enum_to_string`) | Task 5. Not `AirohaCmdRecipient` or `AirohaDeviceControlEnum`; Task 4 recovered both and neither is a link type |
+| 9 | blocked | Erase duration, re-enumeration timing after commit, and recovery semantics after a failed write | ⚠ Unanswerable without hardware; no recovery path exists on this device. The vendor's 40 s watchdog is a UI prompt, **not** a measured bound |
+| 10 | open | What `setDfuMode` / `SetDfuModeEx` does, and why the updater never calls it | Task 5. The only bootloader-mode-shaped entry point in the whole bridge, and the vendor flashes without it |
+| 11 | open | Whether the agent and partner images go out interleaved or sequentially — the managed layer sees one 0–100 % stream for both | Task 5, via `AirohaBaseTask::genTaskCmdList()` ordering |
+| 12 | open | Whether `ApplyNewFirmwareEx`'s `battery_level` (hardcoded `20`) is a gate the device enforces or host-side advice | Task 5. `BATTERY_LEVEL_LOW` is a real device response the managed layer handles |
+| 13 | open | The field layout of `Result.extra3` for `QUERY_DUAL_FOTA_INFO` — the host splits the headset version on its first space, so there are ≥2 fields | Task 6 |
+| 14 | open | Whether the protocol supports **resuming** an interrupted write | Task 5 — *A resumable write may exist*. ⚠ May decide the verdict; resolve alongside Gap 4, not after it |
 
 ## Reproducing the extraction (confidence: confirmed — method)
 
