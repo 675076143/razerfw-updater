@@ -619,24 +619,42 @@ Remaining static reading is "hours, not weeks" and is explicitly *not* what the
 decision turns on. **Constraint 7 stands and this cycle does not touch it** — the
 verdict is an *input* to that maintainer decision, not the decision.
 
-Two downstream specs, neither started, in order:
+Two downstream specs, in order:
 
-1. **Transport parameterisation + RACE framing.** `transport/usbfs.py` already
-   does `SET_REPORT`/`GET_REPORT` and is hardware-validated, but on fixed values
-   (Feature type, report id `0x00`, 90 bytes); RACE needs Output type, report id
-   `0x06`, 62 bytes. Plus the frame builder, the 59-byte chunker, the
-   `GET_REPORT` poll loop and a sliding window of 4. That alone makes the
-   document's **read-only ladder** runnable, which would settle the version-scheme
-   question (`docs/known-issues.md`) and *could* confirm the frame and geometry on
-   real silicon without writing anything. ⚠ **Only rung 1 (`0x1C07`, the version
-   read) is known-good on its own.** The vendor never sends the geometry inquiry
-   (`0x1C00`) or the rungs after it without opening a session with `0x1C08` first,
-   and whether the device answers them unprefixed is **unknown**. A rejection
-   there is not a bug to route around: `0x1C08` **writes device state** by an
-   unknown amount (Gap 31) and sits two steps before the erase, so adding it means
-   deciding that changing device state is acceptable — which is a maintainer
-   decision, not a debugging step. ⚠ **Gated on the verdict**, and on the
-   maintainer's decision that it is worth building at all.
+1. **Transport + RACE framing (rung 1 only) — implemented 2026-08-09, code
+   complete, hardware run still pending.** Spec
+   `docs/superpowers/specs/2026-08-09-airoha-race-transport-design.md` (Part-A
+   reviewed and patched), plan
+   `docs/superpowers/plans/2026-08-09-airoha-race-transport.md`. Shipped:
+   `transport/race_frame.py` (pure frame/report build+parse, **hard `0x1C07`-only
+   allowlist**, golden vector pinned against the RE), `transport/race.py`
+   (`RaceTransport` over the `HIDIOCSOUTPUT`/`HIDIOCGINPUT` ioctls — **no `write()`
+   fallback**, opcode re-checked on send, first send gated on *no interrupt OUT
+   endpoint* and *report ID `0x06` declared as Output* for Gap 34, `GET_REPORT`
+   poll with a 2 s deadline), and `drivers/race_probe.py` (the read-only probe;
+   **not** a `KrakenDriver` method, so the Task-1 pin is untouched). 32 new tests;
+   suite 916 green. ⚠ **Deliberately minimal**: no chunker, no sliding window, and
+   the allowlist means the shipped code *cannot* build anything but `0x1C07`.
+   ⚠ **Transport correction worth keeping:** on Linux `HIDIOCSOUTPUT` and `write()`
+   are the **same** kernel path and only fall back to a control `SET_REPORT` when
+   the interface has no interrupt OUT endpoint — the earlier assumption that the
+   ioctl *is* `SET_REPORT` was wrong. The headset's HID interface `:1.5` (hidraw2)
+   declares only an interrupt **IN** endpoint (`0x84`), verified live, so the
+   kernel does issue the vendor's `SET_REPORT`; the transport enforces that as a
+   gate rather than trusting it. usbfs (approach B) remains the only faithful path
+   for any Airoha HID interface that *does* carry an interrupt OUT endpoint.
+   ⚠ **The rung-1 hardware run has NOT happened**: the BlackShark's hidraw node is
+   root-only here and no non-interactive `sudo` was available to the agent. The
+   probe runs clean up to the node open (detection finds `1532:0576` at
+   `/dev/hidraw2` and refuses cleanly on EACCES, sending nothing). To finish:
+   `sudo .venv/bin/python -m razerfw.drivers.race_probe`. Only `0x1C07` is ever
+   sent; a rejection/timeout is terminal — **never** escalate to `0x1C08`.
+   ⚠ **Only rung 1 (`0x1C07`) is known-good on its own.** The vendor never sends
+   the geometry inquiry (`0x1C00`) or the rungs after it without opening a session
+   with `0x1C08` first, and whether the device answers them unprefixed is
+   **unknown**. `0x1C08` **writes device state** (Gap 31) and sits two steps before
+   the erase, so adding it is a maintainer decision, not a debugging step. Rungs
+   2–4 and the chunker/window are the next spec. ⚠ **Gated on the verdict.**
 2. **Multi-image support in `core/payload.py` and the flasher, then the Airoha
    driver's flash methods, then the constraint-7 flash decision.** This is the
    flasher, and it is what constraint 7 is about.
