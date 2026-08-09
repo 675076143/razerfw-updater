@@ -260,6 +260,136 @@ def test_refuses_an_untested_entry_without_the_opt_in(tmp_path):
         run_recover(**kwargs)
 
 
+# --- The family gate ---
+#
+# `recover` used to have none, and that was a real hole rather than a
+# theoretical one: `_bootloader_entry_stub` deliberately hands `open_driver`
+# the *ornata* entry (a bootloader cannot name itself until it has been
+# opened and asked), and nothing afterwards checked that the device the
+# identify reply named belongs to that family. Since the Ornata and the
+# DeathAdder receiver share bootloader PID 1532:110e, a stranded mouse
+# receiver -- driver `standard`, no `enter_bootloader`, no reversed flash
+# protocol -- got a full erase-and-rewrite driven by the keyboard's DFU
+# commands. `check` prints the `recover` command for any stranded device, so
+# it was a guided path, not an obscure one.
+
+STANDARD_YAML = """
+schema_version: 1
+devices:
+  - name: "Razer Ornata V3 X"
+    usb_id: "1532:02a2"
+    driver: ornata
+    trust: maintainer-verified
+    transaction_id: "0xff"
+    firmware: []
+  - name: "Razer DeathAdder V2 X HyperSpeed"
+    usb_id: "1532:009c"
+    driver: standard
+    trust: maintainer-verified
+    transaction_id: "0x1f"
+    firmware:
+      - version: "1.02.00"
+        url: "https://example.invalid/u.exe"
+        sha256: "{exe}"
+        blobs:
+          - role: receiver
+            sha256: "{img}"
+            source: resource
+            transport: usb
+            encoding: intel_hex_lines
+            line_key: "DockFWLine"
+            count_key: "DockFWLineNum"
+            start_address: "0x00010000"
+"""
+
+
+def _standard_family_harness(tmp_path, **overrides):
+    """A bootloader that identifies as the `standard`-driver mouse receiver.
+
+    Everything else is set to *pass*: the entry is `maintainer-verified` so the
+    trust gate cannot be what refuses, and its single blob is a well-formed USB
+    Intel-HEX image whose hash matches, so `select_usb_blob` and the
+    constraint-3 checksum cannot be what refuses either. Only the family gate
+    is left.
+    """
+    kwargs, driver, calls = harness(
+        tmp_path, driver=FakeDriver(reported_pid=0x009C), **overrides
+    )
+    kwargs["index"] = index_for(tmp_path, STANDARD_YAML)
+    return kwargs, driver, calls
+
+
+def test_refuses_a_family_with_no_flash_protocol(tmp_path):
+    kwargs, driver, calls = _standard_family_harness(tmp_path)
+
+    with pytest.raises(RecoverError, match="no flash protocol") as excinfo:
+        run_recover(**kwargs)
+
+    assert "'standard'" in str(excinfo.value)
+    # Nothing was written and the daemon was never touched: the gate sits
+    # ahead of both.
+    assert driver.memory == {}
+    assert not driver.exited
+    assert calls == {"stopped": 0, "started": 0}
+
+
+def test_the_family_gate_is_not_relaxed_by_allow_untested_or_confirm(tmp_path):
+    """The one property that matters. `--allow-untested --confirm-flash` is the
+    most permissive invocation `recover` has, and it must still refuse: this is
+    a structural gate, not a trust tier."""
+    kwargs, driver, _calls = _standard_family_harness(
+        tmp_path, allow_untested=True, confirm=True
+    )
+
+    with pytest.raises(RecoverError, match="no flash protocol"):
+        run_recover(**kwargs)
+
+    assert driver.memory == {}
+
+
+def test_the_family_gate_precedes_the_trust_gate(tmp_path):
+    """An `untested` entry of an unsupported family must hear the honest
+    reason, not "re-run with --allow-untested" -- which would send someone
+    holding a stranded device chasing a flag that cannot help them."""
+    yaml = STANDARD_YAML.replace(
+        'usb_id: "1532:009c"\n    driver: standard\n    trust: maintainer-verified',
+        'usb_id: "1532:009c"\n    driver: standard\n    trust: untested',
+    )
+    kwargs, _driver, _calls = _standard_family_harness(tmp_path, allow_untested=False)
+    kwargs["index"] = index_for(tmp_path, yaml)
+
+    with pytest.raises(RecoverError) as excinfo:
+        run_recover(**kwargs)
+
+    assert "no flash protocol" in str(excinfo.value)
+    assert "--allow-untested" not in str(excinfo.value)
+
+
+def test_the_family_refusal_blames_razerfw_rather_than_the_operator(tmp_path):
+    """This message is read by someone whose device is stuck. It has to say
+    plainly that there is nothing to retry and nothing they did wrong, rather
+    than reading like a usage error."""
+    kwargs, _driver, _calls = _standard_family_harness(tmp_path)
+
+    with pytest.raises(RecoverError) as excinfo:
+        run_recover(**kwargs)
+
+    message = str(excinfo.value)
+    assert "not done anything wrong" in message
+    assert "nothing to retry" in message
+    assert "no flag changes this" in message
+    # The accepted cost, stated rather than hidden.
+    assert "no recovery path" in message
+
+
+def test_the_supported_family_still_flashes(tmp_path):
+    """The gate must not have closed the path it exists to protect."""
+    kwargs, driver, _calls = harness(tmp_path)
+    result = run_recover(**kwargs)
+    assert result.flashed
+    assert driver.image() == IMAGE
+
+
 def test_refuses_when_the_extracted_image_does_not_match_the_index(tmp_path):
     """Constraint 3, re-checked immediately before the write rather than trusting
     the fetch layer's earlier check. No flag bypasses this."""

@@ -932,6 +932,11 @@ bootloader -- `razerfw check` flags such a device and prints the
 command. It has been proven against a healthy bootloader, but
 recovery from a genuinely failed flash has never been exercised, so
 this is a real attempt at a rescue and not a guaranteed one.
+
+Only for device families razerfw has a flash protocol for, which
+today means keyboards. Bootloader PIDs are shared across families, so
+`check` cannot tell in advance; recover asks the bootloader which
+device it is and refuses if the answer is a family it cannot drive.
 """,
     )
     recover_parser.add_argument("selector", nargs="?", help=f"device to target: {SELECTOR_FORMS}")
