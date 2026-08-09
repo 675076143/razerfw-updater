@@ -1151,6 +1151,37 @@ a licence to build large frames — the transmit granule is the 59-byte HID
 payload above, and the flash write granule is the 256-byte page. The caution in
 *Two numbers that are not a frame spec* stands for this number.
 
+### Which Linux interface carries report ID `0x06` — Gap 34 (confidence: mixed — labelled per item)
+
+Added 2026-08-09 while building the RACE transport
+(`docs/superpowers/specs/2026-08-09-airoha-race-transport-design.md`). Two of the
+three facts Gap 34 needs are now settled read-only, from the **live headset**
+(`1532:0576`, USB-cable mode) via sysfs — no session, no risk:
+
+- **Interface, confirmed (observed).** The device is a composite: interfaces 0–4
+  are USB Audio Class; **interface `:1.5` is the sole HID interface** (class `03`),
+  bound by `usbhid`, exposed as **`/dev/hidraw2`** (the number moves on
+  re-enumeration). There is exactly one HID node, so there is nothing to choose
+  between — the vendor's SetupAPI + `HidP_GetCaps` search has a trivial answer
+  here. `detect_devices()` returns this node.
+- **Endpoints, confirmed (observed) — and load-bearing.** Interface `:1.5`
+  declares **one** endpoint: `0x84`, **interrupt IN**. There is **no interrupt OUT
+  endpoint**. This is why the vendor's `SET_REPORT(Output)` is reproducible over
+  hidraw at all: on Linux the `HIDIOCSOUTPUT` ioctl (and a plain `write()`) tries
+  the interrupt OUT endpoint first and falls back to a **control `SET_REPORT`**
+  only when there is none — so on this interface the kernel issues the vendor's
+  transfer. On an interface that *did* carry an interrupt OUT endpoint, hidraw
+  could not reproduce it and usbfs would be required. The transport enforces this
+  as a pre-send gate rather than assuming it.
+- **The report-ID `0x06` declaration itself, still open (blocked on privilege).**
+  Confirming that the descriptor declares report ID `0x06` as a 62-byte Output
+  report needs the report descriptor, which is **root-only** on this host
+  (`/sys/.../report_descriptor` unreadable as user; `HIDIOCGRDESC` needs the
+  open fd). `RaceTransport` reads it via `HIDIOCGRDESC` and refuses to send unless
+  ID `0x06` is declared Output — so the check *runs* at rung-1 time, but no
+  agent has had the privilege to execute it yet. The dongle (`1532:0577`) was not
+  connected, so its interface/endpoint shape is unread.
+
 ### The relay wrapper
 
 When the packet's recipient field selects one of the two relay values, the
@@ -1556,9 +1587,19 @@ components — they are different fields, and `check`'s `1.0` is not a firmware
 version in the sense the updater means. Either way the step is a **read**: no
 session is opened, no erase, no write, nothing is modified.
 
-🚧 **razerfw cannot do this today** (**confirmed**, from the tree at this commit).
-`KrakenDriver` overrides `read_version` and nothing else, and razerfw has no RACE
-framing anywhere: no frame builder, no opcode table, no `0x06` report path.
+🚧 **Superseded 2026-08-09 — razerfw can now build and send this, but has not yet
+run it.** The claim below was true at the RE's commit; it is not now. The RACE
+transport spec shipped `transport/race_frame.py` (the `0x1C07` frame, allowlisted),
+`transport/race.py` (`RaceTransport` over `HIDIOCSOUTPUT`/`HIDIOCGINPUT`) and
+`drivers/race_probe.py` (the exact two-role read above). **What has not happened is
+the round trip itself:** the headset's hidraw node is root-only on this host and no
+non-interactive `sudo` was available, so **Gaps 24 and 25 have not moved** — the
+version scheme is still unread and `0x0030`-vs-`0x1C07` is still undetermined. The
+one command that settles it: `sudo .venv/bin/python -m razerfw.drivers.race_probe`.
+
+*Original note, for the record:* `KrakenDriver` overrides `read_version` and
+nothing else, and razerfw had no RACE framing anywhere — no frame builder, no
+opcode table, no `0x06` report path.
 
 ⚠ **The control-transfer plumbing, however, already exists — do not reuse it
 naively.** `src/razerfw/transport/usbfs.py` implements exactly the
@@ -2804,8 +2845,8 @@ authoritative and the row is a pointer.
 | 21 | open | The meaning of the `packet_type` `0x10` bit, of the storage-type byte echoed from the inquiry reply, and of the relay wrapper's two address bytes | Three small semantic unknowns that do not block an implementation — the values are all either constant or echoed — but that nothing in the library names |
 | 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | *Caveat:* only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
 | 23 | open | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | ⚠ The vendor demonstrably uses the control-transfer path (`HidD_SetOutputReport` / `HidD_GetInputReport`). A Linux `write()` to hidraw takes the interrupt path when one exists, which is **not** the same transfer. Needs hardware |
-| 24 | open | How many components this device's `0x1C07` version string actually has, and whether it carries the `v` prefix the host strips | The host accepts 2–4 dot-separated integers and normalises to ≤3, so the *vocabulary* is pinned but the *instance* is not. Settled by the read-only `0x1C07` probe in *What would settle it, exactly* |
-| 25 | open | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same underlying field | **Undetermined and unanswerable statically** — the vendor's updater never reads `0x0030`, so nothing relates them. Settled only by a live Airoha version read, which needs the RACE transport from the next spec. *The verdict on EEPROM `0x0030`* |
+| 24 | open — probe shipped, **unrun** | How many components this device's `0x1C07` version string actually has, and whether it carries the `v` prefix the host strips | The host accepts 2–4 dot-separated integers and normalises to ≤3, so the *vocabulary* is pinned but the *instance* is not. The read-only `0x1C07` probe now exists (`drivers/race_probe.py`) but has not been run — the node is root-only. *What would settle it, exactly* |
+| 25 | open — probe shipped, **unrun** | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same underlying field | **Undetermined and unanswerable statically** — the vendor's updater never reads `0x0030`, so nothing relates them. The RACE transport that would settle it now exists (rung-1 probe) but the live read is **unrun** (root-only node, no non-interactive sudo). *The verdict on EEPROM `0x0030`* |
 | 26 | open | What `RACE_READ_NVDM_VERSION` (`0x0A0C`, `nv_id 0x1001`) actually returns | The updater raises it as `CHIP_SETTING` (9001) and uses it only as a readiness signal, never reading the payload. A second version-shaped field whose content and relation to `0x1C07` are both unread |
 | 27 | **resolved** — residue named | ⚠ **The whole `DUAL` session — the headset's.** `startDualFotaExt`'s task order, plus the `Dual` reply layouts | **Order confirmed**: 17 constructions, 17 `addTask` calls, slots matching one-to-one in a **non-monotonic** sequence. Task 1 is dongle-conditional, so the headset session is 16. **Residue: the `Dual` replies are unread** (Gap 16) |
 | 28 | open | ⚠ **The read-back command's layout.** `RACE_STORAGE_PAGE_READ` (`0x0403`) / `RaceReadPage` / `ReadDumpDataTask` were never disassembled | **The only host-side verification the protocol offers** (*Verify*), and the vendor never uses it. Reading those two objects is cheap and static, and it turns "the device says it passed" into "we checked" |
@@ -2814,7 +2855,7 @@ authoritative and the row is a pointer.
 | 31 | narrowed | What `0x1C08` and `0x1C06` actually **change on the device**, and whether a read-only probe prefix can be abandoned safely | **The static half is read:** `QueryFotaStartInfoTask` and its `Dual` twin build `0x1C08` **before** the inquiry — the vendor never inquires without opening. **Residue: the device-side effect** |
 | 32 | **resolved** | `LEAGetLinkTypeTask` — **the first task in the session order emits no command in the opcode book** | It emits **`RACE_DONGLE_GET_LINK_TYPE`, `0x2CB3`**, `packet_type 0x05`, header-only — an **XML-engine** command, hence its absence from the book and the correction to Gap 1. Dongle-only. *Stage A* step 6 |
 | 33 | open | ⚠ **Abort semantics.** `CancelTask`'s request payload is unread; `RaceStop`/`RaceStopInd` are *inferred* device-initiated. Whether `0x1C03` leaves a mid-session device usable is unknown | The closest thing to a stop lever a flasher would have, and the one FOTA command whose payload nobody read. Static for the payload; the *effect* needs hardware (Gap 9) |
-| 34 | open | Which HID **interface or collection** on `1532:0576` / `1532:0577` carries report ID `0x06` | The vendor finds it through SetupAPI + `HidP_GetCaps`, which has no Linux analogue. Settled by reading the report descriptors of the live device — **read-only, no session, no risk** |
+| 34 | **narrowed** | Which HID **interface or collection** on `1532:0576` / `1532:0577` carries report ID `0x06` | **Interface + endpoints settled read-only on the live headset** (*Which Linux interface carries report ID `0x06`*): sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**, **no interrupt OUT** (why hidraw can issue the vendor's `SET_REPORT`). **Residue:** the report descriptor's ID-`0x06`-as-Output declaration is root-only here and unread; `RaceTransport` gates on it at rung-1 time but no privileged run has occurred. Dongle unread |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 
