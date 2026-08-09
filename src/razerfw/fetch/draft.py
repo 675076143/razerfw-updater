@@ -21,6 +21,7 @@ image against it.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, replace
 
 from razerfw.core.version import Version
@@ -72,6 +73,43 @@ class FamilyInfo:
 class DraftResult:
     blobs: tuple[Blob, ...]
     version: Version
+
+
+#: The inverse of the `Dev{n}FWLine` key `draft_blobs` emits below. Anchored at
+#: both ends so `Dev2FWLineNum` cannot be read as the line family itself.
+_LINE_KEY = re.compile(r"Dev(\d+)FWLine\Z")
+
+
+def device_index_for_line_key(line_key: str | None) -> int | None:
+    """The `N` in a `Dev<N>FWLine` family, or None if the key is not one.
+
+    The forward direction of this binding is `draft_blobs`' `f"Dev{n}FWLine"`,
+    where `n` is the index whose `PID{n}` matched the connected device. Read
+    back, it is the only thing in an index entry that says *which device in a
+    multi-device updater an image belongs to* -- and `line_key` is
+    contributor-supplied, so without checking it back against `PID{n}` an entry
+    can name one device and pin another's firmware. See
+    `index/verify.py::_names_another_device`.
+
+    Returns None for every other key shape (`DockFWLine`, sector families, raw
+    keys). That is not a failure: those updaters carry one device's image and
+    have no index to cross-check against.
+    """
+    if line_key is None:
+        return None
+    found = _LINE_KEY.fullmatch(line_key)
+    return int(found.group(1)) if found else None
+
+
+def declared_pid(resources: dict[str, object], index: int) -> str | None:
+    """`PID<index>` as the updater declares it, or None if absent or not a string.
+
+    Same access `parse_family` makes when it selects an image, kept here so the
+    two never drift: the value that authorises a draft must be the value that
+    later re-checks it.
+    """
+    pid = resources.get(f"PID{index}")
+    return pid if isinstance(pid, str) else None
 
 
 def _as_int(value: object) -> int | None:

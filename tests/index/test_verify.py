@@ -16,8 +16,10 @@ from http.client import IncompleteRead
 import pytest
 
 from razerfw.core.version import Version
+from razerfw.fetch import assemble as assemble_module
 from razerfw.fetch import extract as extract_module
 from razerfw.fetch.cache import CacheError
+from razerfw.fetch.dotnet_resources import read_resources
 from razerfw.fetch.errors import ExtractError
 from razerfw.index.schema import (
     Blob,
@@ -35,7 +37,7 @@ from razerfw.index.verify import (
     verify_network_entry,
     verify_release_from_roots,
 )
-from tests.fetch.test_assemble import EOF_RECORD, write_resources
+from tests.fetch.test_assemble import EOF_RECORD, hex_record, write_resources
 
 #: Valid `.resources` magic followed by a `skipBytes` that runs off the end of
 #: the file. The reader gets past the magic check and then blows up in
@@ -472,6 +474,136 @@ def test_a_blob_the_index_describes_incompletely_is_unrebuildable(tmp_path):
     assert findings[0].kind is FindingKind.UNREBUILDABLE
 
 
+# --- which device's image is this? ------------------------------------------
+#
+# A two-device CustomerFWU2Point5 table: PID1/Dev1FWLine* belong to one product,
+# PID2/Dev2FWLine* to another. Everything an entry says about *which* family to
+# rebuild is contributor-supplied, so this is where an entry gets caught naming
+# one device and pinning another's firmware.
+
+DEV1_IMAGE_RECORDS = {"Dev1FWLineNum": 2,
+                      "Dev1FWLine0": hex_record(0x2000, b"\x11" * 4),
+                      "Dev1FWLine1": EOF_RECORD}
+DEV2_IMAGE_RECORDS = {"Dev2FWLineNum": 2,
+                      "Dev2FWLine0": hex_record(0x2000, b"\x22" * 4),
+                      "Dev2FWLine1": EOF_RECORD}
+
+
+def two_device_updater(tmp_path):
+    """The real Ornata shape: PID1=0294, PID2=02A2, one line family each."""
+    write_resources(tmp_path / "DeviceUpdater.resources",
+                    {"DeviceNum": 2, "PID1": "0294", "PID2": "02A2",
+                     **DEV1_IMAGE_RECORDS, **DEV2_IMAGE_RECORDS})
+
+
+def dev_blob(index, sha256):
+    return Blob(
+        role="keyboard", sha256=sha256, source=BlobSource.RESOURCE,
+        transport=BlobTransport.USB, encoding=BlobEncoding.INTEL_HEX_LINES,
+        start_address=0x2000,
+        line_key=f"Dev{index}FWLine", count_key=f"Dev{index}FWLineNum",
+    )
+
+
+def entry_for(usb_id, *releases):
+    return IndexEntry(
+        name="Razer Test", usb_id=usb_id, driver="standard",
+        trust=Trust.UNTESTED, bootloader_usb_id=None, notes="",
+        firmware=tuple(releases), transaction_id=0x1F,
+    )
+
+
+def test_an_entry_pinning_a_sibling_devices_image_is_a_mismatch(tmp_path):
+    """The one attack every other check in the pipeline waves through.
+
+    `line_key` and `sha256` come from the same contributor, so an entry for
+    02A2 that points at device 1's family and pins *that* image's honest hash
+    rebuilds perfectly -- the hash really is the hash of those bytes, so the
+    rebuild check, `fetch_verified_image`'s constraint-3 check and the family
+    gate all agree. Only the updater's own `PID<N>` declaration can say the
+    image belongs to a different product.
+    """
+    two_device_updater(tmp_path)
+    stolen = hashlib.sha256(
+        assemble_module.assemble(
+            read_resources(tmp_path / "DeviceUpdater.resources"),
+            dev_blob(1, "00" * 32),
+        )
+    ).hexdigest()
+
+    rel = release(blobs=(dev_blob(1, stolen),))
+    findings = verify_release_from_roots(entry_for("1532:02a2", rel), rel,
+                                         roots=[tmp_path])
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.MISMATCH
+    assert "PID1=0294" in findings[0].message
+    assert "another device's firmware image" in findings[0].message
+
+
+def test_the_matching_device_index_verifies_clean(tmp_path):
+    """The other half: the entry for 02A2 using device 2's family is correct
+    and must not be caught by the cross-check."""
+    two_device_updater(tmp_path)
+    honest = hashlib.sha256(
+        assemble_module.assemble(
+            read_resources(tmp_path / "DeviceUpdater.resources"),
+            dev_blob(2, "00" * 32),
+        )
+    ).hexdigest()
+    rel = release(blobs=(dev_blob(2, honest),))
+    assert verify_release_from_roots(entry_for("1532:02a2", rel), rel,
+                                     roots=[tmp_path]) == []
+
+
+def test_a_line_family_with_no_declared_pid_cannot_be_confirmed(tmp_path):
+    """A `Dev<N>` key in a table declaring no `PID<N>`: the binding the check
+    rests on is absent, so ownership is unverifiable. Unverifiable is not
+    verified -- passing here would be the whole check opted out of by an
+    updater that happens to omit one key."""
+    write_resources(tmp_path / "DeviceUpdater.resources", DEV1_IMAGE_RECORDS)
+    image = assemble_module.assemble(
+        read_resources(tmp_path / "DeviceUpdater.resources"), dev_blob(1, "00" * 32))
+    rel = release(blobs=(dev_blob(1, hashlib.sha256(image).hexdigest()),))
+    findings = verify_release_from_roots(entry_for("1532:02a2", rel), rel,
+                                         roots=[tmp_path])
+    assert len(findings) == 1
+    assert findings[0].kind is FindingKind.UNREBUILDABLE
+    assert "declares no PID1" in findings[0].message
+
+
+@pytest.mark.parametrize("line_key,count_key", [
+    ("DockFWLine", "DockFWLineNum"),   # the shipped DeathAdder receiver's shape
+    ("FWLine", "FWLineNum"),
+    ("Dev1FWLineExtra", "Dev1FWLineNum"),
+])
+def test_a_line_family_with_no_device_index_is_left_alone(tmp_path, line_key, count_key):
+    """Single-device updaters have no sibling to confuse and no `PID<N>` table
+    to check against. They must pass through, not become findings."""
+    write_resources(tmp_path / "DeviceUpdater.resources", {
+        count_key: 2, f"{line_key}0": hex_record(0x2000, b"\x33" * 4),
+        f"{line_key}1": EOF_RECORD})
+    blob = Blob(role="receiver", sha256="00" * 32, source=BlobSource.RESOURCE,
+                encoding=BlobEncoding.INTEL_HEX_LINES, start_address=0x2000,
+                line_key=line_key, count_key=count_key)
+    image = assemble_module.assemble(
+        read_resources(tmp_path / "DeviceUpdater.resources"), blob)
+    rel = release(blobs=(replace(blob, sha256=hashlib.sha256(image).hexdigest()),))
+    assert verify_release_from_roots(entry_for("1532:009c", rel), rel,
+                                     roots=[tmp_path]) == []
+
+
+def test_a_non_intel_hex_blob_is_never_pid_checked(tmp_path):
+    """`Dev<N>` indexing is a property of the Intel-HEX line families only.
+    Sector and raw blobs carry no device index and must not be gated on one."""
+    image = b"firmware bytes, verbatim"
+    write_resources(tmp_path / "DeviceUpdater.resources",
+                    {"DevXFWData": image, "PID1": "0294"})
+    blob = raw_blob(hashlib.sha256(image).hexdigest())
+    rel = release(blobs=(blob,))
+    assert verify_release_from_roots(entry_for("1532:02a2", rel), rel,
+                                     roots=[tmp_path]) == []
+
+
 def test_release_blob_verify_ignores_sfx_blobs(tmp_path):
     """SFX blobs are plain file-hash checks that `verify_blob` makes at
     extraction time; there is nothing to rebuild and nothing to report."""
@@ -539,9 +671,12 @@ def test_changed_entries_ignores_a_removal():
 
 
 def test_findings_can_be_deduplicated_and_sorted():
-    """CI does both, so both are pinned by calling them rather than by saying
-    so in a docstring: `sorted()` on a frozen dataclass without `order=True`
-    raises `TypeError`, and nothing here would have noticed."""
+    """Pinned by calling them, not by asserting in prose that they work.
+
+    No consumer sorts or de-duplicates a batch today -- `_verify_exit_code`
+    branches on `kind` alone. This is about `Finding` being safe to use that
+    way, since `sorted()` on a frozen dataclass that only defines `==` raises
+    `TypeError` and nothing else here would notice."""
     one = Finding("1532:aaaa", "x", FindingKind.MISMATCH)
     same = Finding("1532:aaaa", "x", FindingKind.MISMATCH)
     other = Finding("1532:0009", "y", FindingKind.UNAVAILABLE)

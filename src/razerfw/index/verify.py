@@ -30,15 +30,23 @@ from pathlib import Path
 from razerfw.fetch.assemble import (
     AssembleError,
     ambiguous_resources_message,
-    assemble_from_file,
+    assemble,
     find_resources_files,
     required_keys,
 )
 from razerfw.fetch.cache import CacheError
+from razerfw.fetch.dotnet_resources import ResourceError, read_resources
 from razerfw.fetch.download import _default_opener, download_firmware
+from razerfw.fetch.draft import declared_pid, device_index_for_line_key
 from razerfw.fetch.errors import ChecksumMismatch, FetchError
 from razerfw.fetch.extract import _default_runner, unpack_updater
-from razerfw.index.schema import Blob, BlobSource, FirmwareRelease, IndexEntry
+from razerfw.index.schema import (
+    Blob,
+    BlobEncoding,
+    BlobSource,
+    FirmwareRelease,
+    IndexEntry,
+)
 
 __all__ = [
     "Finding",
@@ -91,14 +99,23 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 class FindingKind(StrEnum):
     """What sort of problem a `Finding` records.
 
-    Consumers must branch on this rather than on the message text. There are
-    three of them now -- the oracle, `razerfw index verify`, and the PR CI job
-    -- and CI's mapping in particular ("a CDN blip is not the contributor's
-    fault") fails *silently* if it matches substrings and the wording later
-    drifts, unlike the oracle's, which fails loudly.
+    Two consumers branch on this today, and neither can be allowed to depend on
+    the message text:
 
-    A `StrEnum` rather than a plain `Enum` only because `Finding` is orderable
-    and a plain `Enum` member cannot be compared with `<`.
+    - `cli/main.py::_verify_exit_code` exits non-zero for every kind *except*
+      `NOT_CHECKED`, which is what makes "nothing was examined" different from
+      "examined and fine". Get that mapping wrong and `index verify` reports
+      success on a run that checked nothing.
+    - the shipped-hash oracle skips on `NOT_CHECKED` and asserts on everything
+      else.
+
+    `cli/main.py` also prints `kind.value` verbatim so a CI job can grep a
+    stable token, which makes these strings part of the module's contract:
+    renaming one silently changes what downstream greps match.
+
+    A `StrEnum` rather than a plain `Enum` so `Finding`'s `order=True` works --
+    a plain `Enum` member cannot be compared with `<`, which `sorted()` reaches
+    for as soon as two Findings tie on `usb_id` and `message`.
     """
 
     #: A pinned digest does not describe reality: the rebuilt image's hash, or
@@ -128,8 +145,10 @@ class FindingKind(StrEnum):
 class Finding:
     """One thing wrong with one index entry. Never raised, always collected.
 
-    Ordered as well as frozen because CI de-duplicates and sorts these, and
-    `sorted()` on a frozen dataclass without `order=True` raises `TypeError`.
+    Frozen so it is hashable, and ordered so a caller can sort or de-duplicate
+    a batch without discovering that `sorted()` raises `TypeError` on a frozen
+    dataclass that only defines `==`. No consumer sorts them today; this is
+    about the type being safe to use that way, not a claim that anything does.
     `kind` carries no default on purpose: a Finding whose category nobody
     considered is how an ambiguity refusal came to be reported as a skip.
     """
@@ -174,6 +193,65 @@ def verify_release_from_roots(
     return findings
 
 
+def _names_another_device(
+    entry: IndexEntry, blob: Blob, resources: dict[str, object], source: Path
+) -> Finding | None:
+    """Refuse an entry that pins a *sibling device's* image from the same updater.
+
+    Everything else here checks that the bytes are what the index says. This
+    checks that they are the bytes of the **right device**, which nothing else
+    in the pipeline does:
+
+    - `line_key`/`count_key` and `sha256` all come from the same contributor,
+      so an entry for `1532:02a2` that points `line_key` at `Dev1FWLine` and
+      pins *that* image's honest hash reproduces perfectly. Every hash check
+      downstream agrees, because the hash is genuinely the hash of those bytes.
+    - `select_usb_blob` then sees one USB blob with a load address, the family
+      gate passes (the driver really is this entry's driver), and
+      `fetch_verified_image`'s constraint-3 check passes for the same reason.
+
+    The only thing left between a wrong-device image and a flash would be a
+    human noticing `Dev1` against `Dev2` in a diff -- and the contribution flow
+    invites editing exactly those lines, since the drafter emits `role: device`
+    for a reviewer to rename.
+
+    The updater declares the binding itself: image family `Dev<N>FWLine`
+    belongs to the device whose product id is `PID<N>`. So the entry's own
+    `usb_id` can be checked against the table rather than trusted. Blobs with
+    no `Dev<N>` shape -- `DockFWLine`, sector families, raw keys, SFX paths --
+    are single-device updaters with nothing to cross-check, and pass through.
+    """
+    index = device_index_for_line_key(blob.line_key)
+    if blob.encoding is not BlobEncoding.INTEL_HEX_LINES or index is None:
+        return None
+
+    product = entry.usb_id.split(":")[-1]
+    pid = declared_pid(resources, index)
+    if pid is None:
+        # A `Dev<N>` key in a table that declares no `PID<N>`: the binding this
+        # check depends on is absent, so ownership cannot be established. Not a
+        # pass -- unverifiable is not verified.
+        return Finding(
+            entry.usb_id,
+            f"blob {blob.role!r}: line_key {blob.line_key!r} names device "
+            f"{index} of this updater, but {source.name} declares no PID{index} "
+            "to check that against, so which device this image belongs to "
+            "cannot be established",
+            FindingKind.UNREBUILDABLE,
+        )
+    if pid.lower() != product.lower():
+        return Finding(
+            entry.usb_id,
+            f"blob {blob.role!r}: line_key {blob.line_key!r} names device "
+            f"{index} of this updater, which declares PID{index}={pid}, but "
+            f"this entry is for {entry.usb_id}. The entry would pin another "
+            f"device's firmware image; use the Dev<N>FWLine family whose "
+            f"PID<N> is {product}",
+            FindingKind.MISMATCH,
+        )
+    return None
+
+
 def _verify_blob_from_roots(
     entry: IndexEntry, blob: Blob, roots: Sequence[Path]
 ) -> Finding | None:
@@ -211,7 +289,20 @@ def _verify_blob_from_roots(
 
     source = matches[0]
     try:
-        image = assemble_from_file(source, blob)
+        resources = read_resources(source)
+    except (ResourceError, OSError) as exc:
+        return Finding(
+            entry.usb_id,
+            f"blob {blob.role!r}: could not be rebuilt from {source}: {exc}",
+            FindingKind.UNREBUILDABLE,
+        )
+
+    wrong_device = _names_another_device(entry, blob, resources, source)
+    if wrong_device is not None:
+        return wrong_device
+
+    try:
+        image = assemble(resources, blob)
     except (AssembleError, OSError) as exc:
         return Finding(
             entry.usb_id,
