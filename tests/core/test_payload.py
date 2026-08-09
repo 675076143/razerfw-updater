@@ -8,6 +8,7 @@ burden even when the refusal itself is correct.
 
 import pytest
 
+from razerfw.cli.main import load_shipped_index
 from razerfw.core.payload import PayloadError, select_usb_blob
 from razerfw.index.schema import IndexEntry, Trust
 
@@ -25,3 +26,15 @@ def test_empty_blobs_refusal_names_the_provenance_tier():
         select_usb_blob(entry, ())
     assert "provenance" in str(excinfo.value)
     assert "no flashable image is indexed" in str(excinfo.value)
+
+
+def test_shipped_blackshark_release_is_refused_as_multi_image():
+    """The BlackShark flashes three images; the flasher has no multi-image path
+    and refusing is the safe default (guessing an order could brick it). This
+    pins that the shipped release stays refused until a multi-image spec lands."""
+    entry = next(
+        d for d in load_shipped_index().devices if d.usb_id == "1532:0576"
+    )
+    with pytest.raises(PayloadError) as excinfo:
+        select_usb_blob(entry, entry.latest.blobs)
+    assert "multi-image" in str(excinfo.value)

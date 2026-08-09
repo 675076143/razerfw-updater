@@ -44,3 +44,19 @@ def test_rejects_short_response():
     transport = FakeTransport(input_reports=[bytes([0x04])])
     with pytest.raises(DriverError, match="at least 3 bytes"):
         driver(transport).read_version()
+
+
+def test_kraken_has_no_flash_path():
+    """The BlackShark is Airoha-chipset; its flash protocol is unREd and
+    unproven, and there is no recovery path (no capture, no Windows). Until its
+    own reviewed spec, KrakenDriver must inherit RazerDriver's NotImplementedError
+    stubs -- this test fails the moment anyone gives it a real flash method."""
+    driver = KrakenDriver(FakeTransport(input_reports=[]), sleep=lambda _s: None)
+    with pytest.raises(NotImplementedError):
+        driver.enter_bootloader()
+    with pytest.raises(NotImplementedError):
+        driver.flash(b"", lambda _done, _total: None)
+    with pytest.raises(NotImplementedError):
+        driver.verify(b"")
+    with pytest.raises(NotImplementedError):
+        driver.reset()
