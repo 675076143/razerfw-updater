@@ -122,6 +122,53 @@ def test_assert_allowed_rejects_handcrafted_other_opcode():
         rf.assert_allowed(bytes(good))
 
 
+def test_assert_allowed_rejects_a_packed_second_frame_smuggling_session_open():
+    # A single report can legitimately carry more than one RACE frame -- that is
+    # why _select_event_frame exists on the reply side. assert_allowed must not
+    # trust the fixed-offset "first frame's" opcode alone: nbytes here (0x0E)
+    # claims to cover BOTH frames, so a naive check that only reads offset 7..8
+    # would wave through a smuggled 0x1C08 session-open packed right after a
+    # legitimate 0x1C07 read.
+    report = (
+        bytes([0x06, 0x0E, 0x00])
+        + bytes.fromhex("055A0300071C00")  # frame 1: valid 0x1C07 request
+        + bytes.fromhex("155A0300081C00")  # frame 2: smuggled 0x1C08 session-open
+    )
+    report += bytes(rf.REPORT_SIZE - len(report))
+    assert len(report) == rf.REPORT_SIZE
+    with pytest.raises(rf.RaceFrameError):
+        rf.assert_allowed(report)
+
+
+def test_assert_allowed_rejects_nonzero_bytes_after_the_declared_frame():
+    # nbytes correctly names only the first (legitimate) frame's length, but the
+    # bytes after it -- which should be zero padding -- carry a second, smuggled
+    # frame. The nbytes-vs-packet_len check alone would not catch this.
+    report = bytearray(rf.build_version_read_report(rf.ROLE_AGENT))
+    smuggled = bytes.fromhex("155A0300081C00")  # a 0x1C08 session-open frame
+    report[10 : 10 + len(smuggled)] = smuggled
+    assert len(report) == rf.REPORT_SIZE
+    with pytest.raises(rf.RaceFrameError):
+        rf.assert_allowed(bytes(report))
+
+
+def test_assert_allowed_accepts_every_legitimate_builder_output():
+    rf.assert_allowed(rf.build_version_read_report(rf.ROLE_AGENT))
+    rf.assert_allowed(rf.build_version_read_report(rf.ROLE_PARTNER))
+    rf.assert_allowed(rf.build_inquiry_report())
+    rf.assert_allowed(
+        rf.build_sha256_report(storage_type=0x01, role=0x00, address=0x2000, length=0x1000)
+    )
+
+
+def test_assert_allowed_rejects_reply_shaped_report():
+    # A reply (report ID 0x07, race_type 0x5D) is not a request this transport
+    # may send; assert_allowed must reject it, not just the reply parser.
+    reply = rf.build_reply(status=0x00, role=0x00, data=b"1.3.3")
+    with pytest.raises(rf.RaceFrameError):
+        rf.assert_allowed(reply)
+
+
 def test_single_report_only_payload_over_mtu_raises():
     # A frame body over 59 bytes cannot fit one report; must raise, not truncate.
     with pytest.raises(rf.RaceFrameError, match="single report"):

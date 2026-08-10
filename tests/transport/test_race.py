@@ -179,6 +179,24 @@ def test_send_still_rejects_handcrafted_session_open():
     assert not any(c[0] == hidiocsoutput(rf.REPORT_SIZE) for c in ioctl.calls)
 
 
+def test_send_rejects_packed_frame_smuggling_session_open():
+    # A report whose nbytes header claims to cover two RACE frames -- a
+    # legitimate 0x1C07 request followed by a smuggled 0x1C08 session-open --
+    # must never reach an ioctl call, even though its "first" opcode at the
+    # fixed offset is the allowed one.
+    ioctl = FakeIoctl()
+    t = make_transport(ioctl=ioctl)
+    report = (
+        bytes([0x06, 0x0E, 0x00])
+        + bytes.fromhex("055A0300071C00")  # frame 1: valid 0x1C07 request
+        + bytes.fromhex("155A0300081C00")  # frame 2: smuggled 0x1C08 session-open
+    )
+    report += bytes(rf.REPORT_SIZE - len(report))
+    with pytest.raises(rf.RaceFrameError):
+        t.send(report)
+    assert not any(c[0] == hidiocsoutput(rf.REPORT_SIZE) for c in ioctl.calls)
+
+
 def test_close_is_idempotent():
     closed = []
     t = make_transport(closer=lambda fd: closed.append(fd))

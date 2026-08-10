@@ -5,11 +5,12 @@ Task-1 safety pin asserts ``KrakenDriver`` inherits ``RazerDriver``'s
 ``NotImplementedError`` flash stubs and grows no new method; putting the probe in a
 separate module keeps that pin meaning exactly what it means today.
 
-The probe is structurally read-only: it can only send a ``0x1C07`` frame (the
-``race_frame`` allowlist, re-checked by ``RaceTransport.send``). A device
-rejection, a non-zero status, or a timeout is a **terminal, reported result** --
-never a reason to send ``0x1C08`` or escalate. A clean documented failure is an
-acceptable outcome.
+The probe is structurally read-only: the ``race_frame`` allowlist (re-checked by
+``RaceTransport.send``) bounds every send to a read-only opcode, and this module
+only ever calls ``build_version_read_report``, so in practice it sends nothing
+but ``0x1C07``. A device rejection, a non-zero status, or a timeout is a
+**terminal, reported result** -- never a reason to send ``0x1C08`` or escalate. A
+clean documented failure is an acceptable outcome.
 
 ``0x1C07`` is per role: ``role 0x00`` = agent (``RACE_FW_VERSION_AGENT``),
 ``role 0x01`` = partner (``RACE_FW_VERSION_PARTNER``) -- both values confirmed in

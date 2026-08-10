@@ -19,9 +19,12 @@ usbfs control transfer (out of scope). ``GET_REPORT(Input)`` via ``HIDIOCGINPUT`
 is always a control transfer and matches the vendor regardless of endpoints.
 
 This is **not** a ``Transport`` Protocol implementation. Its semantics differ and
-it must not be substitutable for one. It can put exactly one thing on a wire: a
-``0x1C07`` version-read frame -- enforced by ``race_frame``'s allowlist, re-checked
-here on every send.
+it must not be substitutable for one. Everything it can put on a wire is pinned
+to ``race_frame.READ_ONLY_OPCODES`` -- today ``0x1C07`` (version read), ``0x1C00``
+(FOTA inquiry) and ``0x0431`` (partition SHA-256), all read-only -- enforced by
+``race_frame``'s builder allowlist and re-checked here on every send. Destructive
+opcodes -- erase, write, commit, ``0x1C08`` session-open -- cannot be built or
+sent.
 """
 
 from __future__ import annotations
@@ -158,7 +161,7 @@ def _read_report_descriptor(fd: int) -> bytes:
 
 
 class RaceTransport:
-    """Open a hidraw node and drive rung-1 RACE over control transfers only."""
+    """Open a hidraw node and drive read-only RACE commands over control transfers only."""
 
     def __init__(
         self,
@@ -219,7 +222,7 @@ class RaceTransport:
     # -- the wire ---------------------------------------------------------------
 
     def send(self, report: bytes) -> None:
-        """Send a 0x1C07 report via HIDIOCSOUTPUT. No write() fallback, ever."""
+        """Send an allowlisted read-only report via HIDIOCSOUTPUT. No write() fallback, ever."""
         if len(report) != rf.REPORT_SIZE:
             raise TransportError(
                 f"report must be {rf.REPORT_SIZE} bytes, got {len(report)}"

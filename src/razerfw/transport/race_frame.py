@@ -20,9 +20,10 @@ the RE's oracle::
       [report_id=0x06][nbytes][channel][frame bytes from offset 1 onward][zero pad]
       every report is REPORT_SIZE (62) bytes
 
-The version read is on the ordinary command plane, so ``packet_type`` is ``0x05``
-(not the ``0x15`` the flash-path tasks set). ``race_type`` is ``0x5A``
-(``CMD_NEED_RESP``); the reply is a ``0x5D`` event.
+Rung 1 (the version read) is on the ordinary command plane, ``packet_type`` (aka
+``pt``) ``0x05``; rungs 2 and 4 (FOTA inquiry, partition SHA-256) are on the flash
+plane, ``pt 0x15``. ``race_type`` is ``0x5A`` (``CMD_NEED_RESP``) for every
+request built here; replies arrive as a ``0x5D`` event.
 
 **Single report only.** A frame whose body exceeds the 59-byte MTU raises rather
 than truncating -- chunking belongs to a later spec.
@@ -130,6 +131,11 @@ def _build_report(race_id: int, payload: bytes, *, packet_type: int) -> bytes:
     return report
 
 
+def _format_read_only_opcodes() -> str:
+    """Render READ_ONLY_OPCODES as a stable, numerically-sorted hex set."""
+    return "{" + ", ".join(f"0x{x:04X}" for x in sorted(READ_ONLY_OPCODES)) + "}"
+
+
 def build_race_report(
     race_id: int, payload: bytes, *, packet_type: int = PACKET_TYPE_CMD
 ) -> bytes:
@@ -137,8 +143,9 @@ def build_race_report(
     if race_id not in READ_ONLY_OPCODES:
         raise RaceFrameError(
             f"race ID 0x{race_id:04X} is not in READ_ONLY_OPCODES "
-            "{0x1C07, 0x1C00, 0x0431}; this module builds only read-only opcodes. "
-            "Erase/write/commit/session-open frames cannot be constructed here."
+            f"{_format_read_only_opcodes()}; this module builds only read-only "
+            "opcodes. Erase/write/commit/session-open frames cannot be "
+            "constructed here."
         )
     return _build_report(race_id, payload, packet_type=packet_type)
 
@@ -184,18 +191,73 @@ def frame_race_id(report: bytes) -> int:
     return report[_RACE_ID_LO] | (report[_RACE_ID_HI] << 8)
 
 
+#: Fixed offsets used by the single-frame-request shape check below. See
+#: ``_build_report``: report = [id, nbytes, channel] + [pt, race_type, len_lo,
+#: len_hi, id_lo, id_hi] + payload + zero pad, so nbytes == 6 + len(payload) and
+#: packet_len == len(payload) + 2, giving the invariant nbytes == packet_len + 4.
+_NBYTES = 1
+_RACE_TYPE = 4
+_PACKET_LEN_LO = 5
+_PACKET_LEN_HI = 6
+_FRAME_START = 3
+
+
 def assert_allowed(report: bytes) -> None:
-    """Raise unless ``report`` carries a race ID in READ_ONLY_OPCODES.
+    """Raise unless ``report`` is a single well-formed request frame whose race ID
+    is in READ_ONLY_OPCODES.
+
+    RACE packs more than one frame into a report in practice (replies do it --
+    see ``_select_event_frame`` -- and nothing about the wire format forbids a
+    request-shaped report doing the same). So "the report's opcode" is not the
+    fixed-offset value alone: a report could carry a legitimate 0x1C07 request
+    frame followed by a smuggled 0x1C08 session-open frame, and reading only
+    offset 7..8 would miss it entirely. This function therefore first confirms
+    the report is shaped like *exactly one* request frame plus zero padding --
+    request report ID, request race_type, and ``nbytes`` matching the frame's own
+    declared ``packet_len`` with nothing but zero bytes after it -- before
+    trusting the race ID it reads. That rejects packed multi-frame reports,
+    reports with non-zero bytes smuggled after the declared frame, and
+    reply-shaped reports (wrong report ID / race_type), in addition to the
+    disallowed-opcode case the READ_ONLY_OPCODES check alone used to catch.
 
     The transport calls this on every send, so even a caller that bypasses the
-    builder and hands the transport raw bytes cannot put another opcode on the
-    wire through shipped code.
+    builder and hands the transport raw bytes cannot put another opcode -- or a
+    second, hidden opcode -- on the wire through shipped code.
     """
+    if len(report) <= _PACKET_LEN_HI:
+        raise RaceFrameError("report too short to carry a RACE frame header")
+    if report[0] != HID_REPORT_ID:
+        raise RaceFrameError(
+            f"report ID {report[0]:#04x} != {HID_REPORT_ID:#04x}; not a request "
+            "report this transport may send"
+        )
+    if report[_RACE_TYPE] != RACE_TYPE_REQUEST:
+        raise RaceFrameError(
+            f"race_type {report[_RACE_TYPE]:#04x} != {RACE_TYPE_REQUEST:#04x}; "
+            "not a single command request"
+        )
+    packet_len = report[_PACKET_LEN_LO] | (report[_PACKET_LEN_HI] << 8)
+    nbytes = report[_NBYTES]
+    expected_nbytes = packet_len + 4
+    if nbytes != expected_nbytes:
+        raise RaceFrameError(
+            f"nbytes {nbytes} does not match this frame's own packet_len "
+            f"{packet_len} (expected {expected_nbytes}); report may pack more "
+            "than one frame"
+        )
+    frame_end = _FRAME_START + nbytes
+    if frame_end > len(report):
+        raise RaceFrameError("declared frame runs past the end of the report")
+    if any(report[frame_end:]):
+        raise RaceFrameError(
+            "non-zero bytes after the declared frame; report may smuggle a "
+            "second frame past the padding"
+        )
     race_id = frame_race_id(report)
     if race_id not in READ_ONLY_OPCODES:
         raise RaceFrameError(
             f"refusing to send race ID {race_id:#06x}; only "
-            f"{sorted(hex(x) for x in READ_ONLY_OPCODES)} are permitted by this transport"
+            f"{_format_read_only_opcodes()} are permitted by this transport"
         )
 
 
