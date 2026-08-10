@@ -314,3 +314,85 @@ def test_select_event_frame_behaviour_unchanged():
     frames_region = _HW_AGENT_REPLY[3 : 3 + _HW_AGENT_REPLY[1]]
     event = rf._select_event_frame(frames_region)
     assert event[1] == rf.RESP_TYPE_EVENT
+
+
+def test_inquiry_reply_round_trip():
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x02, storage_type=0x01,
+        address=0x00002000, length=0x0004ED18,
+    )
+    parsed = rf.parse_inquiry_reply(reply)
+    assert parsed.ok is True
+    assert parsed.status == 0x00
+    assert parsed.byte1_partition_id_or_count == 0x02  # raw, uninterpreted
+    assert parsed.storage_type == 0x01
+    assert parsed.address == 0x00002000
+    assert parsed.length == 0x0004ED18
+    assert [f.race_type for f in parsed.frames] == [rf.RESP_TYPE_EVENT]
+
+
+def test_inquiry_reply_with_ack_parses_the_event_and_records_both_frames():
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x00, storage_type=0x01,
+        address=0x2000, length=0x1000, with_ack=True,
+    )
+    parsed = rf.parse_inquiry_reply(reply)
+    assert parsed.address == 0x2000
+    assert [f.race_type for f in parsed.frames] == [0x5B, rf.RESP_TYPE_EVENT]
+
+
+def test_inquiry_reply_nonzero_status_is_surfaced_not_raised():
+    reply = rf.build_inquiry_reply(
+        status=0x05, byte1=0, storage_type=0, address=0, length=0)
+    parsed = rf.parse_inquiry_reply(reply)
+    assert parsed.status == 0x05 and parsed.ok is False
+
+
+def test_inquiry_reply_no_event_frame_raises():
+    # An ack-only reply carries no 0x5D event for 0x1C00 -> clean RaceFrameError.
+    ack_only = bytes([rf.HID_REPLY_REPORT_ID, 7, 0x00]) + bytes.fromhex(
+        "05 5B 03 00 00 1C 00".replace(" ", "")
+    )
+    ack_only += bytes(rf.REPORT_SIZE - len(ack_only))
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_inquiry_reply(ack_only)
+
+
+def test_sha256_reply_round_trip():
+    digest = bytes(range(32))
+    reply = rf.build_sha256_reply(address=0x00002000, length=0x1000, digest=digest)
+    parsed = rf.parse_sha256_reply(reply)
+    assert parsed.address_echo == 0x00002000
+    assert parsed.length_echo == 0x1000
+    assert parsed.digest == digest and len(parsed.digest) == 32
+
+
+def test_sha256_reply_truncated_digest_raises():
+    reply = bytearray(rf.build_sha256_reply(
+        address=0x2000, length=0x1000, digest=bytes(32)))
+    reply[1] = 12  # shrink the HID nbytes so the digest is cut off
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_sha256_reply(bytes(reply))
+
+
+def test_sha256_reply_rejects_wrong_race_id():
+    reply = bytearray(rf.build_sha256_reply(
+        address=0x2000, length=0x1000, digest=bytes(32)))
+    # Corrupt the event frame's race_id low byte. It sits at report index 7:
+    # [0]=report id, [1]=nbytes, [2]=channel, then the frame -> [3]=pt, [4]=race_type,
+    # [5..6]=packet_len, [7..8]=race_id. Index it explicitly; do NOT search for the
+    # byte value (see the correction note in the brief).
+    assert reply[7] == 0x31, "race_id low byte not where expected"
+    reply[7] = 0x00
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_sha256_reply(bytes(reply))
+
+
+def test_looks_like_predicates():
+    good2 = rf.build_inquiry_reply(status=0, byte1=0, storage_type=1,
+                                   address=0x2000, length=0x1000)
+    good4 = rf.build_sha256_reply(address=0x2000, length=0x1000, digest=bytes(32))
+    assert rf.looks_like_inquiry_reply(good2) is True
+    assert rf.looks_like_sha256_reply(good4) is True
+    assert rf.looks_like_inquiry_reply(bytes(62)) is False
+    assert rf.looks_like_sha256_reply(bytes(62)) is False

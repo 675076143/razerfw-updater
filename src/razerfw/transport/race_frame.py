@@ -395,3 +395,153 @@ def looks_like_version_reply(report: bytes) -> bool:
     except RaceFrameError:
         return False
     return True
+
+
+@dataclass(frozen=True)
+class InquiryReply:
+    """Parsed 0x1C00 reply. byte1 is recorded raw, not interpreted (Gap 29)."""
+
+    status: int
+    byte1_partition_id_or_count: int
+    storage_type: int
+    address: int
+    length: int
+    frames: tuple[Frame, ...]
+    raw: bytes
+
+    @property
+    def ok(self) -> bool:
+        return self.status == 0x00
+
+
+@dataclass(frozen=True)
+class Sha256Reply:
+    """Parsed 0x0431 reply. Bytes 0-2 are unread; the digest is a fixed 32 bytes."""
+
+    head: bytes            # payload bytes 0-2, recorded raw, unread by the vendor
+    address_echo: int
+    length_echo: int
+    digest: bytes
+    frames: tuple[Frame, ...]
+    raw: bytes
+
+
+def _ack_frame(race_id: int, packet_type: int) -> bytes:
+    # Mirror the observed ack shape: packet_len 3, one 0x00 payload byte.
+    return bytes([packet_type, 0x5B, 0x03, 0x00, race_id & 0xFF, (race_id >> 8) & 0xFF, 0x00])
+
+
+def _wrap_reply(frame_after_channel: bytes) -> bytes:
+    report = bytes([HID_REPLY_REPORT_ID, len(frame_after_channel), DEFAULT_CHANNEL])
+    report += frame_after_channel
+    if len(report) > REPORT_SIZE:
+        raise RaceFrameError("canned reply exceeds a single report")
+    report += bytes(REPORT_SIZE - len(report))
+    return report
+
+
+def build_inquiry_reply(
+    *, status: int, byte1: int, storage_type: int,
+    address: int, length: int, with_ack: bool = False,
+) -> bytes:
+    """Build a canned 0x1C00 (0x5D) reply -- for tests and the ladder's fakes."""
+    payload = (
+        bytes([status, byte1, storage_type])
+        + (address & 0xFFFFFFFF).to_bytes(4, "little")
+        + (length & 0xFFFFFFFF).to_bytes(4, "little")
+    )
+    event = bytes([
+        PACKET_TYPE_FLASH, RESP_TYPE_EVENT,
+        (len(payload) + 2) & 0xFF, ((len(payload) + 2) >> 8) & 0xFF,
+        RACE_FOTA_INQUIRY & 0xFF, (RACE_FOTA_INQUIRY >> 8) & 0xFF,
+    ]) + payload
+    ack = _ack_frame(RACE_FOTA_INQUIRY, PACKET_TYPE_FLASH) if with_ack else b""
+    return _wrap_reply(ack + event)
+
+
+def build_sha256_reply(
+    *, address: int, length: int, digest: bytes,
+    head: bytes = b"\x00\x00\x00", with_ack: bool = False,
+) -> bytes:
+    """Build a canned 0x0431 (0x5D) reply carrying a 32-byte digest."""
+    if len(digest) != 32:
+        raise RaceFrameError("digest must be 32 bytes")
+    payload = (
+        bytes(head[:3]).ljust(3, b"\x00")
+        + (address & 0xFFFFFFFF).to_bytes(4, "little")
+        + (length & 0xFFFFFFFF).to_bytes(4, "little")
+        + digest
+    )
+    event = bytes([
+        PACKET_TYPE_FLASH, RESP_TYPE_EVENT,
+        (len(payload) + 2) & 0xFF, ((len(payload) + 2) >> 8) & 0xFF,
+        RACE_PARTITION_SHA256 & 0xFF, (RACE_PARTITION_SHA256 >> 8) & 0xFF,
+    ]) + payload
+    ack = _ack_frame(RACE_PARTITION_SHA256, PACKET_TYPE_FLASH) if with_ack else b""
+    return _wrap_reply(ack + event)
+
+
+def _unwrap_event(report: bytes, expected_race_id: int) -> tuple[bytes, list[Frame]]:
+    if len(report) < 3:
+        raise RaceFrameError("reply shorter than the HID wrapper")
+    if report[0] != HID_REPLY_REPORT_ID:
+        raise RaceFrameError(
+            f"reply report ID {report[0]:#04x} != {HID_REPLY_REPORT_ID:#04x}"
+        )
+    frames_region = report[3 : 3 + report[1]]
+    frames = walk_frames(frames_region)
+    event = _select_event_frame(frames_region)
+    if len(event) < 6 or event[1] != RESP_TYPE_EVENT:
+        raise RaceFrameError(
+            f"no 0x{RESP_TYPE_EVENT:02X} event frame in reply for "
+            f"{expected_race_id:#06x}"
+        )
+    race_id = event[4] | (event[5] << 8)
+    if race_id != expected_race_id:
+        raise RaceFrameError(f"reply race ID {race_id:#06x} != {expected_race_id:#06x}")
+    return event, frames
+
+
+def parse_inquiry_reply(report: bytes) -> InquiryReply:
+    event, frames = _unwrap_event(report, RACE_FOTA_INQUIRY)
+    if len(event) < 6 + 11:
+        raise RaceFrameError("inquiry reply frame too short for its 11-byte payload")
+    return InquiryReply(
+        status=event[6],
+        byte1_partition_id_or_count=event[7],
+        storage_type=event[8],
+        address=int.from_bytes(event[9:13], "little"),
+        length=int.from_bytes(event[13:17], "little"),
+        frames=tuple(frames),
+        raw=bytes(report),
+    )
+
+
+def parse_sha256_reply(report: bytes) -> Sha256Reply:
+    event, frames = _unwrap_event(report, RACE_PARTITION_SHA256)
+    if len(event) < 6 + 43:
+        raise RaceFrameError("sha256 reply frame too short for a 32-byte digest")
+    return Sha256Reply(
+        head=bytes(event[6:9]),
+        address_echo=int.from_bytes(event[9:13], "little"),
+        length_echo=int.from_bytes(event[13:17], "little"),
+        digest=bytes(event[17:49]),
+        frames=tuple(frames),
+        raw=bytes(report),
+    )
+
+
+def looks_like_inquiry_reply(report: bytes) -> bool:
+    try:
+        parse_inquiry_reply(report)
+    except RaceFrameError:
+        return False
+    return True
+
+
+def looks_like_sha256_reply(report: bytes) -> bool:
+    try:
+        parse_sha256_reply(report)
+    except RaceFrameError:
+        return False
+    return True
