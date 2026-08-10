@@ -29,8 +29,11 @@ Pro target is `1.3.3`), with a hardcoded quirk (`"0.2.0"` → `"1.1.1.0"`). It i
 (`1.0`) as **outdated** vs `1.3.3`.
 
 **Why deferred / safe:** "outdated" is the safe direction — it surfaces an update,
-never hides one. The device is very likely genuinely pre-1.3.3. No flash happens,
-so a mis-labelled "outdated" has no dangerous consequence.
+never hides one. ⚠ **The next sentence was wrong and is kept for the record:**
+"The device is very likely genuinely pre-1.3.3." It is not — the live read on
+2026-08-10 returned `1.3.3.0`, i.e. already current. No flash happens, so a
+mis-labelled "outdated" still has no dangerous consequence *today*; see the
+RESOLVED subsection for why it would have had one for a flasher.
 
 **What forces a fix:** wanting `check` to compare like with like on this family.
 ⚠ **A flash is no longer what settles it, and this paragraph used to say it was.**
@@ -84,6 +87,48 @@ and gates the flash on the **partner** version — the second field — while
 `KrakenDriver.read_version` returns a single role-less value. Whatever `1.0` is,
 it is not the quantity `OnCompareDeviceVersion` compares. "Outdated is the safe
 direction" is unchanged, and is still why this is safe to defer.
+
+### ✅ RESOLVED 2026-08-10 — different fields, and `check` compares the wrong one
+
+The read-only round trip described above was built and run. `1532:0576`,
+`/dev/hidraw2`, RACE `0x1C07`, roles `0x00` and `0x01`. Nothing was written.
+
+| source | reads | field |
+|---|---|---|
+| OpenRazer / EEPROM `0x0030` — what `check` uses | `1.0` | 2 BCD bytes |
+| Airoha `0x1C07` role `0x00` (agent) | `1.3.3.0` | 7 ASCII bytes |
+| Airoha `0x1C07` role `0x01` (partner) | `1.3.3.0` | 7 ASCII bytes |
+
+**They are different fields.** Not two encodings of one: four components against
+two, ASCII against BCD, and no shared prefix. This also answers Gap 24 — four
+components, no `v` prefix — on hardware rather than by inference.
+
+⚠ **The operational consequence, and it is the point of this entry: the device
+is already current, and `check` says it is outdated.** The index's latest is
+`1.3.3`; the device reports `1.3.3.0`. `check` compares the EEPROM's `1.0`
+against `1.3.3` and prints **outdated**.
+
+Today that is still harmless — no razerfw write path can reach this family
+(`kraken` has no reversed flash protocol; the `0576` release is refused as
+multi-image; both pinned by tests). But it inverts the safety argument for a
+*flasher*: "outdated is the safe direction" holds for a tool that only reports.
+For a tool that writes, a false "outdated" is the dangerous direction — it is
+exactly the case the vendor's own at-or-above-target abort exists to prevent,
+and a flasher trusting this comparison would write a device that needs no write.
+
+**What this now forces, before any BlackShark flasher ships:** `check` must
+either read the Airoha field for this family or stop claiming a comparison it
+cannot make. The transport to do it exists and is tested
+(`src/razerfw/transport/race.py`, `drivers/race_probe.py`); wiring it into
+`KrakenDriver.read_version` is a driver change, and the partner-vs-agent
+question above decides *which* of the two values a flasher may compare.
+
+Two transport facts came out of the same run, both unfindable statically, both
+recorded in `docs/re/airoha-flash-protocol.md`, *First RACE traffic, observed on
+hardware*: replies arrive under HID report ID **`0x07`** (not the `0x06` used to
+transmit), and one reply report packs **two** RACE frames — an `0x5B` ack ahead
+of the `0x5D` event. Each failed as a silent 2 s timeout, indistinguishable from
+a device that was not answering at all.
 
 ## `1532:0577` is the dongle, not a second name for the headset
 

@@ -28,7 +28,7 @@ are still missing and why that matters.
 | Two Task 3 findings were Windows SDK debris · **The RACE frame, byte for byte** · **The opcode book** · Version read · Bootloader entry · Reset & re-enumeration · ⚠ **Erase** · Secure boot, revisited · The session · ⚠ **Write** · Verify · ⚠ **Commit** · The remaining session commands · Resumability, answered | **written** (Task 5) |
 | The version field, and whether it is OpenRazer's | **written** (Task 6) — Gap 13 closed; the EEPROM question is **undetermined**, and now one experiment wide (Gap 25) |
 | **Reconstruction** · **Why the verdict is "not yet", in full** | **written** (Task 7) |
-| Gaps | 34 (14 resolved, 5 narrowed, 13 open, 2 blocked) — updated 2026-08-09 |
+| Gaps | 36 (17 resolved, 5 narrowed, 12 open, 2 blocked) — updated 2026-08-10 |
 | How Task 5 was actually done · Reproducing the extraction · Handoff to Tasks 4–5 (completed) | **written**, and deliberately **last** — method and history, not findings |
 | **Feasibility verdict** (go / not-yet / no) | **written** (Task 7) — **not yet**; it sits **immediately below** |
 
@@ -1654,6 +1654,71 @@ wireless dongle" is at least imprecise about whose firmware is being reported.
 *Caveat:* one reading, one device, and no claim here about which component's
 firmware `0x0030` describes on either PID.
 
+## First RACE traffic, observed on hardware (confidence: observed on hardware)
+
+**2026-08-09, `1532:0576` over `/dev/hidraw2`.** The first RACE frames this
+project has ever put on a wire, and the first protocol facts here that come from
+the device rather than from the binaries. Read-only: the only frame sent was
+`0x1C07`, twice (role `0x00`, then role `0x01`).
+
+### The device's answer, verbatim
+
+```
+TX  06 07 00 | 05 5a 03 00 07 1c 00                       (+ zero padding to 62)
+RX  07 17 00 | 05 5b 03 00 07 1c 00
+              | 05 5d 0c 00 07 1c 00 00 07 31 2e 33 2e 33 2e 30
+```
+
+Decoded: report ID `0x07`, 23 frame bytes, channel `0x00`; then **two RACE
+frames back to back** — an `0x5B` acknowledgement (`packet_len` 3, status `0x00`)
+followed by the `0x5D` event (`packet_len` 12, status `0x00`, role, `data_len` 7,
+ASCII `1.3.3.0`). The partner probe is byte-identical except `role = 0x01`.
+
+### Three corrections to what this document assumed
+
+1. ⚠ **Replies come back under report ID `0x07`, not `0x06`.** This document
+   established the transmit ID from `parseTxDataToPacket`'s `movb $0x6` and
+   never covered the receive side. The device's own report descriptor settles
+   it: on vendor usage page `0xFF13` the collection declares **`0x06` as Output**
+   (61 data bytes) and **`0x07` as Input** (61 data bytes) — 61 + 1 ID = the 62
+   bytes this document already predicted. Asking for `0x06` on the input side
+   matches nothing the device declares.
+2. ⚠ **One reply report can carry more than one RACE frame.** The ack and the
+   event arrive packed together. Reading only the first frame sees `race_type`
+   `0x5B` where `0x5D` was expected and rejects a valid answer. Frames must be
+   walked by their own `packet_len`.
+3. **`GET_REPORT(Input)` is the right mechanism, and interrupt IN is not.**
+   Nothing arrived on the interrupt IN endpoint (`0x84`) in 2 s, on either
+   probe; `GET_REPORT` returned the reply immediately. That matches the
+   vendor's `HidD_GetInputReport` and settles the receive half of Gap 23.
+
+**Why none of this was findable statically:** all three concern how the device
+*answers*, and the library only ever showed how the host *asks*. Each failed
+identically — a silent 2 s timeout, indistinguishable from a dead device. That
+is the failure mode a first hardware step exists to convert into information.
+
+### The version, and what it means for `check`
+
+| source | reads | field |
+|---|---|---|
+| OpenRazer / EEPROM `0x0030` (what `razerfw check` uses) | `1.0` | 2 BCD bytes |
+| Airoha `0x1C07`, role `0x00` (agent) | `1.3.3.0` | 7 ASCII bytes |
+| Airoha `0x1C07`, role `0x01` (partner) | `1.3.3.0` | 7 ASCII bytes |
+
+**They are different fields** (Gap 25) — not two encodings of one. The Airoha
+string has **four components** and no `v` prefix, confirming on hardware what
+Gap 24 could only infer from the host-side normaliser.
+
+⚠ **Consequence for a flasher: this device is already current, and `check` says
+otherwise.** The index's latest is `1.3.3`; the device reports `1.3.3.0`. `check`
+compares the EEPROM's `1.0` against `1.3.3` and prints **outdated**. Any flasher
+trusting `check`'s comparison would write a device that needs no write — the
+exact case the vendor's own at-or-above-target abort exists to prevent. See
+`docs/known-issues.md`.
+
+*Caveat:* one device, one session, one firmware version. Nothing here says which
+component `0x0030` describes, only that it is not the field `0x1C07` returns.
+
 ## Bootloader / update-mode entry (confidence: confirmed as an absence)
 
 **There is none.** The plan's step 3 item 3 asks for "the command that puts the
@@ -2723,17 +2788,18 @@ The short form is at the top of this document. This is the ledger it counts.
 
 ### Counting the gaps
 
-**34 gaps: 14 resolved, 5 narrowed, 13 open, 2 blocked** (updated 2026-08-09:
-Gaps 19 and 28 resolved, 29 and 34 narrowed — see each row). The count alone is
+**36 gaps: 17 resolved, 5 narrowed, 12 open, 2 blocked** (updated 2026-08-10:
+the first hardware probe resolved Gaps 24, 25 and 34, narrowed 23, and added 35
+and 36 — see *First RACE traffic, observed on hardware*). The count alone is
 misleading in both directions, so here is the breakdown that matters.
 
 - **Execution blockers, now two open plus two narrowed** — **17** and **30**
   remain open (17 for the headset link selector, 30 for the partner-image
   discriminator); **29** is narrowed (the inquiry header is confirmed, the
   block-list *construction* in `AirohaFotaControl` is still untraced and still
-  blocks correct addressing); **34** is narrowed (interface and endpoints settled
-  read-only, the report-ID-`0x06`-as-Output descriptor read is root-only and
-  pending). **Gap 19 is resolved** — it was the largest of these and it also
+  blocks correct addressing); **34** is now **resolved** — the descriptor was read on
+  hardware, and it also revealed that replies arrive under report ID `0x07`,
+  which no static reading had covered. **Gap 19 is resolved** — it was the largest of these and it also
   corrected a wrong premise (the `STATUS_*` names are not the wire states).
 - ⚠ **Blockers on *safe* execution** — **33** (no known clean abort), **16** and
   **22** (erase replies that cannot be validated to the byte), plus narrowed
@@ -2925,9 +2991,9 @@ authoritative and the row is a pointer.
 | 20 | open | The FOTA **ping cadence** | `FotaPingTask` builds exactly one ping and carries no timer; the interval lives in the control loop |
 | 21 | open | The meaning of the `packet_type` `0x10` bit, of the storage-type byte echoed from the inquiry reply, and of the relay wrapper's two address bytes | Three small semantic unknowns that do not block an implementation — the values are all either constant or echoed — but that nothing in the library names |
 | 22 | open | The exact byte offsets of the length and address echoes in the **erase** (`0x0404`) response | *Caveat:* only their presence, order and width are confirmed; the parser needs re-reading to the byte. *Erase* |
-| 23 | open | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | ⚠ The vendor demonstrably uses the control-transfer path (`HidD_SetOutputReport` / `HidD_GetInputReport`). A Linux `write()` to hidraw takes the interrupt path when one exists, which is **not** the same transfer. Needs hardware |
-| 24 | open — probe shipped, **unrun** | How many components this `0x1C07` version string has, and whether it carries the `v` prefix the host strips | Host accepts 2–4 dot-separated ints, normalises to ≤3 — vocabulary pinned, instance not. The `0x1C07` probe now exists (`drivers/race_probe.py`) but is unrun (root-only node). *What would settle it, exactly* |
-| 25 | open — probe shipped, **unrun** | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same field | **Unanswerable statically** — the updater never reads `0x0030`. The RACE transport that would settle it now exists but the live read is **unrun** (root-only node, no non-interactive sudo). *The verdict on EEPROM `0x0030`* |
+| 23 | **narrowed** | Whether the device also accepts RACE traffic on the **interrupt** endpoints, or only via `SET_REPORT`/`GET_REPORT` | **Receive half settled on hardware** (*First RACE traffic*): nothing arrived on interrupt IN `0x84` in 2 s; `GET_REPORT(Input)` answered at once. **Residue:** interrupt OUT is untestable here — `:1.5` has none |
+| 24 | **resolved** | How many components this `0x1C07` version string has, and whether it carries the `v` prefix the host strips | **Four components, no `v` prefix** — `1.3.3.0`, 7 ASCII bytes, read from `1532:0576` on 2026-08-09 (*First RACE traffic*). Confirms on hardware what the host-side normaliser could only imply |
+| 25 | **resolved** | Whether EEPROM `0x0030` (OpenRazer, 2 bytes) and the Airoha `0x1C07` version are the same field | **Different fields.** EEPROM reads `1.0`; `0x1C07` reads `1.3.3.0` on the same device, same session (*First RACE traffic*). ⚠ The device is therefore already current while `check` calls it outdated — see `docs/known-issues.md` |
 | 26 | open | What `RACE_READ_NVDM_VERSION` (`0x0A0C`, `nv_id 0x1001`) actually returns | The updater raises it as `CHIP_SETTING` (9001) and uses it only as a readiness signal, never reading the payload. A second version-shaped field whose content and relation to `0x1C07` are both unread |
 | 27 | **resolved** — residue named | ⚠ **The whole `DUAL` session — the headset's.** `startDualFotaExt`'s task order, plus the `Dual` reply layouts | **Order confirmed**: 17 constructions, 17 `addTask` calls, slots matching one-to-one in a **non-monotonic** sequence. Task 1 is dongle-conditional, so the headset session is 16. **Residue: the `Dual` replies are unread** (Gap 16) |
 | 28 | **resolved** | ⚠ **The read-back command's layout** — `RACE_STORAGE_PAGE_READ` (`0x0403`) / `RaceReadPage` / `ReadDumpDataTask` | **Disassembled** (*The read-back command, byte for byte*): request `[len u16=0x0100][addr u32 LE]`; reply = status, 3 unread, validated u32 address echo (mismatch → error `0x26`), 256 data. The vendor never runs it. Residue: bytes 1–3 |
@@ -2936,7 +3002,9 @@ authoritative and the row is a pointer.
 | 31 | narrowed | What `0x1C08` and `0x1C06` actually **change on the device**, and whether a read-only probe prefix can be abandoned safely | **The static half is read:** `QueryFotaStartInfoTask` and its `Dual` twin build `0x1C08` **before** the inquiry — the vendor never inquires without opening. **Residue: the device-side effect** |
 | 32 | **resolved** | `LEAGetLinkTypeTask` — **the first task in the session order emits no command in the opcode book** | It emits **`RACE_DONGLE_GET_LINK_TYPE`, `0x2CB3`**, `packet_type 0x05`, header-only — an **XML-engine** command, hence its absence from the book and the correction to Gap 1. Dongle-only. *Stage A* step 6 |
 | 33 | open | ⚠ **Abort semantics.** `CancelTask`'s request payload is unread; `RaceStop`/`RaceStopInd` are *inferred* device-initiated. Whether `0x1C03` leaves a mid-session device usable is unknown | The closest thing to a stop lever a flasher would have, and the one FOTA command whose payload nobody read. Static for the payload; the *effect* needs hardware (Gap 9) |
-| 34 | **narrowed** | Which HID **interface** on `1532:0576` / `1532:0577` carries report ID `0x06` | **Interface + endpoints settled read-only** (*Which Linux interface carries report ID `0x06`*): sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**, no interrupt OUT. **Residue:** ID-`0x06`-as-Output descriptor read is root-only, unread; dongle unread |
+| 34 | **resolved** | Which HID **interface** on `1532:0576` / `1532:0577` carries report ID `0x06` | Sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**. Descriptor read: vendor page `0xFF13` declares **`0x06` Output** and **`0x07` Input**, 61 data bytes each (*First RACE traffic*). **Dongle `0577` still unread** — recorded as Gap 36 |
+| 35 | open | Whether replies to commands **other than `0x1C07`** also pack an `0x5B` ack ahead of the `0x5D` event, and whether the ack can arrive alone | `0x1C07` packs both in one report (*First RACE traffic*). Every command spec 2 parses depends on this. Probe another read-only command, or read the reply dispatcher |
+| 36 | open | The dongle `1532:0577`'s HID interface, endpoints and report descriptor | Unread — the dongle was not connected. ⚠ If it has an interrupt OUT endpoint, `HIDIOCSOUTPUT` takes that path instead of the vendor's `SET_REPORT` and the transport must refuse. `transport/race.py` already gates on this |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 
