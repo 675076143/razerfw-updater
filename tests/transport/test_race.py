@@ -148,6 +148,21 @@ def test_read_reply_times_out_when_never_complete():
                      timeout_s=0.2, interval_s=0.05)
 
 
+def test_read_reply_timeout_attaches_the_last_polled_report():
+    # An ack-only reply (or any reply that never satisfies is_complete) must not
+    # vanish on timeout -- the bytes are exactly what a Gap-35 hardware run needs
+    # to record. The last polled report is attached to the raised TransportError.
+    last_polled = rf.build_reply(status=0x00, role=0x00, data=b"x")
+    # Every poll returns the same bytes so whichever poll trips the deadline,
+    # the last polled report is the one under test.
+    ioctl = FakeIoctl(input_replies=[last_polled] * 20)
+    t = make_transport(ioctl=ioctl)
+    with pytest.raises(TransportError) as excinfo:
+        t.read_reply(is_complete=lambda _report: False,
+                     timeout_s=0.05, interval_s=0.05)
+    assert excinfo.value.last_report == last_polled
+
+
 def test_send_wrong_length_raises():
     t = make_transport()
     with pytest.raises(TransportError):

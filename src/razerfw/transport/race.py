@@ -272,9 +272,18 @@ class RaceTransport:
             if is_complete(last):
                 return last
             if self._monotonic() >= deadline:
-                raise TransportError(
-                    f"no valid RACE reply from {self.path} within {timeout_s}s"
+                # Preserve the last polled bytes on the exception rather than
+                # discarding them: an ack arriving alone -- never satisfying
+                # is_complete -- is exactly the reply shape a caller may need
+                # to record (Gap 35), and a bare timeout with no bytes would
+                # answer nothing about it.
+                preview = last.hex(" ") if last else "<empty>"
+                exc = TransportError(
+                    f"no valid RACE reply from {self.path} within {timeout_s}s "
+                    f"(last polled report: {preview})"
                 )
+                exc.last_report = last
+                raise exc
             self._sleep(interval_s)
 
     def close(self) -> None:
