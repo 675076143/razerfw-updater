@@ -443,15 +443,22 @@ def _wrap_reply(frame_after_channel: bytes) -> bytes:
 def build_inquiry_reply(
     *, status: int, byte1: int, storage_type: int,
     address: int, length: int, with_ack: bool = False,
+    race_type: int = RESP_TYPE_EVENT,
 ) -> bytes:
-    """Build a canned 0x1C00 (0x5D) reply -- for tests and the ladder's fakes."""
+    """Build a canned 0x1C00 reply -- for tests and the ladder's fakes.
+
+    ``race_type`` defaults to ``RESP_TYPE_EVENT`` (0x5D) so existing callers keep
+    their meaning unchanged. The opcode book's confirmed ``resp`` value for
+    0x1C00 is actually **0x5B** (``docs/re/airoha-flash-protocol.md``, "The
+    opcode book") -- pass ``race_type=0x5B`` to build that variant.
+    """
     payload = (
         bytes([status, byte1, storage_type])
         + (address & 0xFFFFFFFF).to_bytes(4, "little")
         + (length & 0xFFFFFFFF).to_bytes(4, "little")
     )
     event = bytes([
-        PACKET_TYPE_FLASH, RESP_TYPE_EVENT,
+        PACKET_TYPE_FLASH, race_type,
         (len(payload) + 2) & 0xFF, ((len(payload) + 2) >> 8) & 0xFF,
         RACE_FOTA_INQUIRY & 0xFF, (RACE_FOTA_INQUIRY >> 8) & 0xFF,
     ]) + payload
@@ -481,7 +488,32 @@ def build_sha256_reply(
     return _wrap_reply(ack + event)
 
 
-def _unwrap_event(report: bytes, expected_race_id: int) -> tuple[bytes, list[Frame]]:
+#: Per-command accepted reply race_types, from the opcode book's ``resp`` column
+#: (``docs/re/airoha-flash-protocol.md``, "The opcode book", confidence: confirmed).
+#: 0x1C00's confirmed resp is 0x5B; 0x5D is accepted too because the opcode book's
+#: `resp` is what the *host class* will accept, and there is no hardware
+#: observation yet for this command -- being liberal here costs nothing, and a
+#: wrong guess costs the run. 0x0431's resp is 0x5D only, and that one IS
+#: hardware-proven (rung 1 uses the same value) -- do not loosen it.
+_INQUIRY_ACCEPTED_TYPES = frozenset({0x5B, RESP_TYPE_EVENT})
+_SHA256_ACCEPTED_TYPES = frozenset({RESP_TYPE_EVENT})
+
+
+def _unwrap_event(
+    report: bytes, expected_race_id: int, accepted_types: frozenset[int]
+) -> tuple[bytes, list[Frame]]:
+    """Select the reply frame for ``expected_race_id`` from a possibly multi-frame
+    reply, by race_id first and race_type second -- never by race_type alone.
+
+    0x5B is both the observed ack race_type (seen ahead of rung 1's 0x5D event)
+    and, per the opcode book, a legitimate *payload* race_type for other
+    commands. A reply could in principle carry an 0x5B ack and an 0x5B payload
+    frame for the same race_id, so "the first frame whose race_type matches" is
+    not a safe selector. Among frames whose race_id matches AND whose race_type
+    is in ``accepted_types``, the one with the larger ``packet_len`` wins -- an
+    ack is ``packet_len`` 3; every payload-bearing reply this module builds is
+    larger.
+    """
     if len(report) < 3:
         raise RaceFrameError("reply shorter than the HID wrapper")
     if report[0] != HID_REPLY_REPORT_ID:
@@ -490,20 +522,29 @@ def _unwrap_event(report: bytes, expected_race_id: int) -> tuple[bytes, list[Fra
         )
     frames_region = report[3 : 3 + report[1]]
     frames = walk_frames(frames_region)
-    event = _select_event_frame(frames_region)
-    if len(event) < 6 or event[1] != RESP_TYPE_EVENT:
+    candidates = [
+        f for f in frames
+        if len(f.raw) >= 6
+        and (f.raw[4] | (f.raw[5] << 8)) == expected_race_id
+        and f.race_type in accepted_types
+    ]
+    if not candidates:
+        accepted = ", ".join(f"0x{t:02X}" for t in sorted(accepted_types))
+        seen = ", ".join(
+            f"race_type 0x{f.race_type:02X} race_id "
+            f"0x{(f.raw[4] | (f.raw[5] << 8)) if len(f.raw) >= 6 else -1:04X}"
+            for f in frames
+        ) or "none"
         raise RaceFrameError(
-            f"no 0x{RESP_TYPE_EVENT:02X} event frame in reply for "
-            f"{expected_race_id:#06x}"
+            f"no frame with race ID {expected_race_id:#06x} and race_type in "
+            f"{{{accepted}}} in reply; frames present: {seen}"
         )
-    race_id = event[4] | (event[5] << 8)
-    if race_id != expected_race_id:
-        raise RaceFrameError(f"reply race ID {race_id:#06x} != {expected_race_id:#06x}")
+    event = max(candidates, key=lambda f: f.packet_len).raw
     return event, frames
 
 
 def parse_inquiry_reply(report: bytes) -> InquiryReply:
-    event, frames = _unwrap_event(report, RACE_FOTA_INQUIRY)
+    event, frames = _unwrap_event(report, RACE_FOTA_INQUIRY, _INQUIRY_ACCEPTED_TYPES)
     if len(event) < 6 + 11:
         raise RaceFrameError("inquiry reply frame too short for its 11-byte payload")
     return InquiryReply(
@@ -518,7 +559,7 @@ def parse_inquiry_reply(report: bytes) -> InquiryReply:
 
 
 def parse_sha256_reply(report: bytes) -> Sha256Reply:
-    event, frames = _unwrap_event(report, RACE_PARTITION_SHA256)
+    event, frames = _unwrap_event(report, RACE_PARTITION_SHA256, _SHA256_ACCEPTED_TYPES)
     if len(event) < 6 + 43:
         raise RaceFrameError("sha256 reply frame too short for a 32-byte digest")
     return Sha256Reply(

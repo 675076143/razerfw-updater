@@ -396,3 +396,67 @@ def test_looks_like_predicates():
     assert rf.looks_like_sha256_reply(good4) is True
     assert rf.looks_like_inquiry_reply(bytes(62)) is False
     assert rf.looks_like_sha256_reply(bytes(62)) is False
+
+
+def test_inquiry_reply_accepts_0x5b_race_type():
+    # docs/re/airoha-flash-protocol.md's opcode book (confidence: confirmed):
+    # 0x1C00 (RaceFotaInquiry)'s resp is 0x5B, not 0x5D. The parser must accept
+    # the reply shape the RE actually predicts, not just the one first guessed.
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x02, storage_type=0x01,
+        address=0x00002000, length=0x0004ED18, race_type=0x5B,
+    )
+    parsed = rf.parse_inquiry_reply(reply)
+    assert parsed.ok is True
+    assert parsed.status == 0x00
+    assert parsed.byte1_partition_id_or_count == 0x02
+    assert parsed.storage_type == 0x01
+    assert parsed.address == 0x00002000
+    assert parsed.length == 0x0004ED18
+
+
+def test_inquiry_reply_prefers_geometry_over_a_leading_0x5b_ack():
+    # A reply could plausibly pack an 0x5B ack AND an 0x5B payload frame for the
+    # same race_id -- 0x5B is both the observed ack race_type (rung 1) and now
+    # the documented payload race_type (rung 2). Selection must go by race_id +
+    # accepted type + size (prefer the larger, payload-bearing frame), never by
+    # "first frame with a matching race_type".
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x00, storage_type=0x01,
+        address=0x00002000, length=0x00040000, race_type=0x5B, with_ack=True,
+    )
+    parsed = rf.parse_inquiry_reply(reply)
+    assert parsed.address == 0x00002000
+    assert parsed.length == 0x00040000
+    assert [f.race_type for f in parsed.frames] == [0x5B, 0x5B]
+    assert [f.packet_len for f in parsed.frames] == [3, 13]  # ack, then geometry
+
+
+def test_looks_like_inquiry_reply_true_for_0x5b_variant():
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x00, storage_type=0x01,
+        address=0x2000, length=0x1000, race_type=0x5B,
+    )
+    assert rf.looks_like_inquiry_reply(reply) is True
+
+
+def test_sha256_reply_rejects_0x5b_carried_reply():
+    # Rung 4's accepted set stays {0x5D} only -- hardware-proven, do not loosen.
+    reply = bytearray(rf.build_sha256_reply(
+        address=0x2000, length=0x1000, digest=bytes(32)))
+    reply[4] = 0x5B  # event race_type: 0x5D -> 0x5B
+    with pytest.raises(rf.RaceFrameError):
+        rf.parse_sha256_reply(bytes(reply))
+
+
+def test_unwrap_event_error_names_types_and_ids_present():
+    # This message is what a human reads during the hardware run to decide what
+    # happened -- it must name what race types/ids WERE present, not just "no
+    # match". A sha256 reply carries no 0x1C00 frame at all.
+    reply = rf.build_sha256_reply(address=0x2000, length=0x1000, digest=bytes(32))
+    with pytest.raises(rf.RaceFrameError) as exc_info:
+        rf.parse_inquiry_reply(reply)
+    message = str(exc_info.value).lower()
+    assert "0x1c00" in message  # what we wanted
+    assert "0x0431" in message  # what was actually there
+    assert "0x5d" in message    # its race_type

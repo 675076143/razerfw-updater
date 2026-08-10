@@ -110,6 +110,20 @@ def test_rung4_determinism_and_discrimination_pass_for_a_real_hasher():
     assert result.rung4.fields["discrimination"] is True
 
 
+def test_rung2_0x5b_geometry_reply_proceeds_to_rung4():
+    # docs/re/airoha-flash-protocol.md's opcode book: 0x1C00's confirmed resp is
+    # 0x5B. Before the fix, run_inquiry rejected this exact shape and rung 4 --
+    # the point of this cycle -- never ran. This is that regression, pinned.
+    reply = rf.build_inquiry_reply(
+        status=0x00, byte1=0x02, storage_type=0x01,
+        address=0x00002000, length=0x00040000, race_type=0x5B,
+    )
+    t = FakeLadderTransport(inquiry=reply)
+    result = ladder.run_ladder(t, product_id=0x0577)
+    assert result.rung2.ok is True
+    assert result.rung4 is not None
+
+
 def test_rung4_constant_digest_fails_discrimination():
     t = FakeLadderTransport(inquiry=_good_inquiry(), hashing="constant")
     result = ladder.run_ladder(t, product_id=0x0577)
