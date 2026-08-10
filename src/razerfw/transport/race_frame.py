@@ -32,6 +32,7 @@ than truncating -- chunking belongs to a later spec.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 #: opcode identities
 RACE_VERSION_READ = 0x1C07      # rung 1 -- version read              (pt 0x05)
@@ -287,6 +288,38 @@ def build_reply(*, status: int, role: int, data: bytes) -> bytes:
     return report
 
 
+class Frame(NamedTuple):
+    """One RACE frame lifted from a reply's frame region. No interpretation."""
+
+    race_type: int
+    packet_len: int
+    raw: bytes
+
+
+def walk_frames(frames: bytes) -> list[Frame]:
+    """Return the ordered list of RACE frames packed in a reply's frame region.
+
+    Pure. No selection, no interpretation -- this is what records whether a reply
+    packs an 0x5B ack ahead of the 0x5D event, whether an ack arrives alone, and in
+    what order (Gap 35), as observed data. Each frame's own packet_len (payload + 2)
+    advances the cursor; a frame whose declared length runs past the buffer stops
+    the walk without raising, so a truncated/overrun report degrades to the frames
+    that did fit rather than an exception.
+    """
+    out: list[Frame] = []
+    offset = 0
+    n = len(frames)
+    while offset + 6 <= n:
+        packet_len = frames[offset + 2] | (frames[offset + 3] << 8)
+        end = offset + 6 + max(0, packet_len - 2)
+        if end > n:
+            break
+        raw = frames[offset:end]
+        out.append(Frame(race_type=raw[1], packet_len=packet_len, raw=bytes(raw)))
+        offset = end
+    return out
+
+
 def _select_event_frame(frames: bytes) -> bytes:
     """Return the ``0x5D`` event frame from a reply that may pack several.
 
@@ -301,27 +334,18 @@ def _select_event_frame(frames: bytes) -> bytes:
     only the first frame rejects a perfectly good answer as a wrong
     ``race_type``, which surfaces as an indistinguishable timeout.
 
-    Frames are walked using each one's own ``packet_len`` (payload + 2), so a
-    reply carrying only the event still parses. A frame whose length runs past
-    the buffer stops the walk rather than raising, leaving the caller's own
-    checks to produce the error message.
+    Reimplemented on ``walk_frames`` so there is one walking implementation.
+    Behaviour is unchanged from phase 1: an event is preferred, otherwise the
+    first frame is handed back so the caller's race_type check reports what
+    actually arrived, otherwise the raw region.
     """
-    offset = 0
-    first = b""
-    while offset + 6 <= len(frames):
-        packet_len = frames[offset + 2] | (frames[offset + 3] << 8)
-        end = offset + 6 + max(0, packet_len - 2)
-        if end > len(frames):
-            break
-        candidate = frames[offset:end]
-        if not first:
-            first = candidate
-        if candidate[1] == RESP_TYPE_EVENT:
-            return candidate
-        offset = end
-    # No event frame found: hand back the first frame so the caller's race_type
-    # check reports what actually arrived.
-    return first or frames
+    walked = walk_frames(frames)
+    for frame in walked:
+        if frame.race_type == RESP_TYPE_EVENT:
+            return frame.raw
+    if walked:
+        return walked[0].raw
+    return frames
 
 
 def parse_version_reply(report: bytes) -> VersionReply:

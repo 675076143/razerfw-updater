@@ -283,3 +283,34 @@ def test_hardware_replies_satisfy_the_transport_poll_predicate():
     """These must pass `looks_like_version_reply`, or the poll loop times out."""
     assert rf.looks_like_version_reply(_HW_AGENT_REPLY) is True
     assert rf.looks_like_version_reply(_HW_PARTNER_REPLY) is True
+
+
+def test_walk_frames_returns_ack_then_event_in_order():
+    frames_region = _HW_AGENT_REPLY[3 : 3 + _HW_AGENT_REPLY[1]]
+    walked = rf.walk_frames(frames_region)
+    assert [f.race_type for f in walked] == [0x5B, rf.RESP_TYPE_EVENT]
+    assert walked[0].packet_len == 3           # ack: payload 1 + 2
+    assert walked[1].race_type == rf.RESP_TYPE_EVENT
+    assert walked[1].raw[6:].startswith(b"\x00\x00\x07")  # status, role, data_len
+
+
+def test_walk_frames_ack_only_yields_exactly_one_frame():
+    # A lone 0x5B ack (the shape Gap 35 asks about) is one frame, not mistaken
+    # for an event and not raised over.
+    ack = bytes.fromhex("05 5B 03 00 00 1C 00".replace(" ", ""))
+    walked = rf.walk_frames(ack)
+    assert len(walked) == 1
+    assert walked[0].race_type == 0x5B
+
+
+def test_walk_frames_overrun_length_terminates_without_raising():
+    # A frame declaring more payload than the buffer holds stops the walk cleanly.
+    overrun = bytes.fromhex("05 5D 40 00 00 1C 00".replace(" ", ""))  # packet_len 0x40
+    walked = rf.walk_frames(overrun)
+    assert walked == []  # nothing fit; caller's own checks report the error
+
+
+def test_select_event_frame_behaviour_unchanged():
+    frames_region = _HW_AGENT_REPLY[3 : 3 + _HW_AGENT_REPLY[1]]
+    event = rf._select_event_frame(frames_region)
+    assert event[1] == rf.RESP_TYPE_EVENT
