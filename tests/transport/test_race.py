@@ -154,6 +154,31 @@ def test_send_wrong_length_raises():
         t.send(b"\x06\x07\x00")
 
 
+def test_send_accepts_inquiry_report():
+    ioctl = FakeIoctl()
+    t = make_transport(ioctl=ioctl)
+    t.send(rf.build_inquiry_report())
+    assert any(c[0] == hidiocsoutput(rf.REPORT_SIZE) for c in ioctl.calls)
+
+
+def test_send_accepts_sha256_report():
+    ioctl = FakeIoctl()
+    t = make_transport(ioctl=ioctl)
+    t.send(rf.build_sha256_report(
+        storage_type=0x01, role=0x00, address=0x2000, length=0x1000))
+    assert any(c[0] == hidiocsoutput(rf.REPORT_SIZE) for c in ioctl.calls)
+
+
+def test_send_still_rejects_handcrafted_session_open():
+    ioctl = FakeIoctl()
+    t = make_transport(ioctl=ioctl)
+    bad = bytearray(rf.build_inquiry_report())
+    bad[7], bad[8] = 0x08, 0x1C  # -> 0x1C08 session-open, must never reach an ioctl
+    with pytest.raises(rf.RaceFrameError):
+        t.send(bytes(bad))
+    assert not any(c[0] == hidiocsoutput(rf.REPORT_SIZE) for c in ioctl.calls)
+
+
 def test_close_is_idempotent():
     closed = []
     t = make_transport(closer=lambda fd: closed.append(fd))

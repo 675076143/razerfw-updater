@@ -27,14 +27,89 @@ def test_frame_race_id_reads_1c07_back():
 
 
 def test_allowlist_rejects_flash_opcodes_at_builder():
-    for race_id in (0x0402, 0x0404, 0x1C02, 0x1C08, 0x1C00, 0x0431):
-        with pytest.raises(rf.RaceFrameError, match="0x1C07"):
+    for race_id in (0x0402, 0x0404, 0x1C02, 0x1C08, 0x1C0A, 0x1C06, 0x1C03):
+        with pytest.raises(rf.RaceFrameError):
             rf.build_race_report(race_id, b"\x00")
 
 
-def test_allowlist_builds_only_1c07():
-    # The allowlisted id builds; nothing else does.
+def test_allowlist_builds_all_read_only_opcodes():
+    # The allowlisted ids build; nothing else does.
     assert rf.build_race_report(0x1C07, b"\x00") == rf.build_version_read_report(0x00)
+    assert rf.build_inquiry_report()
+    assert rf.build_sha256_report(
+        storage_type=0x01, role=0x00, address=0x2000, length=0x1000
+    )
+
+
+def test_read_only_opcodes_is_exactly_the_three_read_ids():
+    assert rf.READ_ONLY_OPCODES == frozenset({0x1C07, 0x1C00, 0x0431})
+
+
+def test_0x0433_is_deliberately_absent_from_read_only():
+    # Read-only in nature but unreadable in one report (its bitmap overflows);
+    # shipping a builder for a reply we cannot parse would reintroduce the exact
+    # silent-timeout confusion this ladder removes.
+    assert 0x0433 not in rf.READ_ONLY_OPCODES
+
+
+def test_read_only_and_destructive_are_disjoint():
+    assert rf.READ_ONLY_OPCODES & rf.DESTRUCTIVE_OPCODES == frozenset()
+
+
+def test_destructive_set_names_the_session_and_write_opcodes():
+    assert rf.DESTRUCTIVE_OPCODES == frozenset(
+        {0x1C08, 0x1C06, 0x0404, 0x0402, 0x1C02, 0x1C0A, 0x1C03}
+    )
+
+
+def test_inquiry_report_golden_vector():
+    # Rung 2: RACE_FOTA_INQUIRY 0x1C00, payload [0x00], flash plane pt 0x15.
+    report = rf.build_inquiry_report()
+    expected = bytes.fromhex("060700155A0300001C00".replace(" ", "")) + bytes(52)
+    assert report == expected
+    assert len(report) == rf.REPORT_SIZE == 62
+    assert rf.frame_race_id(report) == 0x1C00
+
+
+def test_sha256_report_golden_vector_and_field_order():
+    # Rung 4: [storage_type, role, addr u32 LE, len u32 LE], flash plane pt 0x15.
+    report = rf.build_sha256_report(
+        storage_type=0x01, role=0x00, address=0x00002000, length=0x00001000
+    )
+    expected = bytes.fromhex(
+        "06 10 00 15 5A 0C 00 31 04 01 00 00 20 00 00 00 10 00 00".replace(" ", "")
+    ) + bytes(43)
+    assert report == expected
+    assert rf.frame_race_id(report) == 0x0431
+
+
+def test_sha256_storage_type_is_required_no_default():
+    # storage_type must be threaded from the rung-2 reply, never guessed.
+    with pytest.raises(TypeError):
+        rf.build_sha256_report(role=0x00, address=0x2000, length=0x1000)
+
+
+def test_builder_accepts_all_three_read_ids():
+    assert rf.build_race_report(0x1C07, b"\x00", packet_type=0x05)
+    assert rf.build_race_report(0x1C00, b"\x00", packet_type=0x15)
+    assert rf.build_race_report(0x0431, b"\x00" * 10, packet_type=0x15)
+
+
+def test_builder_rejects_every_destructive_id():
+    for race_id in sorted(rf.DESTRUCTIVE_OPCODES):
+        with pytest.raises(rf.RaceFrameError):
+            rf.build_race_report(race_id, b"\x00", packet_type=0x15)
+
+
+def test_assert_allowed_accepts_reads_rejects_destructive():
+    # The transport calls assert_allowed on every send; it must mirror the builder.
+    rf.assert_allowed(rf.build_inquiry_report())
+    rf.assert_allowed(rf.build_sha256_report(
+        storage_type=0x01, role=0x00, address=0x2000, length=0x1000))
+    bad = bytearray(rf.build_inquiry_report())
+    bad[7], bad[8] = 0x08, 0x1C  # race_id -> 0x1C08 by hand, bypassing the builder
+    with pytest.raises(rf.RaceFrameError):
+        rf.assert_allowed(bytes(bad))
 
 
 def test_assert_allowed_rejects_handcrafted_other_opcode():

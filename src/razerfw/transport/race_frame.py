@@ -1,10 +1,12 @@
 """Pure RACE frame + HID report build/parse for the Airoha BlackShark V3 Pro.
 
 No I/O. This module is the safety keystone of the RACE transport: it is the only
-place that constructs a RACE frame, and it constructs **only** race ID
-``0x1C07`` -- ``RACE_FOTA_GET_VERSION``, the one read-only, known-good-standalone
-operation in the whole protocol (rung 1 of the safe ladder). Every other opcode --
-erase, write, commit, ``0x1C08`` session-open -- raises here at construction.
+place that constructs a RACE frame, and it constructs **only** the race IDs in
+``READ_ONLY_OPCODES`` -- ``0x1C07`` (``RACE_FOTA_GET_VERSION``, rung 1),
+``0x1C00`` (``RACE_FOTA_INQUIRY``, rung 2) and ``0x0431`` (partition SHA-256,
+rung 4), each read-only and parseable in a single 62-byte report. Every other
+opcode -- erase, write, commit, ``0x1C08`` session-open -- raises here at
+construction.
 
 Framing, all confirmed in ``docs/re/airoha-flash-protocol.md`` (*The RACE frame,
 byte for byte*), rebuilt from first principles and matched byte-for-byte against
@@ -30,8 +32,37 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: The only race ID this module -- and therefore the shipped RACE code -- may build.
-RACE_VERSION_READ = 0x1C07
+#: opcode identities
+RACE_VERSION_READ = 0x1C07      # rung 1 -- version read              (pt 0x05)
+RACE_FOTA_INQUIRY = 0x1C00      # rung 2 -- FOTA inquiry / geometry    (pt 0x15)
+RACE_PARTITION_SHA256 = 0x0431  # rung 4 -- partition SHA-256          (pt 0x15)
+
+#: The only race IDs the shipped RACE code may build or send. Read-only in nature
+#: and each parseable in a single 62-byte report. 0x0433 is deliberately ABSENT:
+#: read-only but its erased-status bitmap overflows one report (see the spec's
+#: "Why rung 3 is deferred"); it is added only when multi-report reassembly exists.
+READ_ONLY_OPCODES = frozenset(
+    {
+        RACE_VERSION_READ,
+        RACE_FOTA_INQUIRY,
+        RACE_PARTITION_SHA256,
+    }
+)
+
+#: Named here so a future author cannot fold one into the read set by accident: the
+#: disjointness test fails loudly if they do. Every one writes device state.
+DESTRUCTIVE_OPCODES = frozenset(
+    {
+        0x1C08,  # session open -- writes device state (Gap 31)
+        0x1C06,  # write state
+        0x0404,  # partition erase
+        0x0402,  # page program
+        0x1C02,  # commit
+        0x1C0A,  # start transaction
+        0x1C03,  # cancel
+    }
+)
+
 HID_REPORT_ID = 0x06
 #: The reply arrives under a *different* report ID. The RE only ever established
 #: the TX side (``parseTxDataToPacket`` emits ``movb $0x6``); it never covered
@@ -43,8 +74,11 @@ HID_REPORT_ID = 0x06
 HID_REPLY_REPORT_ID = 0x07
 MTU = 59
 REPORT_SIZE = 62
+PACKET_TYPE_CMD = 0x05    # ordinary command plane (rung 1)
+PACKET_TYPE_FLASH = 0x15  # flash plane (rungs 2, 4)
 #: Version read is on the ordinary command plane, not the flash plane (0x15).
-PACKET_TYPE = 0x05
+#: Back-compat name: the rung-1 builder and ``build_reply`` still use this.
+PACKET_TYPE = PACKET_TYPE_CMD
 RACE_TYPE_REQUEST = 0x5A  # CMD_NEED_RESP
 RESP_TYPE_EVENT = 0x5D  # the 0x1C07 reply arrives as an event/notification
 ROLE_AGENT = 0x00  # RACE_FW_VERSION_AGENT
@@ -96,22 +130,51 @@ def _build_report(race_id: int, payload: bytes, *, packet_type: int) -> bytes:
     return report
 
 
-def build_race_report(race_id: int, payload: bytes) -> bytes:
-    """Build a 62-byte HID report for ``race_id`` -- allowlisted to 0x1C07 only."""
-    if race_id != RACE_VERSION_READ:
+def build_race_report(
+    race_id: int, payload: bytes, *, packet_type: int = PACKET_TYPE_CMD
+) -> bytes:
+    """Build a 62-byte HID report for ``race_id`` -- allowlisted to READ_ONLY_OPCODES."""
+    if race_id not in READ_ONLY_OPCODES:
         raise RaceFrameError(
-            f"race ID 0x{race_id:04X} is not allowed; this module builds only "
-            "0x1C07 (RACE_FOTA_GET_VERSION). Erase/write/commit/0x1C08 frames "
-            "cannot be constructed here."
+            f"race ID 0x{race_id:04X} is not in READ_ONLY_OPCODES "
+            "{0x1C07, 0x1C00, 0x0431}; this module builds only read-only opcodes. "
+            "Erase/write/commit/session-open frames cannot be constructed here."
         )
-    return _build_report(race_id, payload, packet_type=PACKET_TYPE)
+    return _build_report(race_id, payload, packet_type=packet_type)
 
 
 def build_version_read_report(role: int = ROLE_AGENT) -> bytes:
     """Build the rung-1 report for ``role`` (0x00 agent, 0x01 partner)."""
     if role not in (ROLE_AGENT, ROLE_PARTNER):
         raise RaceFrameError(f"unknown version-read role {role:#04x}")
-    return build_race_report(RACE_VERSION_READ, bytes([role]))
+    return build_race_report(RACE_VERSION_READ, bytes([role]), packet_type=PACKET_TYPE_CMD)
+
+
+def build_inquiry_report() -> bytes:
+    """Rung 2 -- RACE_FOTA_INQUIRY (0x1C00), payload [0x00], flash plane."""
+    return build_race_report(
+        RACE_FOTA_INQUIRY, bytes([0x00]), packet_type=PACKET_TYPE_FLASH
+    )
+
+
+def build_sha256_report(
+    *, storage_type: int, role: int, address: int, length: int
+) -> bytes:
+    """Rung 4 -- RACE_PARTITION_SHA256 (0x0431).
+
+    Payload: [storage_type u8][role u8][address u32 LE][length u32 LE]. Field order
+    (storage_type first, role second) is RE-confirmed; do not swap. ``storage_type``
+    is keyword-only with no default -- it MUST be threaded from the rung-2 reply,
+    never guessed, so omitting it is a TypeError rather than a plausible-looking 0.
+    """
+    payload = (
+        bytes([storage_type & 0xFF, role & 0xFF])
+        + (address & 0xFFFFFFFF).to_bytes(4, "little")
+        + (length & 0xFFFFFFFF).to_bytes(4, "little")
+    )
+    return build_race_report(
+        RACE_PARTITION_SHA256, payload, packet_type=PACKET_TYPE_FLASH
+    )
 
 
 def frame_race_id(report: bytes) -> int:
@@ -122,17 +185,17 @@ def frame_race_id(report: bytes) -> int:
 
 
 def assert_allowed(report: bytes) -> None:
-    """Raise unless ``report`` carries race ID 0x1C07.
+    """Raise unless ``report`` carries a race ID in READ_ONLY_OPCODES.
 
     The transport calls this on every send, so even a caller that bypasses the
     builder and hands the transport raw bytes cannot put another opcode on the
     wire through shipped code.
     """
     race_id = frame_race_id(report)
-    if race_id != RACE_VERSION_READ:
+    if race_id not in READ_ONLY_OPCODES:
         raise RaceFrameError(
             f"refusing to send race ID {race_id:#06x}; only "
-            f"{RACE_VERSION_READ:#06x} is permitted by this transport"
+            f"{sorted(hex(x) for x in READ_ONLY_OPCODES)} are permitted by this transport"
         )
 
 
