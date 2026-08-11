@@ -28,7 +28,7 @@ are still missing and why that matters.
 | Two Task 3 findings were Windows SDK debris · **The RACE frame, byte for byte** · **The opcode book** · Version read · Bootloader entry · Reset & re-enumeration · ⚠ **Erase** · Secure boot, revisited · The session · ⚠ **Write** · Verify · ⚠ **Commit** · The remaining session commands · Resumability, answered | **written** (Task 5) |
 | The version field, and whether it is OpenRazer's | **written** (Task 6) — Gap 13 closed; the EEPROM question is **undetermined**, and now one experiment wide (Gap 25) |
 | **Reconstruction** · **Why the verdict is "not yet", in full** | **written** (Task 7) |
-| Gaps | 36 (17 resolved, 5 narrowed, 12 open, 2 blocked) — updated 2026-08-10 |
+| Gaps | 37 (18 resolved, 5 narrowed, 12 open, 2 blocked) — updated 2026-08-11 |
 | How Task 5 was actually done · Reproducing the extraction · Handoff to Tasks 4–5 (completed) | **written**, and deliberately **last** — method and history, not findings |
 | **Feasibility verdict** (go / not-yet / no) | **written** (Task 7) — **not yet**; it sits **immediately below** |
 
@@ -1719,6 +1719,73 @@ exact case the vendor's own at-or-above-target abort exists to prevent. See
 *Caveat:* one device, one session, one firmware version. Nothing here says which
 component `0x0030` describes, only that it is not the field `0x1C07` returns.
 
+## The read-only ladder on the dongle (confidence: observed on hardware)
+
+**2026-08-11, `1532:0577` over `/dev/hidraw2`**, run by the operator with
+`sudo .venv/bin/python -m razerfw.drivers.race_ladder_probe`. The first RACE
+traffic ever exchanged with the **dongle** — phase 1 reached only the headset.
+Read-only throughout: the frames sent were `0x1C07` (rung 1) and `0x1C00`
+(rung 2). Rung 4 never ran, correctly gated behind rung 2.
+
+```
+1532:0577 @ /dev/hidraw2
+  agent: OK  version='1.3.3.0'
+  rung 2 (inquiry): FAILED  [no valid RACE reply within 2.0s
+    (last polled report: 07 00 00 00 ... 00)]
+    raw=07 00 00 00 00 ... 00
+    frames=[]
+```
+
+### Three things this establishes
+
+1. ⭐ **The dongle runs `1.3.3.0` — it is already current.** Read over
+   `0x1C07`, role `0x00`. Taken with phase 1's headset reading (`1.3.3.0` on
+   both roles), **every Airoha component in this system is at or above the
+   vendor's `1.3.3` target**, and the vendor's own at-or-above-target abort
+   would refuse to write any of them. `razerfw check` nonetheless prints
+   *outdated* for both PIDs, because it compares the unrelated EEPROM `0x0030`
+   field (`1.0`). This closes the dongle half of the question
+   `docs/known-issues.md` left open under *`1532:0577` is the dongle*.
+2. **The dongle's transport path works, confirmed by traffic rather than by
+   sysfs.** Both `RaceTransport` gates passed and a `SET_REPORT`/`GET_REPORT`
+   round trip completed, so the dongle's HID interface carries the vendor's
+   control-transfer path exactly as the headset's does. **Gap 36 is resolved**
+   — the passive descriptor read is now backed by a working exchange.
+3. ⚠ **The device does not answer a flash-plane command with no session open.**
+   The inquiry was well-formed (`06 07 00 15 5A 03 00 00 1C 00`, byte-exact
+   against *Reconstruction* Stage A step 8) and the device returned an **empty
+   input report** — report ID `0x07` followed by 61 zero bytes, `nbytes = 0`,
+   no RACE frame at all. This is the **cold rejection** *The safe ladder*
+   predicted, and it is a terminal, expected, acceptable result. ⚠ **It was not
+   answered by sending `0x1C08`, and must not be.**
+
+### What it does *not* establish, stated plainly
+
+- ⚠ **Gap 35 is still open.** Its question is whether replies to commands
+  *other than* `0x1C07` also pack an `0x5B` ack ahead of the `0x5D` event, and
+  whether an ack can arrive alone. The device sent **no non-`0x1C07` reply at
+  all**, so there was nothing to observe. The probe's frame-list recording
+  worked — it captured the empty report verbatim rather than discarding it —
+  but an empty report carries no frames. This gap needs a command the device
+  will actually answer.
+- **Why the inquiry went unanswered is not settled**, and there are at least
+  two candidates this single observation cannot separate. (a) The FOTA session
+  is required: `QueryFotaStartInfoTask` builds `0x1C08` **before** the inquiry
+  (**confirmed**, *Stage A* step 7), so the vendor never inquires cold. (b) A
+  readiness precondition: the managed layer does nothing until a `CHIP_SETTING`
+  reply arrives, which is the answer to one of three host commands including
+  `RACE_READ_NVDM_VERSION` (`0x0A0C`) — never sent here (*Stage A* step 3,
+  Gap 26). ⚠ **Neither candidate licenses sending `0x1C08`**, which writes
+  device state (Gap 31) two steps before the erase. Candidate (b) is a
+  read-shaped experiment, but `0x0A0C` is **not** in `READ_ONLY_OPCODES` and
+  adding an opcode is a spec decision, not a debugging step.
+- **Nothing about the headset**, which was not connected for this run, and
+  nothing about rung 4 on any device.
+
+*Caveat:* one device, one run, one attempt per rung. The empty reply is the
+absence of an answer, not an observed refusal *message* — the device never said
+"no", it said nothing.
+
 ## Bootloader / update-mode entry (confidence: confirmed as an absence)
 
 **There is none.** The plan's step 3 item 3 asks for "the command that puts the
@@ -3003,8 +3070,9 @@ authoritative and the row is a pointer.
 | 32 | **resolved** | `LEAGetLinkTypeTask` — **the first task in the session order emits no command in the opcode book** | It emits **`RACE_DONGLE_GET_LINK_TYPE`, `0x2CB3`**, `packet_type 0x05`, header-only — an **XML-engine** command, hence its absence from the book and the correction to Gap 1. Dongle-only. *Stage A* step 6 |
 | 33 | open | ⚠ **Abort semantics.** `CancelTask`'s request payload is unread; `RaceStop`/`RaceStopInd` are *inferred* device-initiated. Whether `0x1C03` leaves a mid-session device usable is unknown | The closest thing to a stop lever a flasher would have, and the one FOTA command whose payload nobody read. Static for the payload; the *effect* needs hardware (Gap 9) |
 | 34 | **resolved** | Which HID **interface** on `1532:0576` / `1532:0577` carries report ID `0x06` | Sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `0x84` interrupt **IN**. Descriptor read: vendor page `0xFF13` declares **`0x06` Output** and **`0x07` Input**, 61 data bytes each (*First RACE traffic*). **Dongle `0577` still unread** — recorded as Gap 36 |
-| 35 | open | Whether replies to commands **other than `0x1C07`** also pack an `0x5B` ack ahead of the `0x5D` event, and whether the ack can arrive alone | `0x1C07` packs both in one report (*First RACE traffic*). Every command spec 2 parses depends on this. Probe another read-only command, or read the reply dispatcher |
-| 36 | open | The dongle `1532:0577`'s HID interface, endpoints and report descriptor | Unread — the dongle was not connected. ⚠ If it has an interrupt OUT endpoint, `HIDIOCSOUTPUT` takes that path instead of the vendor's `SET_REPORT` and the transport must refuse. `transport/race.py` already gates on this |
+| 35 | open ⚠ **attempted, not closed** | Whether replies to commands **other than `0x1C07`** also pack an `0x5B` ack ahead of the `0x5D` event, and whether the ack can arrive alone | `0x1C07` packs both in one report (*First RACE traffic*). Every command a flasher parses depends on this. ⚠ **The 2026-08-11 dongle ladder tried and could not answer it**: the only non-`0x1C07` command sent (`0x1C00`) drew an **empty report**, so there were no frames to observe (*The read-only ladder on the dongle*). Needs a command the device will actually answer — which today means resolving the cold-rejection question first |
+| 36 | **resolved** | The dongle `1532:0577`'s HID interface, endpoints and report descriptor | Sole HID interface `:1.5` = `/dev/hidraw2`, one endpoint `ep_84` interrupt **IN** (no interrupt OUT); descriptor declares `0x06` **Output** and `0x07` **Input** on vendor page `0xFF13`, 61 data bytes each — same shape as the headset. Read passively from sysfs 2026-08-10, then **confirmed by traffic** on 2026-08-11: both transport gates passed and a `SET_REPORT`/`GET_REPORT` round trip completed (*The read-only ladder on the dongle*) |
+| 37 | open | ⚠ **Why the device does not answer `0x1C00` cold.** Two candidates the one observation cannot separate: the FOTA session (`0x1C08`, Gap 31) is required, or a readiness precondition such as `RACE_READ_NVDM_VERSION` `0x0A0C` (Gap 26) is | Observed 2026-08-11: a byte-exact inquiry drew an empty input report from `1532:0577` (*The read-only ladder on the dongle*). ⚠ **Not to be resolved by sending `0x1C08`** — it writes device state two steps before the erase. `0x0A0C` is read-shaped but is **not** in `READ_ONLY_OPCODES`; adding it is a spec decision, not a debugging step |
 
 ## How Task 5 was actually done (confidence: confirmed — method)
 

@@ -653,8 +653,41 @@ Two downstream specs, in order:
    the geometry inquiry (`0x1C00`) or the rungs after it without opening a session
    with `0x1C08` first, and whether the device answers them unprefixed is
    **unknown**. `0x1C08` **writes device state** (Gap 31) and sits two steps before
-   the erase, so adding it is a maintainer decision, not a debugging step. Rungs
-   2–4 and the chunker/window are the next spec. ⚠ **Gated on the verdict.**
+   the erase, so adding it is a maintainer decision, not a debugging step.
+   ✅ **Both rung-1 hardware runs have now happened** — headset 2026-08-09,
+   dongle 2026-08-11 — and the "unknown" above is now **answered for `0x1C00`**:
+   see item 1b.
+1b. **The read-only ladder (rungs 2 and 4) — implemented and run 2026-08-11.**
+   Spec `docs/superpowers/specs/2026-08-10-airoha-readonly-ladder-design.md`,
+   plan `docs/superpowers/plans/2026-08-10-airoha-readonly-ladder.md`. Ships the
+   opcode allowlist widened from a scalar to `READ_ONLY_OPCODES` =
+   {`0x1C07`, `0x1C00`, `0x0431`} with a **pinned disjoint** `DESTRUCTIVE_OPCODES`
+   and per-command builders (no raw race ID crosses the API), a pure `walk_frames`
+   frame-list walker, rung-2/rung-4 reply parsers, and
+   `drivers/race_ladder_probe.py`. Suite **964 green**; both Task-1 pins untouched.
+   ⚠ **Rung 3 (`0x0433`) is deliberately NOT shipped and not in the allowlist** —
+   its erased-status bitmap overflows one 62-byte report for **every** BlackShark
+   image (63/83/65 B against a 59 B MTU once the ack packs), so it needs
+   multi-report reassembly, which belongs with the flasher.
+   ⭐ **Hardware result: every Airoha component here is already on `1.3.3.0`** —
+   headset agent+partner (2026-08-09) and now the **dongle** (2026-08-11) — i.e.
+   at the vendor's `1.3.3` target, which Razer's own updater would refuse to
+   overwrite. `check` still calls both **outdated** because it compares the
+   unrelated EEPROM `0x0030` (`1.0`). `docs/known-issues.md`.
+   ⚠ **The device does not answer `0x1C00` cold**: a byte-exact inquiry drew an
+   **empty input report** (ID `0x07`, 61 zeros, no frame). Terminal and expected.
+   **Gap 35 was attempted and is still open** — no non-`0x1C07` reply arrived, so
+   there were no frames to observe. New **Gap 37** records the two candidate
+   causes (session required vs a readiness precondition like `0x0A0C`), and
+   ⚠ **neither licenses sending `0x1C08`**.
+   Three defects were caught by checking against the RE rather than trusting it,
+   worth not reintroducing: `assert_allowed` validated only the **first** frame in
+   a report, so a hand-crafted report packing `0x1C07` + `0x1C08` passed the
+   transport boundary (now requires a well-formed single-frame request); the
+   inquiry parser demanded `0x5D` when the RE's opcode book says `0x1C00` answers
+   **`0x5B`** (replies are now selected by race_id with a per-command accepted-type
+   set); and `read_reply` discarded the bytes it last polled on timeout, which
+   would have thrown away exactly the ack-only evidence Gap 35 needs.
 2. **Multi-image support in `core/payload.py` and the flasher, then the Airoha
    driver's flash methods, then the constraint-7 flash decision.** This is the
    flasher, and it is what constraint 7 is about.

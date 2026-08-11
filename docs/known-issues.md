@@ -182,6 +182,28 @@ same EEPROM path that reports `1.0` for `0576`, so the same value is shown for
 two devices the vendor versions separately. Nothing here claims which
 component's firmware `0x0030` describes on either PID.
 
+### ✅ RESOLVED 2026-08-11 — the dongle's real version, and it is current
+
+The read-only ladder was run against `1532:0577` over `/dev/hidraw2`
+(`race_ladder_probe`, rung 1 only reached the device successfully). The dongle's
+Airoha field reads **`1.3.3.0`**, against the vendor's `1.3.3` target.
+
+| PID | EEPROM `0x0030` (what `check` uses) | Airoha `0x1C07` |
+|---|---|---|
+| `1532:0576` headset | `1.0` | `1.3.3.0` (agent **and** partner) |
+| `1532:0577` dongle | `1.0` | `1.3.3.0` (agent) |
+
+⭐ **So every Airoha component in this system is already at the vendor's target,
+and `check` calls all of them outdated.** The `1.0` shown for both PIDs is the
+unrelated EEPROM field, which is why it is identical for two devices the vendor
+versions separately — the note above was right to call it imprecise, and the
+imprecision is now measured rather than suspected. Razer's own updater would
+refuse to write either device, by its at-or-above-target abort.
+
+This does not say which component `0x0030` describes on either PID — only that
+on **both** it is not the field the vendor compares. See
+`docs/re/airoha-flash-protocol.md`, *The read-only ladder on the dongle*.
+
 **Why safe:** `0577` still carries no release, so `check` prints "no firmware
 known" and nothing is gated on the value. No razerfw write path can reach this
 family — `KrakenDriver` has no `enter_bootloader`, and the `0576` release is
