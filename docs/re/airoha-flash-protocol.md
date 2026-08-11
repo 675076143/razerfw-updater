@@ -1743,9 +1743,21 @@ Read-only throughout: the frames sent were `0x1C07` (rung 1) and `0x1C00`
    both roles), **every Airoha component in this system is at or above the
    vendor's `1.3.3` target**, and the vendor's own at-or-above-target abort
    would refuse to write any of them. `razerfw check` nonetheless prints
-   *outdated* for both PIDs, because it compares the unrelated EEPROM `0x0030`
-   field (`1.0`). This closes the dongle half of the question
+   *outdated* for both PIDs. This closes the dongle half of the question
    `docs/known-issues.md` left open under *`1532:0577` is the dongle*.
+   ⚠ **And the `1.0` it prints is not a reading at all — it is a hardcoded
+   string in the kernel driver**, established 2026-08-11 by reading the module
+   actually bound here. `openrazer-driver-blackshark` 3.12.1's
+   `razer_attr_read_firmware_version` returns `sprintf(buf, "v1.0\n")` for every
+   BlackShark V3 PID **before any device I/O**; the `0x0030` request struct on
+   the line above is never used on that path. Upstream OpenRazer 3.12.2 does
+   *not* support these PIDs at all (zero hits for `0576`/`0577`/`BLACKSHARK_V3`),
+   so its real EEPROM read never runs for this device. **This supersedes every
+   description of `1.0` in this document as "OpenRazer's EEPROM `0x0030` read"**
+   — the two numbers are unrelated, as previously concluded, but the mechanism
+   was wrong: there is no second field here, because there is no second read.
+   What EEPROM `0x0030` actually holds on this hardware remains **unread by
+   anything**. Full account: `docs/known-issues.md`, *CORRECTION 2026-08-11*.
 2. **The dongle's transport path works, confirmed by traffic rather than by
    sysfs.** Both `RaceTransport` gates passed and a `SET_REPORT`/`GET_REPORT`
    round trip completed, so the dongle's HID interface carries the vendor's

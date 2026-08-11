@@ -672,8 +672,22 @@ Two downstream specs, in order:
    ⭐ **Hardware result: every Airoha component here is already on `1.3.3.0`** —
    headset agent+partner (2026-08-09) and now the **dongle** (2026-08-11) — i.e.
    at the vendor's `1.3.3` target, which Razer's own updater would refuse to
-   overwrite. `check` still calls both **outdated** because it compares the
-   unrelated EEPROM `0x0030` (`1.0`). `docs/known-issues.md`.
+   overwrite. `check` still calls both **outdated**.
+   ⚠ **And the `1.0` `check` shows for this family is a HARDCODED STRING in the
+   kernel driver, not a reading of anything** (found 2026-08-11 by reading the
+   bound module). `openrazer-driver-blackshark` 3.12.1 —
+   *not* upstream, which has no BlackShark V3 Pro PIDs at all — returns
+   `sprintf(buf, "v1.0\n")` for every BlackShark V3 PID **before any device
+   I/O**. So the long-standing description of that number as "OpenRazer's EEPROM
+   `0x0030` read" is **wrong for this device**, in this file and everywhere else
+   it appears; the conclusion (the two numbers are unrelated) survives, the
+   mechanism does not. razerfw's own `KrakenDriver.read_version` *does* implement
+   the real `0x0030` exchange, but the constraint-6 cascade takes the sysfs
+   answer first, so it never runs — **what `0x0030` holds here is still unread by
+   anything.** `docs/known-issues.md`, *CORRECTION 2026-08-11*.
+   ⚠ Lesson worth keeping: a plausible number from a trusted-looking source was
+   taken at face value for three cycles. It was settled in minutes by reading the
+   driver's source, which was on this machine the whole time.
    ⚠ **The device does not answer `0x1C00` cold**: a byte-exact inquiry drew an
    **empty input report** (ID `0x07`, 61 zeros, no frame). Terminal and expected.
    **Gap 35 was attempted and is still open** — no non-`0x1C07` reply arrived, so

@@ -182,16 +182,68 @@ same EEPROM path that reports `1.0` for `0576`, so the same value is shown for
 two devices the vendor versions separately. Nothing here claims which
 component's firmware `0x0030` describes on either PID.
 
+### ⚠️ CORRECTION 2026-08-11 — the `1.0` is a **hardcoded string**, not a reading
+
+**Everything above and below that describes `1.0` as "OpenRazer's EEPROM `0x0030`
+read" is wrong for this device on this machine, and the real answer is worse.**
+Read the driver actually bound here:
+
+`/usr/src/openrazer-driver-blackshark-3.12.1/driver/razerkraken_driver.c`,
+`razer_attr_read_firmware_version`, lines 1135-1140:
+
+```c
+if (device->usb_pid == USB_DEVICE_ID_RAZER_BLACKSHARK_V3 ||
+    device->usb_pid == USB_DEVICE_ID_RAZER_BLACKSHARK_V3_WIRED ||
+    device->usb_pid == USB_DEVICE_ID_RAZER_BLACKSHARK_V3_PRO ||
+    device->usb_pid == USB_DEVICE_ID_RAZER_BLACKSHARK_V3_PRO_WIRED) {
+    return sprintf(buf, "v1.0\n");
+}
+```
+
+**For every BlackShark V3 PID the driver returns the literal string `v1.0` and
+never touches the device.** The `0x0030` request struct is constructed on the
+line above and then never used on this path. There is no EEPROM read, no BCD
+decode, no device I/O of any kind — the number is a placeholder compiled into a
+kernel module.
+
+Three facts that pin this down:
+
+- The loaded module is **`razerkraken` 3.12.1**, from the third-party
+  **`openrazer-driver-blackshark`** DKMS package
+  (`/lib/modules/7.1.6-1-cachyos/updates/dkms/razerkraken.ko.zst`).
+- **Upstream OpenRazer 3.12.2 does not support this device at all** — grepping
+  `/usr/src/openrazer-driver-3.12.2/` for `0576`, `0577` and `BLACKSHARK_V3`
+  returns **zero hits**. Upstream's generic kraken path *does* read EEPROM
+  `0x0030`; it just never runs for a BlackShark V3 Pro, because upstream does
+  not bind one.
+- So the fork exists precisely to add these PIDs, and it stubs the firmware
+  version rather than implementing it.
+
+⚠ **This also explains the "same value on two separately-versioned devices"
+observation without needing any theory about what field `0x0030` holds.** Both
+PIDs are in that `if`, so both return the same literal. The earlier conclusion —
+that `0x0030` and `0x1C07` are "different fields" — was right that the two
+numbers are unrelated, but wrong about the mechanism: **for this device there is
+no second field, because there is no second read.**
+
+⚠ **razerfw's own `KrakenDriver.read_version` does perform the real `0x0030`
+exchange** (`src/razerfw/drivers/kraken.py`), but `read_version_layered`'s
+constraint-6 cascade takes the OpenRazer sysfs answer first, so the direct read
+never executes for this family. **What EEPROM `0x0030` actually contains on a
+BlackShark V3 Pro is therefore still unread by anything** — a genuinely open
+question, and a cheap read-only one, since razerfw already implements the
+exchange.
+
 ### ✅ RESOLVED 2026-08-11 — the dongle's real version, and it is current
 
 The read-only ladder was run against `1532:0577` over `/dev/hidraw2`
 (`race_ladder_probe`, rung 1 only reached the device successfully). The dongle's
 Airoha field reads **`1.3.3.0`**, against the vendor's `1.3.3` target.
 
-| PID | EEPROM `0x0030` (what `check` uses) | Airoha `0x1C07` |
-|---|---|---|
-| `1532:0576` headset | `1.0` | `1.3.3.0` (agent **and** partner) |
-| `1532:0577` dongle | `1.0` | `1.3.3.0` (agent) |
+| PID | what `check` shows | where that comes from | Airoha `0x1C07` |
+|---|---|---|---|
+| `1532:0576` headset | `1.0` | ⚠ hardcoded `sprintf(buf, "v1.0\n")` in the driver | `1.3.3.0` (agent **and** partner) |
+| `1532:0577` dongle | `1.0` | ⚠ the same hardcoded literal | `1.3.3.0` (agent) |
 
 ⭐ **So every Airoha component in this system is already at the vendor's target,
 and `check` calls all of them outdated.** The `1.0` shown for both PIDs is the
