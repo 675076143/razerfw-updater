@@ -240,7 +240,9 @@ devices:
 
   - name: Razer Basilisk V3 Pro (wired)
     usb_id: "1532:00aa"
-    driver: mouse87
+    driver: basilisk
+    flash_usb_id: "1532:00aa"
+    bootloader_usb_id: "1532:110e"
     transaction_id: "0x1f"
     trust: untested
     notes: >-

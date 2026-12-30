@@ -8,6 +8,10 @@ from razerfw.drivers.ornata import OrnataDriver
 from razerfw.drivers.standard import ExtendedMouseDriver, StandardDriver
 
 
+class BasiliskDriver(ExtendedMouseDriver, OrnataDriver):
+    """Use the mouse's transaction-checked version query and shared HID DFU."""
+
+
 class UnknownDriverError(Exception):
     """Raised when the index names a driver that does not exist."""
 
@@ -27,6 +31,7 @@ _DRIVERS: dict[str, type[RazerDriver]] = {
     # mouse87 also reads three components but has no DFU implementation.
     "ornata": OrnataDriver,
     "standard": StandardDriver,
+    "basilisk": BasiliskDriver,
     "mouse87": ExtendedMouseDriver,
 }
 
@@ -45,8 +50,8 @@ def supports_bootloader_entry(driver_name: str) -> bool:
     """Has this family's flash protocol actually been reversed and implemented?
 
     `RazerDriver.enter_bootloader` raises `NotImplementedError`, so a family
-    that has not overridden it has no flash path at all. Today only
-    `OrnataDriver` has: `standard` (mice) and `kraken` (Airoha headsets) both
+    that has not overridden it has no flash path at all. The wired Basilisk
+    inherits Ornata DFU. `standard`, `mouse87` and `kraken` still
     answer False, which is what keeps every write path off the DeathAdder
     receiver and the BlackShark **structurally**, with no safety flag in index
     data that a contributor could set wrong.

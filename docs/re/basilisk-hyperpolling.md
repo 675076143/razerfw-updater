@@ -35,8 +35,34 @@ the same SHA-256. The two 00B3 images have distinct hashes but share
 base address 0x20000000. Their names describe vendor resource families
 only. Neither their write sequence nor their destination is established.
 
-Both packages name bootloader PID 110E, shared with unrelated hardware.
-No device was switched into that mode. No bootloader or flash target is
-registered. A future writer needs device-specific captures of the official
-update, target identification across re-enumeration, and a recovery plan.
-Do not downgrade a receiver reporting 2.01.00 to the indexed 2.00.02.
+## Experimental wired DFU
+
+The 2.00.03 updater lists PID2 and BCDPID_BL2 as 00AA, BLPID2 as
+110E and BLVER2 as 2.0. Slot 1 belongs to the bundled receiver and
+must never be used for the mouse. Neither receiver has a write path.
+
+Static comparison with the Ornata updater found the same HID framing
+in FWUpdaterDLL.dll (SHA-256
+`c22de7a98718d4d16795e5b82f12a1b3278a604a0746d9aad34df3fa2c1bcd4a`).
+EnterDeviceMode (RVA 29a0) sends class 00, command 04, transaction 00,
+arguments 01 00. The managed workers call DFUErase (37b0), DFUProgram
+(3910), DFUVerify (3a20) and DFUExit (3b40). The shared driver writes
+[0x27000, 0x4c08c) in 2370 full 64-byte chunks and a 12-byte tail.
+
+Dry runs for the two possible device states:
+
+```sh
+razerfw update 1532:00aa --allow-untested
+razerfw recover 1532:110e --expect-device 1532:00aa --allow-untested
+```
+
+Recovery requires a reachable bootloader. Identify must report 00AA
+before erase. A confirmed recovery rechecks the image, erases the entire
+range and starts from byte zero. No exit is sent after a failed program
+or comparison. If the mouse already returned to application mode, check
+its version before considering another write. There is no rollback image.
+
+Only application reads have been tested on hardware. Entry, Identify,
+flash timing and recovery remain unverified on a physical mouse. Keep
+the device untested pending hardware review. The extra `--confirm-flash`
+flag enables destructive writes and can brick the mouse.

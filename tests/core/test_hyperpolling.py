@@ -31,7 +31,7 @@ def test_shipped_version_targets(monkeypatch, pid, tid, major):
     assert result.current == Version.parse(f"{major}.01.03")
     assert result.status is (session.Status.OUTDATED if pid == 0x00AA else session.Status.UP_TO_DATE)
     assert result.entry.trust is Trust.UNTESTED
-    assert not supports_bootloader_entry(result.entry.driver)
+    assert supports_bootloader_entry(result.entry.driver) == (pid == 0x00AA)
     sent, = transport.sent
     request = RazerReport.unpack(sent)
     assert (request.transaction_id, request.command_class, request.command_id) == (tid, 0, 0x87)

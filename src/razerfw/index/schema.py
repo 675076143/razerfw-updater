@@ -142,7 +142,7 @@ def _require_list(raw: dict, key: str, path: Path, context: str) -> list:
 #: Drivers that cannot talk to a device without knowing its transaction ID.
 #: Deliberately a name string, not an import from drivers/ — the index must stay
 #: loadable without importing the driver layer.
-_TRANSACTION_ID_REQUIRED = frozenset({"standard", "mouse87"})
+_TRANSACTION_ID_REQUIRED = frozenset({"standard", "mouse87", "basilisk"})
 
 
 def _transaction_id(raw: dict, path: Path, usb_id: str, driver: str) -> int | None:
