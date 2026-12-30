@@ -31,6 +31,13 @@ possible.
 | Razer BlackShark V3 Pro (USB cable) | `1532:0576` | 1.3.3 | `untested` |
 | Razer BlackShark V3 Pro (wireless) | `1532:0577` | — (flash over `1532:0576`) | `untested` |
 | Razer DeathAdder V2 X HyperSpeed (receiver) | `1532:009c` | 1.02.00 | `untested` |
+| Razer Basilisk V3 Pro (wired) | `1532:00aa` | 2.00.03 (extract only) | `untested` |
+| Razer HyperPolling Wireless Dongle | `1532:00b3` | 2.00.02 (extract only) | `untested` |
+
+The last two entries support reads and verified extraction only. They use
+[historical Razer packages](docs/re/basilisk-hyperpolling.md). The latest
+indexed release can be older than the installed firmware. The receiver
+requires direct hidraw permission to query its own version.
 
 `untested` means nobody has ever completed a flash of that device with razerfw
 — see "The safety model" below before you volunteer.

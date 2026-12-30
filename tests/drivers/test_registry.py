@@ -95,4 +95,4 @@ def test_the_shipped_standard_and_kraken_entries_have_no_flash_path():
         entry.usb_id for entry in index.devices
         if not supports_bootloader_entry(entry.driver)
     }
-    assert unflashable == {"1532:0576", "1532:0577", "1532:009c"}
+    assert unflashable == {"1532:0576", "1532:0577", "1532:009c", "1532:00aa", "1532:00b3"}

@@ -22,6 +22,7 @@ differently depending on your device:
    |---|---|---|
    | `ornata` | `razerkbd`-family keyboards | implemented; wire-proven on **one** device |
    | `standard` | mice and mouse receivers | **none** |
+   | `mouse87` | Basilisk V3 Pro wired and HyperPolling Wireless Dongle | **none** |
    | `kraken` | Airoha headsets | **none** |
 
    That table is not a trust tier — it is what the code can do at all. Both
@@ -61,7 +62,7 @@ You need: the device plugged in, device access (the udev rule under the README's
 read-write, like every other direct read), and two facts about your device's
 family.
 
-- **`--driver`** — the family driver, one of `standard`, `ornata`, `kraken`
+- **`--driver`** — the family driver, one of `standard`, `mouse87`, `ornata`, `kraken`
   (`src/razerfw/drivers/registry.py`). `standard` for mice and anything else
   speaking Razer's standard 90-byte report; `kraken` for headsets, which speak
   a different report entirely; `ornata` for keyboards.
@@ -74,7 +75,11 @@ family.
   an up-to-date keyboard outdated, forever. For a keyboard, `ornata` is the
   right answer, and it is also the only driver with a flash path.
 
-  ⚠ `0x87` has only ever been observed on the Ornata V3 X's family. If
+  Use `mouse87` for the two verified 0x87 targets 1532:00aa (0x1f) and
+  1532:00b3 (0xff). Both require direct hidraw access for all three version
+  bytes. On 00b3, 0x1f queries the paired mouse.
+
+  If
   `--driver ornata` fails the verification read on your keyboard but
   `--driver standard` succeeds, **do not just take the one that worked** —
   that is exactly the difference above, and it deserves an issue rather than a

@@ -5,7 +5,7 @@ from __future__ import annotations
 from razerfw.drivers.base import RazerDriver
 from razerfw.drivers.kraken import KrakenDriver
 from razerfw.drivers.ornata import OrnataDriver
-from razerfw.drivers.standard import StandardDriver
+from razerfw.drivers.standard import ExtendedMouseDriver, StandardDriver
 
 
 class UnknownDriverError(Exception):
@@ -24,10 +24,10 @@ _DRIVERS: dict[str, type[RazerDriver]] = {
     # keyboard reads `2.01.00` here and `2.0` under `standard`. That changes
     # what `check` reports: a keyboard indexed as `standard` against a
     # three-part indexed version reads short and compares as outdated forever.
-    # `0x87` has only been observed on this family, which is why the override
-    # is here and not on the base class.
+    # mouse87 also reads three components but has no DFU implementation.
     "ornata": OrnataDriver,
     "standard": StandardDriver,
+    "mouse87": ExtendedMouseDriver,
 }
 
 

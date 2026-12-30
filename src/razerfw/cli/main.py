@@ -1047,7 +1047,7 @@ placeholders. Leave trust: untested.
     )
     contribute_parser.add_argument(
         "--driver", required=True,
-        help="family driver name (kraken, ornata, standard); see CONTRIBUTING.md",
+        help="family driver name (kraken, mouse87, ornata, standard); see CONTRIBUTING.md",
     )
     contribute_parser.add_argument(
         "--transaction-id", required=True, metavar="0xNN",
