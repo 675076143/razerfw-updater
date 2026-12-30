@@ -7,10 +7,10 @@ OpenRazer has no firmware write path. `razerfw` closes that gap: it detects
 connected Razer devices, reports whether their firmware is outdated, and — for
 devices with a proven flash path — updates them.
 
-**Status:** `check` works broadly. Flashing is implemented end to end and has
-been wire-proven on exactly **one** device: the Razer Ornata V3 X keyboard
-(`1532:02a2`), flashed successfully on 2026-08-08. Every other device in the
-index is `untested` and refused by default.
+**Status:** `check` works broadly. The Ornata V3 X keyboard (`1532:02a2`)
+has a maintainer-verified flash. One successful wired Basilisk V3 Pro update
+is [documented here](docs/re/basilisk-hyperpolling.md#hardware-flash-report).
+The mouse remains `untested` pending review and is refused by default.
 
 Not affiliated with, authorised by, or endorsed by Razer Inc. "Razer" and the
 device names below are their trademarks, used here only to say which hardware
@@ -34,12 +34,12 @@ possible.
 | Razer Basilisk V3 Pro (wired) | `1532:00aa` | 2.00.03 (experimental DFU) | `untested` |
 | Razer HyperPolling Wireless Dongle | `1532:00b3` | 2.00.02 (extract only) | `untested` |
 
-The wired Basilisk has an experimental update and recovery path tested on a simulated bootloader. The dongle supports reads and extraction only. Both use
+Basilisk recovery after an interrupted write has only been simulated. The dongle supports reads and extraction only. Both use
 [historical Razer packages](docs/re/basilisk-hyperpolling.md). The latest
 indexed release can be older than the installed firmware. The receiver
 requires direct hidraw permission to query its own version.
 
-`untested` means nobody has ever completed a flash of that device with razerfw
+`untested` means the index has no accepted flash report for that device
 — see "The safety model" below before you volunteer.
 
 ## Install
@@ -183,11 +183,11 @@ Every indexed device carries a trust tier:
 |---|---|---|
 | `maintainer-verified` | a maintainer flashed this exact USB ID successfully | flashable |
 | `community-tested` | a user reported a successful flash | flashable |
-| `untested` | nobody has flashed this with razerfw | **refused** |
+| `untested` | no accepted flash report | **refused** |
 
 `--allow-untested` overrides the refusal. Understand what it signs you up for:
 the flash protocol was reverse-engineered from Razer's Windows updater, and on
-an untested device **you are the first person to try it**. A failed flash may
+an untested device **you may be the first person to try it**. A failed flash may
 leave the device in bootloader mode; `razerfw recover` exists and has been
 proven on a healthy bootloader, but **recovery from a genuinely failed flash
 has never been exercised** — nothing has ever failed mid-write. A bricked
